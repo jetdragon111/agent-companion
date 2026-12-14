@@ -1,0 +1,1145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mecha-Shark Companion</title>
+  <link rel="stylesheet" href="./style.css" />
+  <script>
+    if (window.__TAURI_INTERNALS__ || window.__TAURI__ || new URLSearchParams(location.search).get("transparent") === "1") {
+      document.documentElement.classList.add("transparent-mode");
+    }
+  </script>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+
+  <div class="bubble-stack" id="bubbleStack"></div>
+  <div class="move-banner" id="moveBanner" title="Drag to move window, press Esc to lock">
+    <span>MOVE UNLOCKED: Drag to reposition (Esc to lock)</span>
+  </div>
+
+  <div class="status-pill" id="statusPill">
+    <span class="status-dot" id="statusDot"></span>
+    <span id="statusLabel">IDLE</span>
+    <span class="status-detail" id="statusDetail"></span>
+    <span class="bridge-badge" id="bridgeBadge" title="Antigravity Bridge SSE Status">LOCAL</span>
+    <span class="status-fps" id="fpsLabel">-- fps</span>
+  </div>
+
+  <button class="hud-toggle" id="hudToggle" title="Toggle HUD (H)">⚙</button>
+
+  <aside class="panel" id="controlPanel">
+    <div class="panel-section">
+      <div class="section-title">
+        <span>Antigravity State</span>
+        <button class="mini-btn" id="btnBlink">Blink</button>
+      </div>
+      <div class="btn-grid" id="stateButtons"></div>
+    </div>
+
+    <div class="panel-section">
+      <div class="section-title">
+        <span>Character Variant</span>
+        <div style="display:flex;gap:4px">
+          <button class="mini-btn" id="btnReloadSkins" title="Scan for installed skin packs">↻</button>
+          <button class="mini-btn" id="btnOpenSkins" title="Open Skins Folder">Folder</button>
+        </div>
+      </div>
+      <div class="toggle-row" id="variantButtons"></div>
+    </div>
+
+    <div class="panel-section">
+      <div class="section-title"><span>Camera Framing</span></div>
+      <div class="btn-row" id="cameraButtons"></div>
+    </div>
+
+    <div class="panel-section">
+      <div class="section-title"><span>Backdrop &amp; Performance</span></div>
+      <div class="toggle-row">
+        <button class="chip active" data-bg="studio">Studio</button>
+        <button class="chip" data-bg="checker">Alpha Grid</button>
+        <button class="chip" data-bg="transparent">Transparent</button>
+      </div>
+      <div class="toggle-row">
+        <button class="chip active" data-fps="60">60 fps</button>
+        <button class="chip" data-fps="30">30 fps Eco</button>
+      </div>
+    </div>
+
+    <div class="panel-section">
+      <div class="section-title"><span>Sound Effects (SFX)</span></div>
+      <div class="btn-row">
+        <button class="chip" data-sfx="mute">Mute</button>
+        <button class="chip active" data-sfx="alerts">Alerts</button>
+        <button class="chip" data-sfx="all">All</button>
+      </div>
+      <div class="slider-group">
+        <div class="slider-head"><span>SFX Volume</span><span id="valSfxVol">55%</span></div>
+        <input type="range" id="slSfxVol" min="0" max="1" step="0.05" value="0.55" />
+      </div>
+    </div>
+
+    <div class="panel-section">
+      <div class="section-title"><span>Companion Tests</span></div>
+      <div class="btn-grid">
+        <button class="chip" id="btnTestDrowsy" title="Toggle 5-min idle drowsiness">Drowsy (5m)</button>
+        <button class="chip" id="btnTestBubble" title="Trigger one-shot sample speech bubble">Bubble ▶</button>
+        <button class="chip" id="btnTestHeat1" title="Toggle Tier 1 mild overheat steam (10m)">Overheat T1</button>
+        <button class="chip" id="btnTestHeat2" title="Toggle Tier 2 medium overheat + sparks (30m)">Overheat T2</button>
+      </div>
+    </div>
+
+    <div class="panel-section">
+      <div class="section-title">
+        <span>Manual Rig Overrides</span>
+        <button class="mini-btn" id="btnAutoReset">Auto</button>
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-head"><span>Gaze X</span><span id="valGazeX">auto</span></div>
+        <input type="range" id="slGazeX" min="-1" max="1" step="0.02" value="0" />
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-head"><span>Gaze Y</span><span id="valGazeY">auto</span></div>
+        <input type="range" id="slGazeY" min="-1" max="1" step="0.02" value="0" />
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-head"><span>Blink</span><span id="valBlink">auto</span></div>
+        <input type="range" id="slBlink" min="0" max="1" step="0.02" value="0" />
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-head"><span>Jaw Open</span><span id="valJaw">auto</span></div>
+        <input type="range" id="slJaw" min="0" max="1" step="0.02" value="0" />
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-head"><span>Brow Angle</span><span id="valBrow">auto</span></div>
+        <input type="range" id="slBrow" min="-1" max="1" step="0.02" value="0" />
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-head"><span>Head Tilt</span><span id="valTilt">auto</span></div>
+        <input type="range" id="slTilt" min="-0.22" max="0.22" step="0.005" value="0" />
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-head"><span>Physics Strength</span><span id="valPhys">1.00</span></div>
+        <input type="range" id="slPhys" min="0" max="1.6" step="0.05" value="1" />
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-head"><span>Eye Glow</span><span id="valGlow">1.00</span></div>
+        <input type="range" id="slGlow" min="0.4" max="2.0" step="0.05" value="1" />
+      </div>
+    </div>
+
+    <div class="hint">
+      Click or drag the character to poke/rub/pet. Shift+drag to move/pan, scroll to zoom. Press <b>H</b> for HUD, <b>1–6</b> for states.
+    </div>
+
+    <div class="panel-footer">
+      <button class="chip danger-btn" id="btnQuitApp" title="Exit Mecha-Shark Companion">Quit App</button>
+    </div>
+  </aside>
+
+  <div class="error-banner" id="errorBanner"></div>
+
+  <script type="module">
+    import { WebGL2RigEngine } from "./engine.js";
+    import { MechaSharkRig } from "./rig.js";
+    import { MechaSharkSFX } from "./sfx.js";
+
+    const canvas = document.getElementById("stage");
+    const bubbleStackEl = document.getElementById("bubbleStack");
+    const statusDot = document.getElementById("statusDot");
+    const statusLabel = document.getElementById("statusLabel");
+    const statusDetail = document.getElementById("statusDetail");
+    const bridgeBadge = document.getElementById("bridgeBadge");
+    const fpsLabel = document.getElementById("fpsLabel");
+    const stateButtonsEl = document.getElementById("stateButtons");
+    const variantButtonsEl = document.getElementById("variantButtons");
+    const cameraButtonsEl = document.getElementById("cameraButtons");
+    const moveBannerEl = document.getElementById("moveBanner");
+    const errorBanner = document.getElementById("errorBanner");
+
+    // Detect Tauri v2 runtime cleanly (works with or without withGlobalTauri)
+    const isTauri = Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
+    async function tauriInvoke(cmd, args = {}) {
+      if (window.__TAURI__?.core?.invoke) {
+        return window.__TAURI__.core.invoke(cmd, args);
+      }
+      if (window.__TAURI_INTERNALS__?.invoke) {
+        return window.__TAURI_INTERNALS__.invoke(cmd, args);
+      }
+      return null;
+    }
+    async function tauriListen(eventName, handler) {
+      if (window.__TAURI__?.event?.listen) {
+        return window.__TAURI__.event.listen(eventName, handler);
+      }
+      return null;
+    }
+
+    const rgbToCss = ([r, g, b]) =>
+      `rgb(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)})`;
+
+    function showError(msg) {
+      errorBanner.style.display = "block";
+      errorBanner.textContent = msg;
+    }
+
+    async function boot() {
+      const sfx = new MechaSharkSFX();
+      const engine = new WebGL2RigEngine(canvas);
+
+      // Load external `skin://<id>/<file>.png` directly via Tauri binary IPC (zero HTTP/CORS/port dependency)
+      if (isTauri) {
+        engine.setCustomImageLoader(async (skinUrl) => {
+          const stripped = skinUrl.slice("skin://".length).split("?")[0];
+          const slash = stripped.indexOf("/");
+          if (slash <= 0) throw new Error(`Invalid skin URL: ${skinUrl}`);
+          const skinId = stripped.slice(0, slash);
+          const filename = stripped.slice(slash + 1);
+          const raw = await tauriInvoke("read_skin_layer", { skinId, filename });
+          if (!raw) throw new Error(`Empty skin bytes for ${skinUrl}`);
+          const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+          return URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+        });
+      }
+
+      const manifest = await engine.loadManifest("../assets/manifest.json", "../assets/");
+      const rig = new MechaSharkRig(engine, manifest, {
+        onSfx: (eventName, meta) => sfx.play(eventName, meta),
+      });
+
+      // Unlock Web Audio cleanly on first user interaction
+      const unlockAudio = () => sfx.unlock();
+      window.addEventListener("pointerdown", unlockAudio, { once: true });
+      window.addEventListener("keydown", unlockAudio, { once: true });
+
+      // Stacked floating speech bubble controller (up to 3 bubbles, typewriter reveal, click-to-dismiss)
+      const MAX_STACK_BUBBLES = 3;
+      const activeBubbles = [];
+      let pendingSeqTimers = [];
+      let lastReplyBatchSig = "";
+      let lastReplyBatchTime = 0;
+
+      function cancelPendingSequence() {
+        for (const t of pendingSeqTimers) clearTimeout(t);
+        pendingSeqTimers = [];
+      }
+
+      function removeBubbleEntry(entry) {
+        if (!entry || entry.removed) return;
+        entry.removed = true;
+        if (entry.hideTimer) clearTimeout(entry.hideTimer);
+        if (entry.typeTimer) clearInterval(entry.typeTimer);
+        entry.el.classList.remove("visible");
+        const idx = activeBubbles.indexOf(entry);
+        if (idx >= 0) activeBubbles.splice(idx, 1);
+        setTimeout(() => {
+          if (entry.el.parentNode) entry.el.parentNode.removeChild(entry.el);
+        }, 230);
+      }
+
+      function hideBubble() {
+        cancelPendingSequence();
+        for (const entry of [...activeBubbles]) removeBubbleEntry(entry);
+      }
+
+      function clearStatusBubbles() {
+        for (const entry of [...activeBubbles]) {
+          if (entry.isStatus) removeBubbleEntry(entry);
+        }
+      }
+
+      function pushBubble(text, opts = {}) {
+        const clean = String(text || "").trim();
+        if (!clean) return;
+
+        const isStatus = !!opts.statusStyle;
+        const durationMs = opts.durationMs ?? (isStatus ? 3200 : 7400);
+
+        if (isStatus) {
+          // Keep working tool-status pills concise by replacing any prior status pill
+          clearStatusBubbles();
+        } else {
+          clearStatusBubbles();
+          while (activeBubbles.length >= MAX_STACK_BUBBLES) {
+            removeBubbleEntry(activeBubbles[0]);
+          }
+        }
+
+        const el = document.createElement("div");
+        el.className = "speech-bubble" + (isStatus ? " status-style" : "");
+        el.title = "Click to dismiss";
+        if (opts.accentColor) el.style.borderLeftColor = opts.accentColor;
+        el.textContent = isStatus ? clean : "";
+        bubbleStackEl.appendChild(el);
+
+        const entry = { el, isStatus, hideTimer: null, typeTimer: null, removed: false };
+        activeBubbles.push(entry);
+        el.addEventListener("click", () => removeBubbleEntry(entry));
+
+        requestAnimationFrame(() => {
+          if (!entry.removed) el.classList.add("visible");
+        });
+
+        if (!isStatus) {
+          let i = 0;
+          const step = Math.max(1, Math.ceil(clean.length / 26));
+          entry.typeTimer = setInterval(() => {
+            i = Math.min(clean.length, i + step);
+            el.textContent = clean.slice(0, i);
+            if (i >= clean.length) {
+              clearInterval(entry.typeTimer);
+              entry.typeTimer = null;
+            }
+          }, 22);
+        }
+
+        if (durationMs > 0) {
+          entry.hideTimer = setTimeout(() => removeBubbleEntry(entry), durationMs);
+        }
+      }
+
+      function showBubble(text, opts = {}) {
+        if (Array.isArray(text)) {
+          showBubbleSequence(text, opts);
+          return;
+        }
+        const clean = String(text || "").trim();
+        if (!clean) {
+          hideBubble();
+          return;
+        }
+        pushBubble(clean, opts);
+      }
+
+      function showBubbleSequence(items, opts = {}) {
+        const list = (Array.isArray(items) ? items : [items])
+          .map((s) => String(s || "").trim())
+          .filter(Boolean)
+          .slice(0, MAX_STACK_BUBBLES);
+        if (list.length === 0) return;
+
+        const isStatus = !!opts.statusStyle;
+        if (!isStatus) {
+          const sig = list.join("\n");
+          const now = performance.now();
+          if (sig === lastReplyBatchSig && now - lastReplyBatchTime < 9000) {
+            return;
+          }
+          lastReplyBatchSig = sig;
+          lastReplyBatchTime = now;
+        }
+
+        cancelPendingSequence();
+        clearStatusBubbles();
+
+        if (isStatus) {
+          pushBubble(list[0], opts);
+          return;
+        }
+
+        // Display up to 3 sentences from the start of the response, staggered cleanly
+        const staggerMs = opts.staggerMs ?? 1550;
+        const baseDur = opts.durationMs ?? 7800;
+        list.forEach((sentence, idx) => {
+          const delay = idx * staggerMs;
+          const dur = baseDur + (list.length - 1 - idx) * 900;
+          if (delay === 0) {
+            pushBubble(sentence, { ...opts, statusStyle: false, durationMs: dur });
+          } else {
+            const t = setTimeout(() => {
+              pushBubble(sentence, { ...opts, statusStyle: false, durationMs: dur });
+            }, delay);
+            pendingSeqTimers.push(t);
+          }
+        });
+      }
+
+      // Build state buttons
+      const stateKeys = Object.keys(manifest.states);
+      const stateBtnMap = new Map();
+      for (const key of stateKeys) {
+        const st = manifest.states[key];
+        const btn = document.createElement("button");
+        btn.className = "chip" + (key === "idle" ? " active" : "");
+        btn.innerHTML = `<span class="chip-dot" style="background:${rgbToCss(st.eyeColor)};box-shadow:0 0 8px ${rgbToCss(st.eyeColor)}"></span>${st.label}`;
+        btn.addEventListener("click", () => {
+          sfx.unlock();
+          applyState(key, "", "", true);
+        });
+        stateButtonsEl.appendChild(btn);
+        stateBtnMap.set(key, btn);
+      }
+
+      // Dynamic variant buttons (standard + any discovered external skin packs)
+      const variantBtnMap = new Map();
+      function renderVariantButtons() {
+        variantButtonsEl.innerHTML = "";
+        variantBtnMap.clear();
+        const variants = engine.getVariants();
+        for (const [key, spec] of Object.entries(variants)) {
+          const btn = document.createElement("button");
+          btn.className = "chip" + (key === engine.getVariant() ? " active" : "");
+          btn.textContent = spec.label || key;
+          btn.addEventListener("click", () => {
+            sfx.unlock();
+            applyVariant(key);
+          });
+          variantButtonsEl.appendChild(btn);
+          variantBtnMap.set(key, btn);
+        }
+      }
+      renderVariantButtons();
+
+      async function applyVariant(key, persist = true, forceReload = false) {
+        const res = await engine.setVariant(key, { forceReload });
+        if (!res.ok) {
+          if (res.reason === "asset_missing") {
+            showBubble("선택한 스킨 에셋을 불러올 수 없습니다.", {
+              statusStyle: true,
+              durationMs: 3200,
+            });
+          }
+          return res;
+        }
+        for (const [k, b] of variantBtnMap) b.classList.toggle("active", k === res.variant);
+        if (persist) {
+          try {
+            localStorage.setItem("mecha_shark_variant", res.variant);
+          } catch (_) {}
+          if (isTauri) {
+            tauriInvoke("set_active_skin", { skinId: res.variant }).catch(() => {});
+          }
+        }
+        return res;
+      }
+
+      async function syncExternalSkins(list, activateId = null) {
+        engine.setExternalVariants(Array.isArray(list) ? list : []);
+        renderVariantButtons();
+        const current = engine.getVariant();
+        const avail = engine.getVariants();
+        if (activateId && avail[activateId]) {
+          await applyVariant(activateId, true, true);
+        } else if (!avail[current]) {
+          await applyVariant("standard", true, false);
+        } else if (current !== "standard") {
+          // Reload active external skin in case its PNG file was updated on disk
+          await applyVariant(current, false, true);
+        }
+      }
+
+      document.getElementById("btnReloadSkins").addEventListener("click", async () => {
+        if (isTauri) {
+          const list = await tauriInvoke("reload_skins", { activate: null }).catch(() => []);
+          await syncExternalSkins(list);
+          showBubble(`스킨 ${(list || []).length}개 감지됨`, { statusStyle: true, durationMs: 2600 });
+        } else if (bridgeOrigin) {
+          fetch(`${bridgeOrigin}/api/skins`, { cache: "no-store" })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => d && syncExternalSkins(d.skins || []))
+            .catch(() => {});
+        }
+      });
+
+      const btnOpenSkins = document.getElementById("btnOpenSkins");
+      if (!isTauri) {
+        btnOpenSkins.style.display = "none";
+      } else {
+        btnOpenSkins.addEventListener("click", () => {
+          tauriInvoke("open_skins_folder").catch(() => {});
+        });
+      }
+
+      const btnQuitApp = document.getElementById("btnQuitApp");
+      btnQuitApp.addEventListener("click", () => {
+        if (isTauri) {
+          tauriInvoke("quit_app").catch(() => {});
+        } else {
+          window.close();
+        }
+      });
+
+      // Build camera buttons
+      const camBtnMap = new Map();
+      for (const [key, preset] of Object.entries(manifest.cameraPresets)) {
+        const btn = document.createElement("button");
+        btn.className = "chip" + (key === "full" ? " active" : "");
+        btn.textContent = preset.label;
+        btn.addEventListener("click", () => applyCamera(key));
+        cameraButtonsEl.appendChild(btn);
+        camBtnMap.set(key, btn);
+      }
+
+      function applyState(key, detail = "", bubble = "", forceEffects = false, bubbles = null) {
+        if (!manifest.states[key]) return;
+        rig.setState(key, { forceEffects });
+        for (const [k, b] of stateBtnMap) b.classList.toggle("active", k === key);
+        const col = rgbToCss(manifest.states[key].eyeColor);
+        statusDot.style.background = col;
+        statusDot.style.boxShadow = `0 0 10px ${col}`;
+        statusLabel.textContent = key.toUpperCase();
+        statusDetail.textContent = detail ? `· ${detail}` : "";
+
+        const bubbleList =
+          Array.isArray(bubbles) && bubbles.length > 0
+            ? bubbles
+            : bubble
+            ? [bubble]
+            : [];
+
+        if (bubbleList.length > 0) {
+          showBubbleSequence(bubbleList, {
+            statusStyle: key === "working",
+            accentColor: col,
+          });
+        } else if (key === "idle") {
+          // Let existing reply bubbles finish naturally, only clear working status pills
+          clearStatusBubbles();
+        }
+      }
+
+      function applyCamera(key, immediate = false) {
+        if (!manifest.cameraPresets[key]) return;
+        engine.setCameraPreset(key, immediate);
+        for (const [k, b] of camBtnMap) b.classList.toggle("active", k === key);
+        try {
+          localStorage.setItem("mecha_shark_camera", key);
+        } catch (_) {}
+      }
+
+      function applyBackdrop(mode) {
+        document.documentElement.classList.toggle("transparent-mode", mode === "transparent");
+        document.body.classList.remove("transparent-mode", "checker-mode");
+        if (mode === "transparent") document.body.classList.add("transparent-mode");
+        if (mode === "checker") document.body.classList.add("checker-mode");
+        engine.transparentBg = mode === "transparent";
+        document.querySelectorAll("[data-bg]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.bg === mode);
+        });
+      }
+
+      document.querySelectorAll("[data-bg]").forEach((btn) => {
+        btn.addEventListener("click", () => applyBackdrop(btn.dataset.bg));
+      });
+
+      document.getElementById("btnBlink").addEventListener("click", () => rig.triggerBlink());
+      document.getElementById("hudToggle").addEventListener("click", () => {
+        document.body.classList.toggle("hud-hidden");
+      });
+
+      // Manual override sliders
+      const bindOverride = (slId, valId, prop, fmt = (v) => v.toFixed(2)) => {
+        const sl = document.getElementById(slId);
+        const lb = document.getElementById(valId);
+        sl.addEventListener("input", () => {
+          const v = parseFloat(sl.value);
+          rig.overrides[prop] = v;
+          lb.textContent = fmt(v);
+        });
+      };
+
+      bindOverride("slGazeX", "valGazeX", "gazeX");
+      bindOverride("slGazeY", "valGazeY", "gazeY");
+      bindOverride("slBlink", "valBlink", "blink");
+      bindOverride("slJaw", "valJaw", "jaw");
+      bindOverride("slBrow", "valBrow", "brow");
+      bindOverride("slTilt", "valTilt", "headTilt", (v) => `${(v * 57.3).toFixed(1)}°`);
+      bindOverride("slPhys", "valPhys", "physicsStrength");
+      bindOverride("slGlow", "valGlow", "eyeGlow");
+
+      document.getElementById("btnAutoReset").addEventListener("click", () => {
+        rig.overrides.gazeX = null;
+        rig.overrides.gazeY = null;
+        rig.overrides.blink = null;
+        rig.overrides.jaw = null;
+        rig.overrides.brow = null;
+        rig.overrides.headTilt = null;
+        rig.overrides.physicsStrength = 1.0;
+        rig.overrides.eyeGlow = 1.0;
+        for (const [slId, valId, defVal, label] of [
+          ["slGazeX", "valGazeX", 0, "auto"],
+          ["slGazeY", "valGazeY", 0, "auto"],
+          ["slBlink", "valBlink", 0, "auto"],
+          ["slJaw", "valJaw", 0, "auto"],
+          ["slBrow", "valBrow", 0, "auto"],
+          ["slTilt", "valTilt", 0, "auto"],
+          ["slPhys", "valPhys", 1, "1.00"],
+          ["slGlow", "valGlow", 1, "1.00"],
+        ]) {
+          document.getElementById(slId).value = defVal;
+          document.getElementById(valId).textContent = label;
+        }
+      });
+
+      // SFX Mode & Volume controls
+      const slSfxVol = document.getElementById("slSfxVol");
+      const valSfxVol = document.getElementById("valSfxVol");
+
+      function syncSfxUi() {
+        document.querySelectorAll("[data-sfx]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.sfx === sfx.mode);
+        });
+        slSfxVol.value = sfx.volume;
+        valSfxVol.textContent = `${Math.round(sfx.volume * 100)}%`;
+      }
+      syncSfxUi();
+
+      document.querySelectorAll("[data-sfx]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          sfx.unlock();
+          sfx.setMode(btn.dataset.sfx);
+          syncSfxUi();
+        });
+      });
+
+      slSfxVol.addEventListener("input", () => {
+        sfx.unlock();
+        sfx.setVolume(parseFloat(slSfxVol.value));
+        valSfxVol.textContent = `${Math.round(sfx.volume * 100)}%`;
+      });
+
+      // Companion test helpers (clear toggle states, mutually exclusive Drowsy vs Overheat, 1-shot Bubble pulse)
+      const btnTestDrowsy = document.getElementById("btnTestDrowsy");
+      const btnTestHeat1 = document.getElementById("btnTestHeat1");
+      const btnTestHeat2 = document.getElementById("btnTestHeat2");
+      const btnTestBubble = document.getElementById("btnTestBubble");
+
+      function syncCompanionTestUi() {
+        const isDrowsy = rig.stateName === "idle" && (rig.idleElapsed >= 300 || rig.sleepyFactor > 0.25);
+        btnTestDrowsy.classList.toggle("active", isDrowsy);
+        btnTestHeat1.classList.toggle("active", !isDrowsy && rig.overheatTier === 1);
+        btnTestHeat2.classList.toggle("active", !isDrowsy && rig.overheatTier === 2);
+      }
+
+      btnTestDrowsy.addEventListener("click", () => {
+        const active = btnTestDrowsy.classList.contains("active");
+        if (active) {
+          rig.simulateIdleTime(0);
+        } else {
+          applyState("idle");
+          rig.simulateIdleTime(305);
+        }
+        syncCompanionTestUi();
+      });
+
+      btnTestHeat1.addEventListener("click", () => {
+        const active = btnTestHeat1.classList.contains("active");
+        if (active) {
+          rig.simulateWorkTime(0);
+        } else {
+          rig.simulateWorkTime(620);
+          if (rig.stateName === "error") applyState("working");
+        }
+        syncCompanionTestUi();
+      });
+
+      btnTestHeat2.addEventListener("click", () => {
+        const active = btnTestHeat2.classList.contains("active");
+        if (active) {
+          rig.simulateWorkTime(0);
+        } else {
+          rig.simulateWorkTime(1860);
+          if (rig.stateName === "error") applyState("working");
+        }
+        syncCompanionTestUi();
+      });
+
+      let bubbleTestReturnTimer = null;
+      btnTestBubble.addEventListener("click", () => {
+        sfx.unlock();
+        btnTestBubble.classList.add("active");
+        setTimeout(() => btnTestBubble.classList.remove("active"), 380);
+        if (bubbleTestReturnTimer) clearTimeout(bubbleTestReturnTimer);
+        const prevState = rig.stateName === "responding" ? "idle" : rig.stateName;
+        lastReplyBatchSig = "";
+        applyState(
+          "responding",
+          "intro",
+          "",
+          true,
+          [
+            "안녕하세요! 메카-샤크 데스크톱 컴패니언입니다. 클릭하거나 쓰다듬어 보세요!",
+            "Hi! I'm Mecha-Shark, your interactive desktop companion. Try poking or petting me!",
+          ]
+        );
+        bubbleTestReturnTimer = setTimeout(() => {
+          bubbleTestReturnTimer = null;
+          if (rig.stateName === "responding") {
+            applyState(prevState);
+          }
+        }, 6800);
+      });
+
+      // Mouse gaze tracking + body-zone poke + full-body drag rub/pet + background drag pan + wheel zoom
+      // In Tauri native overlay mode: plain drag on character = pet/rub; Shift+drag / Alt+drag / Move-Unlocked = native window drag
+      let moveUnlocked = false;
+      function setMoveUnlocked(on) {
+        moveUnlocked = !!on;
+        document.body.classList.toggle("move-unlocked", moveUnlocked);
+        if (isTauri && moveUnlocked) {
+          tauriInvoke("set_click_through", { ignore: false }).catch(() => {});
+        }
+      }
+      moveBannerEl.addEventListener("pointerdown", (e) => {
+        if (e.button === 0 && isTauri) {
+          tauriInvoke("start_window_drag").catch(() => {});
+        }
+      });
+
+      let pointerDown = false;
+      let dragMode = null; // "pan" | "pet" | "rub" | "poke"
+      let downX = 0;
+      let downY = 0;
+      let lastX = 0;
+      let lastY = 0;
+      let downHit = null;
+      let petAccumDist = 0;
+      let petAccumDx = 0;
+      let petAccumDy = 0;
+
+      window.addEventListener("pointermove", (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const nx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+        const ny = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1;
+        rig.setPointerNormalized(nx, ny);
+
+        if (!pointerDown && e.target === canvas) {
+          const hover = engine.hitTestPoint(e.clientX, e.clientY);
+          canvas.classList.toggle("hover-character", !!hover);
+        }
+
+        if (!pointerDown) return;
+
+        const dxPx = e.clientX - lastX;
+        const dyPx = e.clientY - lastY;
+        const totalMove = Math.hypot(e.clientX - downX, e.clientY - downY);
+
+        if (dragMode === "poke" && totalMove > 7) {
+          if (downHit) {
+            dragMode =
+              downHit.zone === "head" || downHit.zone === "dorsal_fin" ? "pet" : "rub";
+          } else {
+            dragMode = "pan";
+          }
+        }
+
+        if (dragMode === "pet") {
+          petAccumDist += Math.hypot(dxPx, dyPx);
+          petAccumDx += dxPx;
+          petAccumDy += dyPx;
+          if (petAccumDist > 12) {
+            const liveHit = engine.hitTestPoint(e.clientX, e.clientY) || downHit;
+            if (liveHit && (liveHit.zone === "head" || liveHit.zone === "dorsal_fin")) {
+              rig.handlePet(liveHit, petAccumDx, petAccumDy);
+            } else if (liveHit) {
+              rig.handleRub(liveHit, petAccumDx, petAccumDy);
+            }
+            petAccumDist = 0;
+            petAccumDx = 0;
+            petAccumDy = 0;
+          }
+        } else if (dragMode === "rub") {
+          const stepDist = Math.hypot(dxPx, dyPx);
+          if (stepDist >= 2) {
+            const liveHit = engine.hitTestPoint(e.clientX, e.clientY);
+            if (liveHit) {
+              rig.handleRub(liveHit, dxPx, dyPx);
+            }
+          }
+        } else if (dragMode === "pan") {
+          const dx = dxPx / Math.max(1, rect.width);
+          const dy = dyPx / Math.max(1, rect.height);
+          engine.panCamera(dx * 0.9, dy * 0.9);
+        }
+
+        lastX = e.clientX;
+        lastY = e.clientY;
+      });
+
+      window.addEventListener("pointerleave", () => {
+        rig.pointerActive = false;
+      });
+
+      canvas.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        sfx.unlock();
+
+        // Tauri native overlay window move: Shift+drag, Alt+drag, or System Tray Move-Unlocked
+        if (isTauri && (moveUnlocked || e.shiftKey || e.altKey)) {
+          tauriInvoke("start_window_drag").catch(() => {});
+          return;
+        }
+
+        pointerDown = true;
+        downX = lastX = e.clientX;
+        downY = lastY = e.clientY;
+        petAccumDist = 0;
+        petAccumDx = 0;
+        petAccumDy = 0;
+        downHit = engine.hitTestPoint(e.clientX, e.clientY);
+        dragMode = downHit && !e.shiftKey ? "poke" : "pan";
+      });
+
+      window.addEventListener("pointerup", (e) => {
+        if (pointerDown && dragMode === "poke" && downHit) {
+          const moved = Math.hypot(e.clientX - downX, e.clientY - downY);
+          if (moved <= 7) {
+            rig.handlePoke(downHit, e.clientX - downX, e.clientY - downY);
+          }
+        }
+        pointerDown = false;
+        dragMode = null;
+        downHit = null;
+      });
+
+      canvas.addEventListener(
+        "wheel",
+        (e) => {
+          e.preventDefault();
+          engine.zoomCamera(e.deltaY < 0 ? 1.12 : 0.89);
+        },
+        { passive: false }
+      );
+
+      // Keyboard shortcuts: H = HUD toggle, 1-6 = states, Esc = lock move mode
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && moveUnlocked) {
+          setMoveUnlocked(false);
+          if (isTauri) tauriInvoke("sync_move_unlocked", { unlocked: false }).catch(() => {});
+        } else if (e.key === "h" || e.key === "H") {
+          document.body.classList.toggle("hud-hidden");
+        } else if (e.key >= "1" && e.key <= "6") {
+          const k = stateKeys[parseInt(e.key, 10) - 1];
+          if (k) applyState(k);
+        }
+      });
+
+      // Performance / FPS cap (60 default, 30 Eco for desktop widget overlay)
+      let targetFps = 60;
+      function applyFpsCap(fps) {
+        targetFps = fps <= 30 ? 30 : 60;
+        document.querySelectorAll("[data-fps]").forEach((b) => {
+          b.classList.toggle("active", Number(b.dataset.fps) === targetFps);
+        });
+      }
+      document.querySelectorAll("[data-fps]").forEach((btn) => {
+        btn.addEventListener("click", () => applyFpsCap(Number(btn.dataset.fps)));
+      });
+
+      // URL query params & saved preferences (with sensible defaults for Tauri desktop overlay)
+      const params = new URLSearchParams(window.location.search);
+      if (isTauri) {
+        document.body.classList.add("tauri-overlay");
+        applyBackdrop("transparent");
+        document.body.classList.add("hud-hidden");
+        applyFpsCap(30);
+        let savedCam = "upper";
+        try {
+          savedCam = localStorage.getItem("mecha_shark_camera") || "upper";
+        } catch (_) {}
+        applyCamera(manifest.cameraPresets[savedCam] ? savedCam : "upper", true);
+      }
+
+      if (params.get("state")) applyState(params.get("state"));
+      if (params.get("camera")) applyCamera(params.get("camera"), true);
+      if (params.get("transparent") === "1") applyBackdrop("transparent");
+      if (params.get("hud") === "0") document.body.classList.add("hud-hidden");
+      if (params.get("hud") === "1") document.body.classList.remove("hud-hidden");
+      if (params.get("fps")) applyFpsCap(Number(params.get("fps")));
+
+      // Restore saved, `.active`, or URL-selected character variant (for both Tauri IPC & HTTP bridge)
+      const urlVariant = params.get("variant");
+      let savedVariant = null;
+      try {
+        savedVariant = localStorage.getItem("mecha_shark_variant");
+      } catch (_) {}
+
+      if (isTauri) {
+        tauriInvoke("list_external_skins")
+          .then(async (payload) => {
+            const list = Array.isArray(payload) ? payload : payload?.skins || [];
+            const markerActive = Array.isArray(payload) ? null : payload?.active || null;
+            await syncExternalSkins(list);
+            const target = urlVariant || markerActive || savedVariant;
+            if (target && target !== engine.getVariant() && engine.getVariants()[target]) {
+              await applyVariant(target, Boolean(markerActive && target === markerActive), false);
+            }
+          })
+          .catch(() => {});
+      } else if (bridgeOrigin) {
+        fetch(`${bridgeOrigin}/api/skins`, { cache: "no-store" })
+          .then((r) => (r.ok ? r.json() : null))
+          .then(async (data) => {
+            const list = data?.skins || [];
+            const markerActive = data?.active || null;
+            await syncExternalSkins(list);
+            const target = urlVariant || markerActive || savedVariant;
+            if (target && target !== engine.getVariant() && engine.getVariants()[target]) {
+              await applyVariant(target, false, false);
+            }
+          })
+          .catch(() => {});
+      } else if (urlVariant && urlVariant !== engine.getVariant() && engine.getVariants()[urlVariant]) {
+        applyVariant(urlVariant, false);
+      }
+
+      // Live Antigravity Bridge SSE connection (auto-fallback to LOCAL if static server)
+      let bridgeConnected = false;
+      const bridgeParam = params.get("bridge");
+      const bridgeOrigin =
+        bridgeParam === "0"
+          ? null
+          : bridgeParam && bridgeParam.startsWith("http")
+          ? bridgeParam.replace(/\/$/, "")
+          : isTauri
+          ? "http://127.0.0.1:8765"
+          : window.location.origin;
+
+      function setBridgeUi(connected) {
+        bridgeConnected = connected;
+        bridgeBadge.textContent = connected ? "LIVE" : "LOCAL";
+        bridgeBadge.classList.toggle("connected", connected);
+      }
+
+      let lastBridgeSeq = -1;
+      function applyBridgeStatePayload(data) {
+        if (!data || typeof data !== "object") return;
+        if (typeof data.seq === "number" && data.seq > 0) {
+          if (data.seq === lastBridgeSeq) return;
+          lastBridgeSeq = data.seq;
+        }
+        if (typeof data.workSec === "number") {
+          rig.syncServerWorkTime(data.workSec);
+        }
+        if (data.state) {
+          applyState(
+            data.state,
+            data.detail || "",
+            data.bubble || "",
+            false,
+            Array.isArray(data.bubbles) ? data.bubbles : null
+          );
+        }
+        if (data.camera) applyCamera(data.camera);
+        if (data.variant) applyVariant(data.variant);
+      }
+
+      // In browser/external-server mode, subscribe via SSE. In Tauri mode, native IPC (`agy:state`)
+      // pushes directly without duplicating traffic over a second EventSource connection.
+      if (!isTauri && bridgeOrigin && typeof EventSource !== "undefined") {
+        // Probe /api/health once before opening EventSource to avoid noisy console 404s on static servers
+        fetch(`${bridgeOrigin}/api/health`, { cache: "no-store" })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((info) => {
+            if (!info || !info.ok) return;
+            const es = new EventSource(`${bridgeOrigin}/api/events`);
+            es.addEventListener("open", () => setBridgeUi(true));
+            es.addEventListener("error", () => setBridgeUi(false));
+            es.addEventListener("state", (ev) => {
+              try {
+                applyBridgeStatePayload(JSON.parse(ev.data));
+              } catch (_) {}
+            });
+          })
+          .catch(() => setBridgeUi(false));
+      }
+
+      // Tauri v2 Native Overlay IPC: global cursor gaze + per-pixel alpha click-through + tray commands + direct state push
+      if (isTauri) {
+        let lastIgnoreCursor = null;
+        const hudToggleEl = document.getElementById("hudToggle");
+        const controlPanelEl = document.getElementById("controlPanel");
+
+        function pointInVisibleRect(el, x, y, pad = 2) {
+          if (!el) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return false;
+          return x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
+        }
+
+        function isInteractiveAtClient(clientX, clientY) {
+          if (moveUnlocked || pointerDown) return true;
+          const hudVisible = !document.body.classList.contains("hud-hidden");
+          if (hudVisible && (pointInVisibleRect(controlPanelEl, clientX, clientY) || pointInVisibleRect(statusDot.parentElement, clientX, clientY))) {
+            return true;
+          }
+          if (pointInVisibleRect(hudToggleEl, clientX, clientY, 4)) return true;
+          for (const entry of activeBubbles) {
+            if (!entry.removed && pointInVisibleRect(entry.el, clientX, clientY, 2)) {
+              return true;
+            }
+          }
+          return engine.isOpaqueAt(clientX, clientY, 22);
+        }
+
+        tauriListen("global-cursor", (ev) => {
+          const p = ev.payload;
+          if (!p) return;
+          rig.setGlobalPointer(p.dxNorm ?? 0, p.dyNorm ?? 0, p.distPx ?? 0);
+          const shouldIgnore = p.insideWindow
+            ? !isInteractiveAtClient(p.clientX, p.clientY)
+            : !(moveUnlocked || pointerDown);
+          if (shouldIgnore !== lastIgnoreCursor) {
+            lastIgnoreCursor = shouldIgnore;
+            tauriInvoke("set_click_through", { ignore: shouldIgnore }).catch(() => {});
+          }
+        });
+
+        tauriListen("agy:state", (ev) => {
+          setBridgeUi(true);
+          applyBridgeStatePayload(ev.payload);
+        });
+
+        tauriListen("skins:updated", (ev) => {
+          const p = ev.payload;
+          if (!p) return;
+          syncExternalSkins(p.skins || [], p.activate || null);
+        });
+
+        tauriListen("tray:command", (ev) => {
+          const cmd = ev.payload;
+          if (!cmd || typeof cmd !== "object") return;
+          if (cmd.type === "variant" && cmd.value) applyVariant(cmd.value);
+          else if (cmd.type === "camera" && cmd.value) applyCamera(cmd.value);
+          else if (cmd.type === "fps" && cmd.value) applyFpsCap(Number(cmd.value));
+          else if (cmd.type === "sfx" && cmd.value) {
+            sfx.setMode(cmd.value);
+            syncSfxUi();
+          } else if (cmd.type === "toggle_hud") {
+            document.body.classList.toggle("hud-hidden");
+          } else if (cmd.type === "move_unlocked") {
+            setMoveUnlocked(Boolean(cmd.value));
+          } else if (cmd.type === "blink") {
+            rig.triggerBlink();
+          } else if (cmd.type === "notify" && cmd.text) {
+            showBubble(cmd.text, { statusStyle: true, durationMs: 4200 });
+          }
+        });
+
+        // Push initial state snapshot & sync tray checkmarks
+        tauriInvoke("get_bridge_state").then((snap) => {
+          if (snap && snap.state) {
+            setBridgeUi(true);
+            applyBridgeStatePayload(snap);
+          }
+        }).catch(() => {});
+      }
+
+      // Public external API for Bridge, Tauri v2, & postMessage integration
+      window.MechaSharkWidget = {
+        setState: (st, detail = "", bubble = "", bubbles = null) =>
+          applyState(st, detail, bubble, false, bubbles),
+        setVariant: (variantId) => applyVariant(variantId),
+        getVariant: () => engine.getVariant(),
+        getVariants: () => engine.getVariants(),
+        showBubble: (text, durationMs) => showBubble(text, { durationMs }),
+        showBubbles: (list, durationMs) => showBubbleSequence(list, { durationMs }),
+        hideBubble,
+        setCamera: (preset) => applyCamera(preset),
+        setTransparent: (on) => applyBackdrop(on ? "transparent" : "studio"),
+        setMoveUnlocked,
+        setFpsCap: (fps) => applyFpsCap(fps),
+        setSfxMode: (mode) => {
+          sfx.setMode(mode);
+          syncSfxUi();
+        },
+        setSfxVolume: (v) => {
+          sfx.setVolume(v);
+          syncSfxUi();
+        },
+        setGlobalPointer: (dxNorm, dyNorm, distPx = 0) => rig.setGlobalPointer(dxNorm, dyNorm, distPx),
+        setAudioAmplitude: (v) => {
+          rig.externalAudioAmp = v === null ? null : Number(v);
+        },
+        isOpaqueAt: (x, y) => engine.isOpaqueAt(x, y),
+        simulateIdleTime: (sec) => rig.simulateIdleTime(sec),
+        simulateWorkTime: (sec) => rig.simulateWorkTime(sec),
+        triggerBlink: () => rig.triggerBlink(),
+        getState: () => rig.stateName,
+        isBridgeConnected: () => bridgeConnected,
+      };
+
+      window.addEventListener("message", (ev) => {
+        const msg = ev.data;
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "agy:state" && msg.state) {
+          applyState(
+            msg.state,
+            msg.detail || "",
+            msg.bubble || "",
+            false,
+            Array.isArray(msg.bubbles) ? msg.bubbles : null
+          );
+        }
+        if (msg.type === "agy:bubble") {
+          showBubble(Array.isArray(msg.bubbles) ? msg.bubbles : msg.text || "", {
+            durationMs: msg.durationMs,
+          });
+        }
+        if (msg.type === "agy:camera" && msg.camera) applyCamera(msg.camera);
+        if (msg.type === "agy:audio") rig.externalAudioAmp = msg.amplitude ?? null;
+        if (msg.type === "agy:pointer") rig.setGlobalPointer(msg.dxNorm ?? 0, msg.dyNorm ?? 0, msg.distPx ?? 0);
+      });
+
+      // Render loop with automatic background-tab pause & optional 30fps Eco cap
+      // Uses real wall-clock timestamps so cumulative work/idle timers never stall when hidden or throttled
+      let lastTime = performance.now();
+      let lastWallTime = Date.now();
+      let lastDraw = 0;
+      let fpsFrames = 0;
+      let fpsAccum = 0;
+
+      function frame(now) {
+        requestAnimationFrame(frame);
+        const wallNow = Date.now();
+        if (document.hidden) {
+          const hiddenDt = Math.max(0, (wallNow - lastWallTime) / 1000);
+          lastWallTime = wallNow;
+          lastTime = now;
+          if (hiddenDt > 0) rig.advanceWallClock(hiddenDt);
+          return;
+        }
+
+        const minFrameMs = targetFps <= 30 ? 31.5 : 0;
+        if (minFrameMs > 0 && now - lastDraw < minFrameMs) {
+          return;
+        }
+        lastDraw = now;
+
+        const dt = (now - lastTime) / 1000;
+        const wallDt = Math.max(0, (wallNow - lastWallTime) / 1000);
+        lastTime = now;
+        lastWallTime = wallNow;
+
+        rig.update(dt, wallDt);
+        engine.render(dt);
+
+        fpsFrames++;
+        fpsAccum += dt;
+        if (fpsAccum >= 0.4) {
+          fpsLabel.textContent = `${Math.round(fpsFrames / fpsAccum)} fps`;
+          fpsFrames = 0;
+          fpsAccum = 0;
+          syncCompanionTestUi();
+        }
+      }
+
+      requestAnimationFrame(frame);
+    }
+
+    boot().catch((err) => {
+      console.error(err);
+      showError(`Viewer failed to start:\n${err.message}\n\nMake sure you serve the project root via HTTP (e.g. python -m http.server 8000).`);
+    });
+  </script>
+</body>
+</html>

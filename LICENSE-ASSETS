@@ -1,0 +1,26 @@
+Asset & Artwork License (CC BY-NC-SA 4.0)
+=========================================
+
+Scope
+-----
+Source code in this repository (`viewer/`, `bridge/`, `scripts/`,
+`src-tauri/src/`, build configs, and shaders) is licensed under the
+MIT License (see `LICENSE`).
+
+All character illustrations, layer PNGs, and derived app icons under:
+  - `assets/`
+  - `src-tauri/icons/`
+
+are licensed under:
+  Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International
+  (CC BY-NC-SA 4.0)
+
+Full license text:
+  https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+
+Summary
+-------
+You may share and adapt the artwork under these terms:
+  - Attribution (BY): Give credit and link to the license.
+  - NonCommercial (NC): No commercial use.
+  - ShareAlike (SA): Distribute derivatives under the same license.

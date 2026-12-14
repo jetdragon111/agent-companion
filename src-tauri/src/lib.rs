@@ -1,0 +1,630 @@
+mod bridge;
+pub mod hook;
+mod skins;
+
+use bridge::{spawn_http_bridge, spawn_transcript_watcher, StateHub, WidgetStateSnapshot};
+use serde::Serialize;
+use serde_json::json;
+use skins::ExternalSkin;
+use std::collections::{HashMap, HashSet};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::time::Duration;
+use tauri::{
+    image::Image,
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow,
+};
+
+#[derive(Clone, Serialize)]
+struct GlobalCursorPayload {
+    #[serde(rename = "clientX")]
+    client_x: f64,
+    #[serde(rename = "clientY")]
+    client_y: f64,
+    #[serde(rename = "dxNorm")]
+    dx_norm: f64,
+    #[serde(rename = "dyNorm")]
+    dy_norm: f64,
+    #[serde(rename = "distPx")]
+    dist_px: f64,
+    #[serde(rename = "insideWindow")]
+    inside_window: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct SkinsStatePayload {
+    skins: Vec<ExternalSkin>,
+    active: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+struct SkinsUpdatedPayload {
+    skins: Vec<ExternalSkin>,
+    activate: Option<String>,
+}
+
+struct AppState {
+    hub: Arc<StateHub>,
+    move_unlocked: Arc<AtomicBool>,
+    move_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    autostart_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    hook_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    variant_submenu: Mutex<Option<Submenu<tauri::Wry>>>,
+    variant_menu_items: Mutex<HashMap<String, MenuItem<tauri::Wry>>>,
+}
+
+#[tauri::command]
+fn set_click_through(window: WebviewWindow, ignore: bool) -> Result<(), String> {
+    window
+        .set_ignore_cursor_events(ignore)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn start_window_drag(window: WebviewWindow) -> Result<(), String> {
+    window.start_dragging().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn sync_move_unlocked(state: State<'_, AppState>, unlocked: bool) {
+    state.move_unlocked.store(unlocked, Ordering::Relaxed);
+    if let Ok(guard) = state.move_item.lock() {
+        if let Some(item) = guard.as_ref() {
+            let _ = item.set_checked(unlocked);
+        }
+    }
+}
+
+#[tauri::command]
+fn get_bridge_state(state: State<'_, AppState>) -> WidgetStateSnapshot {
+    state.hub.snapshot()
+}
+
+#[tauri::command]
+fn list_external_skins() -> SkinsStatePayload {
+    SkinsStatePayload {
+        skins: skins::discover_skins("skin://"),
+        active: skins::read_active_skin(),
+    }
+}
+
+#[tauri::command]
+fn read_skin_layer(skin_id: String, filename: String) -> Result<tauri::ipc::Response, String> {
+    let path = skins::resolve_skin_png(&skin_id, &filename)
+        .ok_or_else(|| format!("Skin layer not found: {skin_id}/{filename}"))?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("Failed to read skin layer: {e}"))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+fn set_active_skin(skin_id: String) {
+    skins::write_active_skin(&skin_id);
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
+fn open_skins_folder() -> Result<String, String> {
+    let dir = skins::ensure_user_skins_dir()?;
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+    }
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn reload_skins(app: AppHandle, activate: Option<String>) -> Vec<ExternalSkin> {
+    refresh_external_skins(&app, activate)
+}
+
+fn refresh_external_skins(app: &AppHandle, activate: Option<String>) -> Vec<ExternalSkin> {
+    let found = skins::discover_skins("skin://");
+    let found_ids: HashSet<String> = found.iter().map(|s| format!("var:{}", s.id)).collect();
+
+    // Sync Tray submenu: remove uninstalled skins and add newly discovered skins
+    let st = app.state::<AppState>();
+    if let (Ok(sub_guard), Ok(mut items_guard)) =
+        (st.variant_submenu.lock(), st.variant_menu_items.lock())
+    {
+        if let Some(sub) = sub_guard.as_ref() {
+            let stale_keys: Vec<String> = items_guard
+                .keys()
+                .filter(|k| !found_ids.contains(*k))
+                .cloned()
+                .collect();
+            for key in stale_keys {
+                if let Some(item) = items_guard.remove(&key) {
+                    let _ = sub.remove(&item);
+                }
+            }
+            for skin in &found {
+                let menu_id = format!("var:{}", skin.id);
+                if !items_guard.contains_key(&menu_id) {
+                    if let Ok(item) =
+                        MenuItem::with_id(app, &menu_id, &skin.label, true, None::<&str>)
+                    {
+                        let _ = sub.insert(&item, 1);
+                        items_guard.insert(menu_id, item);
+                    }
+                }
+            }
+        }
+    };
+
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.emit(
+            "skins:updated",
+            SkinsUpdatedPayload {
+                skins: found.clone(),
+                activate,
+            },
+        );
+    }
+    found
+}
+
+/// Lightweight background watcher so adding/updating/removing skin files or `.active`
+/// automatically hot-reloads in the running app with zero manual refresh.
+fn spawn_skins_watcher(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut last_fp = skins::skins_fingerprint();
+        loop {
+            std::thread::sleep(Duration::from_millis(1500));
+            let fp = skins::skins_fingerprint();
+            if fp != last_fp {
+                last_fp = fp;
+                let active = skins::read_active_skin();
+                let _ = refresh_external_skins(&app, active);
+            }
+        }
+    });
+}
+
+fn position_bottom_right(window: &WebviewWindow) {
+    if let Ok(Some(monitor)) = window.primary_monitor() {
+        let area = monitor.work_area();
+        if let Ok(win_size) = window.outer_size() {
+            let margin_x: i32 = 16;
+            let margin_y: i32 = 12;
+            let x = area.position.x + (area.size.width as i32) - (win_size.width as i32) - margin_x;
+            let y =
+                area.position.y + (area.size.height as i32) - (win_size.height as i32) - margin_y;
+            let _ = window.set_position(PhysicalPosition::new(
+                x.max(area.position.x),
+                y.max(area.position.y),
+            ));
+        }
+    }
+}
+
+#[cfg(windows)]
+fn get_global_cursor_pos() -> Option<(i32, i32)> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut pt = POINT { x: 0, y: 0 };
+    let ok = unsafe { GetCursorPos(&mut pt) };
+    if ok != 0 {
+        Some((pt.x, pt.y))
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+fn get_global_cursor_pos() -> Option<(i32, i32)> {
+    None
+}
+
+#[cfg(windows)]
+fn is_autostart_enabled() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let Ok(run) = hkcu.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run") else {
+        return false;
+    };
+    run.get_value::<String, _>("MechaSharkCompanion").is_ok()
+}
+
+#[cfg(windows)]
+fn set_autostart_enabled(enable: bool) -> Result<String, String> {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_WRITE};
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let run = hkcu
+        .open_subkey_with_flags("Software\\Microsoft\\Windows\\CurrentVersion\\Run", KEY_WRITE)
+        .map_err(|e| e.to_string())?;
+    if enable {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let val = format!("\"{}\"", exe.to_string_lossy());
+        run.set_value("MechaSharkCompanion", &val)
+            .map_err(|e| e.to_string())?;
+        Ok("Windows 시작 시 자동 실행을 켰습니다.".to_string())
+    } else {
+        let _ = run.delete_value("MechaSharkCompanion");
+        Ok("Windows 시작 시 자동 실행을 껐습니다.".to_string())
+    }
+}
+
+#[cfg(not(windows))]
+fn is_autostart_enabled() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+fn set_autostart_enabled(_enable: bool) -> Result<String, String> {
+    Ok("Unsupported on this OS".to_string())
+}
+
+fn spawn_global_cursor_poller(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut last_pt: Option<(i32, i32)> = None;
+        let mut idle_ticks: u32 = 0;
+
+        loop {
+            std::thread::sleep(Duration::from_millis(33));
+            let Some((gx, gy)) = get_global_cursor_pos() else {
+                continue;
+            };
+            let moved = last_pt != Some((gx, gy));
+            if !moved {
+                idle_ticks = idle_ticks.saturating_add(1);
+                if idle_ticks % 15 != 0 {
+                    continue;
+                }
+            } else {
+                idle_ticks = 0;
+                last_pt = Some((gx, gy));
+            }
+
+            let Some(win) = app.get_webview_window("main") else {
+                continue;
+            };
+            let Ok(pos) = win.inner_position() else { continue };
+            let Ok(size) = win.inner_size() else { continue };
+            let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+
+            let rel_x_phys = (gx - pos.x) as f64;
+            let rel_y_phys = (gy - pos.y) as f64;
+            let w_phys = size.width as f64;
+            let h_phys = size.height as f64;
+
+            let inside = rel_x_phys >= 0.0
+                && rel_x_phys <= w_phys
+                && rel_y_phys >= 0.0
+                && rel_y_phys <= h_phys;
+
+            let cx_phys = w_phys * 0.5;
+            let cy_phys = h_phys * 0.35;
+            let dx_px = rel_x_phys - cx_phys;
+            let dy_px = rel_y_phys - cy_phys;
+            let dist_px = (dx_px * dx_px + dy_px * dy_px).sqrt();
+            let dx_norm = dx_px / (w_phys * 0.5).max(1.0);
+            let dy_norm = dy_px / (h_phys * 0.5).max(1.0);
+
+            let _ = win.emit(
+                "global-cursor",
+                GlobalCursorPayload {
+                    client_x: rel_x_phys / scale,
+                    client_y: rel_y_phys / scale,
+                    dx_norm,
+                    dy_norm,
+                    dist_px: dist_px / scale,
+                    inside_window: inside,
+                },
+            );
+        }
+    });
+}
+
+fn emit_tray_cmd(app: &AppHandle, payload: serde_json::Value) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.emit("tray:command", payload);
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let hub = StateHub::new();
+    let move_unlocked = Arc::new(AtomicBool::new(false));
+
+    tauri::Builder::default()
+        .manage(AppState {
+            hub: Arc::clone(&hub),
+            move_unlocked: Arc::clone(&move_unlocked),
+            move_item: Mutex::new(None),
+            autostart_item: Mutex::new(None),
+            hook_item: Mutex::new(None),
+            variant_submenu: Mutex::new(None),
+            variant_menu_items: Mutex::new(HashMap::new()),
+        })
+        .invoke_handler(tauri::generate_handler![
+            set_click_through,
+            start_window_drag,
+            sync_move_unlocked,
+            get_bridge_state,
+            list_external_skins,
+            read_skin_layer,
+            set_active_skin,
+            open_skins_folder,
+            reload_skins,
+            quit_app
+        ])
+        .setup(move |app| {
+            let app_handle = app.handle().clone();
+
+            // 1. Ensure user skins folder exists & position transparent overlay at bottom-right
+            let _ = skins::ensure_user_skins_dir();
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+                position_bottom_right(&win);
+                let _ = win.set_always_on_top(true);
+            }
+
+            // 2. Wire StateHub -> Tauri webview push + live skin reload handler + embedded HTTP/SSE bridge
+            let emit_handle = app_handle.clone();
+            hub.set_emitter(move |snap| {
+                if let Some(win) = emit_handle.get_webview_window("main") {
+                    let _ = win.emit("agy:state", snap);
+                }
+            });
+            let reload_handle = app_handle.clone();
+            hub.set_skins_reload_handler(move |activate| {
+                let _ = refresh_external_skins(&reload_handle, activate);
+            });
+            tauri::async_runtime::spawn({
+                let h = Arc::clone(&hub);
+                async move {
+                    spawn_http_bridge(Arc::clone(&h), 8765);
+                    spawn_transcript_watcher(h);
+                }
+            });
+
+            // 3. Build System Tray menu (standard + dynamically discovered external skins)
+            let var_std = MenuItem::with_id(app, "var:standard", "standard", true, None::<&str>)?;
+            let sub_variant = Submenu::new(app, "Character Variant", true)?;
+            sub_variant.append(&var_std)?;
+
+            let mut added_items = HashMap::new();
+            for skin in skins::discover_skins("skin://") {
+                let menu_id = format!("var:{}", skin.id);
+                let item = MenuItem::with_id(app, &menu_id, &skin.label, true, None::<&str>)?;
+                sub_variant.append(&item)?;
+                added_items.insert(menu_id, item);
+            }
+            let skins_sep = PredefinedMenuItem::separator(app)?;
+            let skins_reload =
+                MenuItem::with_id(app, "skins_reload", "Reload Skins", true, None::<&str>)?;
+            let skins_open = MenuItem::with_id(
+                app,
+                "skins_open",
+                "Open Skins Folder...",
+                true,
+                None::<&str>,
+            )?;
+            sub_variant.append(&skins_sep)?;
+            sub_variant.append(&skins_reload)?;
+            sub_variant.append(&skins_open)?;
+
+            let cam_full = MenuItem::with_id(app, "cam_full", "Full Body", true, None::<&str>)?;
+            let cam_upper = MenuItem::with_id(app, "cam_upper", "Upper Body", true, None::<&str>)?;
+            let cam_face = MenuItem::with_id(app, "cam_face", "Face Focus", true, None::<&str>)?;
+            let sub_cam =
+                Submenu::with_items(app, "Camera Framing", true, &[&cam_full, &cam_upper, &cam_face])?;
+
+            let sfx_mute = MenuItem::with_id(app, "sfx_mute", "Mute", true, None::<&str>)?;
+            let sfx_alerts = MenuItem::with_id(app, "sfx_alerts", "Alerts", true, None::<&str>)?;
+            let sfx_all = MenuItem::with_id(app, "sfx_all", "All", true, None::<&str>)?;
+            let sub_sfx = Submenu::with_items(
+                app,
+                "Sound Effects (SFX)",
+                true,
+                &[&sfx_mute, &sfx_alerts, &sfx_all],
+            )?;
+
+            let fps_30 = MenuItem::with_id(app, "fps_30", "30 fps Eco", true, None::<&str>)?;
+            let fps_60 = MenuItem::with_id(app, "fps_60", "60 fps Smooth", true, None::<&str>)?;
+            let sub_fps = Submenu::with_items(app, "Performance", true, &[&fps_30, &fps_60])?;
+
+            let toggle_hud = MenuItem::with_id(app, "toggle_hud", "Toggle HUD (H)", true, None::<&str>)?;
+            let move_item = CheckMenuItem::with_id(
+                app,
+                "toggle_move",
+                "Unlock Window Move",
+                true,
+                false,
+                None::<&str>,
+            )?;
+            let reset_pos = MenuItem::with_id(app, "reset_pos", "Reset Position", true, None::<&str>)?;
+
+            let autostart_item = CheckMenuItem::with_id(
+                app,
+                "toggle_autostart",
+                "Start with Windows",
+                true,
+                is_autostart_enabled(),
+                None::<&str>,
+            )?;
+            let hook_item = CheckMenuItem::with_id(
+                app,
+                "toggle_hook",
+                "Antigravity Global Hook",
+                true,
+                hook::is_global_hook_installed(),
+                None::<&str>,
+            )?;
+
+            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+
+            {
+                let st = app.state::<AppState>();
+                if let Ok(mut g) = st.move_item.lock() {
+                    *g = Some(move_item.clone());
+                }
+                if let Ok(mut g) = st.autostart_item.lock() {
+                    *g = Some(autostart_item.clone());
+                }
+                if let Ok(mut g) = st.hook_item.lock() {
+                    *g = Some(hook_item.clone());
+                }
+                if let Ok(mut g) = st.variant_submenu.lock() {
+                    *g = Some(sub_variant.clone());
+                }
+                if let Ok(mut g) = st.variant_menu_items.lock() {
+                    *g = added_items;
+                };
+            }
+
+            let sep1 = PredefinedMenuItem::separator(app)?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
+            let sep3 = PredefinedMenuItem::separator(app)?;
+
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &sub_variant,
+                    &sub_cam,
+                    &sub_sfx,
+                    &sub_fps,
+                    &sep1,
+                    &toggle_hud,
+                    &move_item,
+                    &reset_pos,
+                    &sep2,
+                    &autostart_item,
+                    &hook_item,
+                    &sep3,
+                    &quit,
+                ],
+            )?;
+
+            let tray_icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))
+                .expect("valid tray PNG");
+
+            TrayIconBuilder::with_id("mecha-shark-tray")
+                .icon(tray_icon)
+                .tooltip("Mecha-Shark Companion")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                })
+                .on_menu_event(|app, event| {
+                    let id = event.id.as_ref();
+                    if let Some(var_id) = id.strip_prefix("var:") {
+                        emit_tray_cmd(app, json!({"type": "variant", "value": var_id}));
+                        return;
+                    }
+                    match id {
+                        "skins_reload" => {
+                            let found = refresh_external_skins(app, None);
+                            emit_tray_cmd(
+                                app,
+                                json!({
+                                    "type": "notify",
+                                    "text": format!("스킨 {}개 감지됨", found.len())
+                                }),
+                            );
+                        }
+                        "skins_open" => {
+                            let _ = open_skins_folder();
+                        }
+                        "cam_full" => emit_tray_cmd(app, json!({"type": "camera", "value": "full"})),
+                        "cam_upper" => emit_tray_cmd(app, json!({"type": "camera", "value": "upper"})),
+                        "cam_face" => emit_tray_cmd(app, json!({"type": "camera", "value": "face"})),
+                        "sfx_mute" => emit_tray_cmd(app, json!({"type": "sfx", "value": "mute"})),
+                        "sfx_alerts" => emit_tray_cmd(app, json!({"type": "sfx", "value": "alerts"})),
+                        "sfx_all" => emit_tray_cmd(app, json!({"type": "sfx", "value": "all"})),
+                        "fps_30" => emit_tray_cmd(app, json!({"type": "fps", "value": 30})),
+                        "fps_60" => emit_tray_cmd(app, json!({"type": "fps", "value": 60})),
+                        "toggle_hud" => emit_tray_cmd(app, json!({"type": "toggle_hud"})),
+                        "toggle_move" => {
+                            let st = app.state::<AppState>();
+                            let next = !st.move_unlocked.load(Ordering::Relaxed);
+                            st.move_unlocked.store(next, Ordering::Relaxed);
+                            if let Ok(g) = st.move_item.lock() {
+                                if let Some(item) = g.as_ref() {
+                                    let _ = item.set_checked(next);
+                                }
+                            }
+                            if next {
+                                if let Some(win) = app.get_webview_window("main") {
+                                    let _ = win.set_ignore_cursor_events(false);
+                                }
+                            }
+                            emit_tray_cmd(app, json!({"type": "move_unlocked", "value": next}));
+                        }
+                        "reset_pos" => {
+                            if let Some(win) = app.get_webview_window("main") {
+                                position_bottom_right(&win);
+                            }
+                        }
+                        "toggle_autostart" => {
+                            let next = !is_autostart_enabled();
+                            let msg = match set_autostart_enabled(next) {
+                                Ok(m) => m,
+                                Err(e) => format!("자동 실행 설정 실패: {e}"),
+                            };
+                            let st = app.state::<AppState>();
+                            if let Ok(g) = st.autostart_item.lock() {
+                                if let Some(item) = g.as_ref() {
+                                    let _ = item.set_checked(is_autostart_enabled());
+                                }
+                            }
+                            emit_tray_cmd(app, json!({"type": "notify", "text": msg}));
+                        }
+                        "toggle_hook" => {
+                            let installed = hook::is_global_hook_installed();
+                            let res = if installed {
+                                hook::uninstall_global_hook()
+                            } else {
+                                hook::install_global_hook()
+                            };
+                            let msg = match res {
+                                Ok(m) => m,
+                                Err(e) => format!("훅 설정 실패: {e}"),
+                            };
+                            let st = app.state::<AppState>();
+                            if let Ok(g) = st.hook_item.lock() {
+                                if let Some(item) = g.as_ref() {
+                                    let _ = item.set_checked(hook::is_global_hook_installed());
+                                }
+                            }
+                            emit_tray_cmd(app, json!({"type": "notify", "text": msg}));
+                        }
+                        "quit" => {
+                            app.exit(0);
+                        }
+                        _ => {}
+                    }
+                })
+                .build(app)?;
+
+            // 4. Start global Win32 cursor gaze & per-pixel click-through poller + skins folder watcher
+            spawn_global_cursor_poller(app_handle.clone());
+            spawn_skins_watcher(app_handle);
+
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running Mecha-Shark Companion");
+}

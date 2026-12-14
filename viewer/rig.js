@@ -1,0 +1,1421 @@
+/**
+ * rig.js — Procedural animation, 2.5D head parallax, anti-side-eye gaze/blink,
+ * jaw speech cadence, upgraded state expressions (`idle`, `thinking`, `working`,
+ * `responding`, `done`, `error`), full-suit black-musculature soft-body physics,
+ * time-based drowsiness & overheat tiers, and hidden `overload` / `happiness` meters.
+ */
+
+class Spring {
+  constructor(stiffness = 30, damping = 5, mass = 1) {
+    this.k = stiffness;
+    this.c = damping;
+    this.m = mass;
+    this.x = 0;
+    this.v = 0;
+  }
+
+  step(target, dt, strength = 1.0) {
+    const safeDt = Math.min(dt, 0.033);
+    const subSteps = 2;
+    const h = safeDt / subSteps;
+    const k = this.k * (0.4 + 0.6 * strength);
+    const c = this.c * (0.55 + 0.45 * strength);
+
+    for (let i = 0; i < subSteps; i++) {
+      const f = -k * (this.x - target) - c * this.v;
+      const a = f / this.m;
+      this.v += a * h;
+      this.x += this.v * h;
+    }
+    return this.x;
+  }
+
+  impulse(dv) {
+    this.v += dv;
+  }
+}
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function smoothstep(edge0, edge1, x) {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Exact CPU mirror of the GLSL `torso_breath` vertex deformation (including chestPuff)
+ * so child joints (`arm_left`, `arm_right`, `neck_collar`) stay welded with zero seam.
+ */
+function evalTorsoDeform(px, py, torsoLayer, breath, lean, chestPuff = 0) {
+  const pad = 16;
+  const bb = torsoLayer.def.bbox;
+  const y0 = Math.max(0, bb[1] - pad);
+  const y1 = Math.min(2336, bb[3] + pad);
+  const fracY = clamp((py - y0) / Math.max(1, y1 - y0), 0, 1);
+
+  const upperW = smoothstep(0.84, 0.14, fracY);
+  const midChest = Math.sin(clamp((0.84 - fracY) / 0.84, 0, 1) * Math.PI);
+  const pivX = torsoLayer.pivotPx[0];
+  const pivY = torsoLayer.pivotPx[1];
+
+  const dx =
+    (px - pivX) * ((breath * 0.011 + chestPuff * 0.014) * midChest) +
+    Math.sin(lean) * (pivY - py) * upperW;
+  const dy =
+    -(breath * 9.0 + chestPuff * 10.0) * upperW +
+    (1.0 - Math.cos(lean)) * (pivY - py) * 0.35 * upperW;
+  return [dx, dy];
+}
+
+// Per-zone interaction tuning for hidden `overload` & `happiness` meters (realistic, gradual buildup)
+const ZONE_EFFECTS = {
+  head_pat:   { overload: -4.5, happiness: +6.5 },
+  fin_pat:    { overload: -3.2, happiness: +4.8 },
+  head:       { overload: +0.8, happiness: +2.0 },
+  dorsal_fin: { overload: +1.8, happiness: -0.6 },
+  neck:       { overload: +2.6, happiness: -1.0 },
+  chest:      { overload: +1.4, happiness: +0.8 },
+  abs:        { overload: +1.8, happiness:  0.0 },
+  arm_left:   { overload: +0.8, happiness: +0.8 },
+  arm_right:  { overload: +0.8, happiness: +0.8 },
+  hand_left:  { overload: +0.3, happiness: +1.2 },
+  hand_right: { overload: +0.3, happiness: +1.2 },
+  pelvis:     { overload: +5.5, happiness: -5.0 },
+  thighs:     { overload: +3.4, happiness: -2.6 },
+  feet:       { overload: +0.4, happiness: -0.3 },
+  tail:       { overload: +3.2, happiness: -1.8 },
+};
+
+// Approximate normalized center of each soft-muscle zone for natural cushion-poke rebound
+const ZONE_CENTERS = {
+  neck:      [0.50, 0.21],
+  chest:     [0.50, 0.31],
+  abs:       [0.50, 0.47],
+  pelvis:    [0.50, 0.62],
+  thighs:    [0.50, 0.69],
+  arm_left:  [0.78, 0.37],
+  arm_right: [0.22, 0.37],
+};
+
+export class MechaSharkRig {
+  constructor(engine, manifest, opts = {}) {
+    this.engine = engine;
+    this.manifest = manifest;
+    this.rigConfig = manifest.rigConfig || {};
+    this.onSfx = typeof opts.onSfx === "function" ? opts.onSfx : () => {};
+
+    this.time = 0;
+    this.breathPhase = 0;
+    this.tailPhase = 0;
+    this.stateName = "idle";
+    this.stateTime = 0;
+
+    // Smoothly interpolated state palette & parameters
+    const init = manifest.states.idle;
+    this.curState = {
+      eyeColor: [...init.eyeColor],
+      eyeIntensity: init.eyeIntensity,
+      eyePulseSpeed: init.eyePulseSpeed,
+      eyePulseAmp: init.eyePulseAmp,
+      breathSpeed: init.breathSpeed,
+      breathAmp: init.breathAmp,
+      browAngle: init.browAngle,
+      browOffsetY: init.browOffsetY,
+      jawTarget: init.jawTarget,
+      tailWagSpeed: init.tailWagSpeed,
+      tailWagAmp: init.tailWagAmp,
+      headTiltBias: init.headTiltBias,
+    };
+
+    // Balanced anti-side-eye gaze tracking (distance falloff + glance-and-return + tanh soft-clamp)
+    this.rawPointerX = 0;
+    this.rawPointerY = 0;
+    this.pointerDistNorm = 0;
+    this.pointerActive = false;
+    this.gazeAttention = 0;   // 1 on movement, decays back to 0 after ~2s of stillness/far cursor
+    this.gazeStillTimer = 99;
+    this._lastPtrX = 0;
+    this._lastPtrY = 0;
+
+    // Blink scheduler
+    this.blinkValue = 0;
+    this.blinkTimer = 2.6;
+    this.blinkPhase = -1; // >=0 while blinking
+    this.blinkDuration = 0.17;
+    this.pendingDoubleBlink = false;
+
+    // Time-based companion behaviors
+    this.idleElapsed = 0;        // Seconds spent in idle (ignores mouse move; 300s -> drowsy)
+    this.sleepyFactor = 0;       // 0..1 smooth drowsiness blend
+    this.cumulativeWorkSec = 0;  // Combined thinking + working time (300s -> Tier 1, 1500s -> Tier 2)
+    this.overheatTier = 0;       // 0=none, 1=mild, 2=medium, 3=error-only strongest
+    this.overheatVfxScale = 1.0; // 1.0 for work/error overheat; 0.5 for body-interaction overload
+    this.blushFactor = 0;        // 0..1 subtle cheek blush when overload rises from body interaction
+
+    // Hidden internal meters (NOT displayed in UI)
+    this._overload = 0;          // 0..100
+    this._overloadHoldTimer = 0; // Brief post-touch hold before rapid natural cooldown
+    this._happiness = 25;        // 0..100
+
+    // Transient expression reaction overlay (from touch/poke/pet/wake-up)
+    this.reaction = {
+      timer: 0,
+      duration: 0.6,
+      browDelta: 0,
+      browAsym: 0,
+      squintDelta: 0,
+      gazeX: 0,
+      gazeY: 0,
+      jawBump: 0,
+      kind: null,
+    };
+    this._patSfxCooldown = 0;
+    this._rubSfxCooldown = 0;
+    this._workTickAccum = 0;
+    this.doneFlash = 0;
+
+    // Smoothly interpolated posture offsets (prevents abrupt head/body snaps on state changes)
+    this._smoothNodY = 0;
+    this._smoothCrouch = 0;
+    this._smoothArmLiftY = 0;
+    this._smoothFinLiftY = 0;
+
+    // External speech amplitude (optional, driven by bridge or TTS later)
+    this.externalAudioAmp = null;
+
+    // Manual override controls from Test UI (null = automatic)
+    this.overrides = {
+      gazeX: null,
+      gazeY: null,
+      blink: null,
+      jaw: null,
+      brow: null,
+      headTilt: null,
+      physicsStrength: 1.0,
+      eyeGlow: 1.0,
+    };
+
+    // 2nd-order spring-damper oscillators (skeleton + full-suit black synthetic musculature)
+    const getPhys = (id, dk, dc, dm) => {
+      const def = manifest.layers.find((l) => l.id === id)?.physics;
+      return new Spring(def?.stiffness ?? dk, def?.damping ?? dc, def?.mass ?? dm);
+    };
+
+    this.springs = {
+      headX: new Spring(46, 9.2, 1.0),
+      headY: new Spring(46, 9.2, 1.0),
+      headTilt: new Spring(42, 8.2, 1.0),
+      dorsalFin: getPhys("dorsal_fin", 65, 7.5, 0.7),
+      tailBend: getPhys("tail_back", 22, 3.4, 1.2),
+      armL: getPhys("arm_left", 32, 5.2, 1.0),
+      armR: getPhys("arm_right", 32, 5.2, 1.0),
+      jaw: new Spring(140, 15.5, 1.0),
+      recoil: new Spring(95, 7.5, 1.0),
+      chestPuff: new Spring(38, 6.4, 1.0),
+
+      // Full-suit black synthetic musculature oscillators (neck, chest, abs, inner arms, pelvis, thighs)
+      neckSoftX: new Spring(105, 8.2, 0.8),
+      neckSoftY: new Spring(105, 8.2, 0.8),
+      chestSoftX: new Spring(82, 6.2, 1.0),
+      chestSoftY: new Spring(76, 5.8, 1.0),
+      absSoftX: new Spring(90, 6.8, 0.95),
+      absSoftY: new Spring(84, 6.4, 0.95),
+      armLSoftX: new Spring(95, 7.2, 0.85),
+      armLSoftY: new Spring(95, 7.2, 0.85),
+      armRSoftX: new Spring(95, 7.2, 0.85),
+      armRSoftY: new Spring(95, 7.2, 0.85),
+      pelvisSoftX: new Spring(88, 6.4, 1.0),
+      pelvisSoftY: new Spring(82, 6.0, 1.0),
+      thighSoftX: new Spring(84, 6.4, 1.0),
+      thighSoftY: new Spring(80, 6.2, 1.0),
+    };
+
+    // Per-layer localized elastic poke springs (for pinpoint touch jiggle)
+    this.pokeSprings = {};
+    for (const id of ["torso_base", "legs_base", "arm_left", "arm_right", "neck_collar"]) {
+      this.pokeSprings[id] = {
+        sx: new Spring(125, 7.2, 0.85),
+        sy: new Spring(125, 7.2, 0.85),
+        fracX: 0.5,
+        fracY: 0.5,
+      };
+    }
+  }
+
+  _wakeFromDrowsy(triggerStartle = true) {
+    const wasSleepy = this.sleepyFactor > 0.25;
+    this.idleElapsed = 0;
+    if (wasSleepy && triggerStartle) {
+      this.sleepyFactor = 0;
+      this.blinkPhase = -1;
+      this.blinkValue = 0;
+      this.springs.recoil.impulse(-2.2);
+      this.springs.headY.impulse(-0.95);
+      this.springs.dorsalFin.impulse(0.85);
+      this.springs.chestSoftY.impulse(-52);
+      this._setReaction("startle", 0.75, { browDelta: -0.45, squintDelta: -0.2, jawBump: 0.22 });
+      this.onSfx("touch_startle", { happiness: this._happiness });
+    }
+  }
+
+  _setReaction(kind, duration, opts = {}) {
+    this.reaction = {
+      timer: duration,
+      duration,
+      kind,
+      browDelta: opts.browDelta ?? 0,
+      browAsym: opts.browAsym ?? 0,
+      squintDelta: opts.squintDelta ?? 0,
+      gazeX: opts.gazeX ?? 0,
+      gazeY: opts.gazeY ?? 0,
+      jawBump: opts.jawBump ?? 0,
+    };
+  }
+
+  _applyMeterDelta(key, scale = 1.0) {
+    const eff = ZONE_EFFECTS[key];
+    if (!eff) return;
+    const dOver = eff.overload * scale;
+    this._overload = clamp(this._overload + dOver, 0, 100);
+    if (dOver > 0) {
+      this._overloadHoldTimer = Math.max(this._overloadHoldTimer, 1.4);
+    }
+    this._happiness = clamp(this._happiness + eff.happiness * scale, 0, 100);
+  }
+
+  setState(name, opts = {}) {
+    if (!this.manifest.states[name]) return;
+    const prev = this.stateName;
+    const changed = name !== prev;
+    this.stateName = name;
+    this.stateTime = 0;
+
+    if (name !== "idle") {
+      this._wakeFromDrowsy(prev === "idle");
+    }
+
+    if (!changed && !opts.forceEffects) return;
+
+    // Tactile entry impulses, VFX bursts & SFX cues
+    if (name === "error") {
+      this.springs.recoil.impulse(3.2);
+      this.springs.headTilt.impulse(-0.72);
+      this.springs.chestSoftY.impulse(70);
+      this.springs.absSoftY.impulse(55);
+      this.springs.pelvisSoftY.impulse(42);
+      this.engine.vfx?.burstErrorFault();
+      this.onSfx("state_error", { happiness: this._happiness });
+    } else if (name === "done") {
+      this.doneFlash = 1.0;
+      this.springs.tailBend.impulse(1.1);
+      this.springs.chestPuff.impulse(1.1);
+      this.springs.chestSoftY.impulse(-30);
+      this.springs.armL.impulse(-0.55);
+      this.springs.armR.impulse(0.55);
+      this.springs.dorsalFin.impulse(0.65);
+      this._happiness = clamp(this._happiness + 6, 0, 100);
+      this._overload = clamp(this._overload - 8, 0, 100);
+      this.cumulativeWorkSec = Math.max(0, this.cumulativeWorkSec - 45);
+      this.engine.vfx?.burstDoneSparkles(24);
+      this.onSfx("state_done", { happiness: this._happiness });
+    } else if (name === "working") {
+      this.onSfx("state_working", { happiness: this._happiness });
+    } else if (name === "thinking") {
+      this.onSfx("state_thinking", { happiness: this._happiness });
+    } else if (name === "responding") {
+      this.onSfx("state_responding", { happiness: this._happiness });
+    }
+  }
+
+  /**
+   * Local viewport pointer update (normalized -1..1).
+   * Uses distance falloff + glance-and-return decay + tanh soft-clamp so the shark
+   * never stays awkwardly cross-eyed/pinned sideways in a desktop corner.
+   */
+  setPointerNormalized(nx, ny, distNorm = null) {
+    const cx = clamp(nx, -2.5, 2.5);
+    const cy = clamp(ny, -2.5, 2.5);
+    const move = Math.hypot(cx - this._lastPtrX, cy - this._lastPtrY);
+    this._lastPtrX = cx;
+    this._lastPtrY = cy;
+    this.rawPointerX = cx;
+    this.rawPointerY = cy;
+    this.pointerDistNorm = distNorm !== null ? distNorm : Math.hypot(cx, cy);
+    this.pointerActive = true;
+
+    if (move > 0.008) {
+      this.gazeAttention = clamp(this.gazeAttention + Math.min(1.0, move * 5.0), 0, 1);
+      this.gazeStillTimer = 0;
+    }
+  }
+
+  /**
+   * Future Tauri v2 global cursor feed: screen-relative delta from widget center.
+   */
+  setGlobalPointer(dxNorm, dyNorm, distPx = 0) {
+    const distNorm = distPx / 520.0;
+    this.setPointerNormalized(dxNorm, dyNorm, distNorm);
+  }
+
+  /**
+   * Compute a natural push direction for a click/poke:
+   *  - If pointer moved slightly during the tap, follow that motion vector.
+   *  - Otherwise push radially from the touched edge toward the muscle's local center
+   *    (like pressing into a soft cushion) with tiny natural angle variation.
+   */
+  _computePokeDir(hit, dxPx = 0, dyPx = 0) {
+    const moveMag = Math.hypot(dxPx, dyPx);
+    if (moveMag > 1.5) {
+      return [dxPx / moveMag, dyPx / moveMag];
+    }
+    const centers = this.rigConfig.zoneCenters || ZONE_CENTERS;
+    let [cx, cy] = centers[hit.zone] || ZONE_CENTERS[hit.zone] || [0.5, 0.45];
+    if (hit.zone === "chest") {
+      // Independent left/right pectoral centers
+      const cR = centers.chestRight || [0.39, 0.305];
+      const cL = centers.chestLeft || [0.61, 0.305];
+      [cx, cy] = hit.normX < 0.5 ? cR : cL;
+    } else if (hit.zone === "thighs") {
+      const tR = centers.thighRight || [0.41, 0.695];
+      const tL = centers.thighLeft || [0.59, 0.695];
+      [cx, cy] = hit.normX < 0.5 ? tR : tL;
+    }
+    let vx = cx - hit.normX;
+    let vy = cy - hit.normY;
+    const mag = Math.hypot(vx, vy);
+    if (mag < 0.018) {
+      const a = Math.random() * Math.PI * 2;
+      return [Math.cos(a) * 0.65, Math.sin(a) * 0.65 + 0.25];
+    }
+    vx /= mag;
+    vy /= mag;
+    // Slight organic angle variation (±14°) so repeated clicks feel alive
+    const jitter = (Math.random() - 0.5) * 0.48;
+    const c = Math.cos(jitter);
+    const s = Math.sin(jitter);
+    return [vx * c - vy * s, vx * s + vy * c];
+  }
+
+  /**
+   * Apply a directional elastic impulse ONLY to the touched synthetic-muscle layer/zone,
+   * plus anatomically directional secondary coupling to adjacent black musculature across part seams.
+   * Strictly skipped for metallic armor hits (`material !== "muscle"`).
+   */
+  _applyMuscleImpulse(hit, dirX, dirY, strength = 1.0) {
+    if (!hit || hit.material !== "muscle") return;
+    const { zone, layerId, fracX, fracY, normX } = hit;
+
+    // Localized pinpoint vertex bounce on the hit layer
+    const ps = this.pokeSprings[layerId];
+    if (ps) {
+      ps.fracX = fracX;
+      ps.fracY = fracY;
+      ps.sx.impulse(clamp(dirX * 175 * strength, -230, 230));
+      ps.sy.impulse(clamp(dirY * 175 * strength, -230, 230));
+    }
+
+    // Zone-specific soft-muscle oscillator + directional cross-part adjacent-muscle coupling
+    const ix = clamp(dirX * 130 * strength, -195, 195);
+    const iy = clamp(dirY * 130 * strength, -195, 195);
+    const pullingDown = dirY > 0;
+
+    if (zone === "neck") {
+      this.springs.neckSoftX.impulse(ix * 0.72);
+      this.springs.neckSoftY.impulse(iy * 0.72);
+      // Adjacent coupling: neck <-> upper chest (stronger when pulling down toward chest)
+      this.springs.chestSoftX.impulse(ix * 0.22);
+      this.springs.chestSoftY.impulse(iy * (pullingDown ? 0.34 : 0.22));
+    } else if (zone === "chest") {
+      this.springs.chestSoftX.impulse(ix);
+      this.springs.chestSoftY.impulse(iy);
+      // Adjacent coupling: chest <-> neck (downward pull tugs lower neck smoothly; upward push compresses lightly)
+      this.springs.neckSoftX.impulse(ix * 0.18);
+      this.springs.neckSoftY.impulse(iy * (pullingDown ? 0.36 : 0.20));
+      // Adjacent coupling: chest <-> abs
+      this.springs.absSoftX.impulse(ix * 0.18);
+      this.springs.absSoftY.impulse(iy * (pullingDown ? 0.28 : 0.20));
+      // Adjacent coupling: lateral chest tug gently pulls same-side inner bicep
+      if (normX >= 0.5) {
+        this.springs.armLSoftX.impulse(ix * 0.22);
+        this.springs.armLSoftY.impulse(iy * 0.20);
+      } else {
+        this.springs.armRSoftX.impulse(ix * 0.22);
+        this.springs.armRSoftY.impulse(iy * 0.20);
+      }
+    } else if (zone === "abs") {
+      this.springs.absSoftX.impulse(ix);
+      this.springs.absSoftY.impulse(iy);
+      // Adjacent coupling: pushing abs up compresses chest more; pulling abs down pushes groin more
+      this.springs.chestSoftX.impulse(ix * 0.20);
+      this.springs.chestSoftY.impulse(iy * (pullingDown ? 0.24 : 0.34));
+      this.springs.pelvisSoftX.impulse(ix * 0.22);
+      this.springs.pelvisSoftY.impulse(iy * (pullingDown ? 0.34 : 0.24));
+    } else if (zone === "arm_left") {
+      this.springs.armLSoftX.impulse(ix * 0.85);
+      this.springs.armLSoftY.impulse(iy * 0.85);
+      // Adjacent coupling: left bicep (right screen) <-> chest
+      this.springs.chestSoftX.impulse(ix * 0.34);
+      this.springs.chestSoftY.impulse(iy * 0.30);
+    } else if (zone === "arm_right") {
+      this.springs.armRSoftX.impulse(ix * 0.85);
+      this.springs.armRSoftY.impulse(iy * 0.85);
+      // Adjacent coupling: right bicep (left screen) <-> chest
+      this.springs.chestSoftX.impulse(ix * 0.34);
+      this.springs.chestSoftY.impulse(iy * 0.30);
+    } else if (zone === "pelvis") {
+      this.springs.pelvisSoftX.impulse(ix * 1.12);
+      this.springs.pelvisSoftY.impulse(iy * 1.12);
+      // Adjacent coupling: groin <-> inner thighs & lower abs
+      this.springs.thighSoftX.impulse(ix * 0.36);
+      this.springs.thighSoftY.impulse(iy * (pullingDown ? 0.42 : 0.30));
+      this.springs.absSoftX.impulse(ix * 0.20);
+      this.springs.absSoftY.impulse(iy * (pullingDown ? 0.22 : 0.32));
+      // Sync pinpoint bounce to torso_base too when hit landed on legs_base groin edge
+      if (layerId === "legs_base" && this.pokeSprings.torso_base) {
+        const tps = this.pokeSprings.torso_base;
+        tps.fracX = clamp((hit.x - 354) / 1044, 0.25, 0.75);
+        tps.fracY = clamp((hit.y - 243) / 1353, 0.72, 0.98);
+        tps.sx.impulse(clamp(dirX * 170 * strength, -220, 220));
+        tps.sy.impulse(clamp(dirY * 170 * strength, -220, 220));
+      }
+    } else if (zone === "thighs") {
+      this.springs.thighSoftX.impulse(ix);
+      this.springs.thighSoftY.impulse(iy);
+      // Adjacent coupling: inner thighs <-> groin (torso_base + synced backing pelvis on legs_base)
+      this.springs.pelvisSoftX.impulse(ix * 0.40);
+      this.springs.pelvisSoftY.impulse(iy * (pullingDown ? 0.48 : 0.34));
+    }
+  }
+
+  /**
+   * Trigger a tactile poke/click reaction on a detected body zone.
+   */
+  handlePoke(hit, dxPx = 0, dyPx = 0) {
+    if (!hit) return;
+    const wasDrowsy = this.sleepyFactor > 0.25;
+    this._wakeFromDrowsy(true);
+
+    const { zone, material, normX, normY } = hit;
+    const [dirX, dirY] = this._computePokeDir(hit, dxPx, dyPx);
+    const sideSign = normX < 0.5 ? 1 : -1;
+    const glanceX = clamp((normX - 0.5) * 2.2, -0.55, 0.55);
+    const glanceY = clamp((normY - 0.14) * 1.4, -0.45, 0.65);
+
+    this._applyMeterDelta(zone, material === "armor" && zone !== "head" && zone !== "dorsal_fin" ? 0.25 : 1.0);
+
+    // Strictly apply soft-muscle vertex bounce ONLY when touching dark synthetic musculature
+    if (material === "muscle") {
+      this._applyMuscleImpulse(hit, dirX, dirY, 1.0);
+    }
+
+    if (zone === "head" || zone === "dorsal_fin") {
+      this.springs.dorsalFin.impulse(sideSign * 0.85);
+      this.springs.headTilt.impulse(sideSign * 0.28);
+      this.springs.headY.impulse(-0.32);
+      if (!wasDrowsy) {
+        this._setReaction("poke_head", 0.55, {
+          browDelta: zone === "dorsal_fin" ? -0.35 : -0.18,
+          gazeX: glanceX,
+          gazeY: -0.45,
+        });
+        this.onSfx("touch_armor", { happiness: this._happiness });
+      }
+    } else if (zone === "neck") {
+      this.springs.headY.impulse(-0.35);
+      this.springs.dorsalFin.impulse(sideSign * 0.4);
+      if (!wasDrowsy) {
+        this._setReaction("poke_neck", 0.6, { browDelta: 0.25, browAsym: 0.22, gazeX: glanceX, gazeY: 0.25 });
+        this.onSfx(material === "muscle" ? "touch_muscle" : "touch_armor", { happiness: this._happiness });
+      }
+    } else if (zone === "chest") {
+      if (material === "muscle") {
+        this.springs.chestPuff.impulse(-0.28);
+      }
+      if (!wasDrowsy) {
+        this._setReaction("poke_chest", 0.65, { browDelta: -0.25, gazeX: glanceX, gazeY: 0.42 });
+        this.onSfx(material === "muscle" ? "touch_muscle" : "touch_armor", { happiness: this._happiness });
+      }
+    } else if (zone === "abs") {
+      if (material === "muscle") {
+        this.springs.recoil.impulse(0.65);
+      }
+      if (!wasDrowsy) {
+        this._setReaction("poke_abs", 0.65, { browDelta: 0.22, squintDelta: 0.14, gazeX: glanceX, gazeY: 0.55 });
+        this.onSfx(material === "muscle" ? "touch_muscle" : "touch_armor", { happiness: this._happiness });
+      }
+    } else if (zone === "arm_left" || zone === "arm_right" || zone === "hand_left" || zone === "hand_right") {
+      const isLeft = zone === "arm_left" || zone === "hand_left";
+      const swing = zone.startsWith("hand_") ? 0.34 : 0.42;
+      if (isLeft) {
+        this.springs.armL.impulse(-swing);
+      } else {
+        this.springs.armR.impulse(swing);
+      }
+      if (!wasDrowsy) {
+        this._setReaction("poke_arm", 0.55, { browDelta: -0.15, gazeX: glanceX, gazeY: 0.32 });
+        this.onSfx(material === "muscle" ? "touch_muscle" : "touch_armor", { happiness: this._happiness });
+      }
+    } else if (zone === "pelvis") {
+      if (material === "muscle") {
+        this.springs.recoil.impulse(1.45);
+        this.springs.tailBend.impulse(1.15);
+        this.springs.dorsalFin.impulse(-0.70);
+      }
+      if (!wasDrowsy) {
+        this._setReaction("poke_pelvis", 0.95, {
+          browDelta: 0.62,
+          browAsym: 0.25,
+          squintDelta: 0.26,
+          gazeX: glanceX,
+          gazeY: 0.62,
+          jawBump: 0.24,
+        });
+        this.onSfx(material === "muscle" ? "touch_startle" : "touch_armor", { happiness: this._happiness });
+      }
+    } else if (zone === "thighs") {
+      if (material === "muscle") {
+        this.springs.tailBend.impulse(0.65);
+      }
+      if (!wasDrowsy) {
+        this._setReaction("poke_thigh", 0.72, {
+          browDelta: 0.36,
+          squintDelta: 0.16,
+          gazeX: glanceX,
+          gazeY: 0.65,
+        });
+        this.onSfx(material === "muscle" ? "touch_muscle" : "touch_armor", { happiness: this._happiness });
+      }
+    } else if (zone === "feet") {
+      // Pure metallic greaves/feet: crisp armor knock + quick downward glance, ZERO thigh/groin wobble
+      if (!wasDrowsy) {
+        this._setReaction("poke_feet", 0.5, { browDelta: -0.1, gazeX: glanceX, gazeY: 0.68 });
+        this.onSfx("touch_armor", { happiness: this._happiness });
+      }
+    } else if (zone === "tail") {
+      this.springs.tailBend.impulse(clamp(dirX * 1.45 || 1.35, -1.65, 1.65));
+      this.springs.recoil.impulse(0.85);
+      this.springs.headTilt.impulse(0.24);
+      if (!wasDrowsy) {
+        this._setReaction("poke_tail", 0.75, {
+          browDelta: 0.28,
+          gazeX: 0.55,
+          gazeY: 0.45,
+          jawBump: 0.14,
+        });
+        this.onSfx("touch_tail", { happiness: this._happiness });
+      }
+    }
+  }
+
+  /**
+   * Handle head/dorsal-fin petting/rubbing gesture (increases hidden happiness, cools overload).
+   * Strictly bounded head tilt so neck_collar & head_base stay seamlessly locked.
+   */
+  handlePet(hit, dxPx = 0, dyPx = 0) {
+    if (!hit) return;
+    if (hit.zone !== "head" && hit.zone !== "dorsal_fin") return;
+
+    this._wakeFromDrowsy(false);
+    const key = hit.zone === "dorsal_fin" ? "fin_pat" : "head_pat";
+    this._applyMeterDelta(key, 0.35);
+    this.cumulativeWorkSec = Math.max(0, this.cumulativeWorkSec - 4.0);
+
+    // Dampened, bounded tilt impulse so rapid rubbing never cranks the head off the neck
+    const rawLean = clamp(dxPx * 0.0045, -0.12, 0.12);
+    const currentTilt = this.springs.headTilt.x;
+    const room = currentTilt * rawLean > 0 ? Math.max(0, 1.0 - Math.abs(currentTilt) / 0.13) : 1.0;
+    this.springs.headTilt.impulse(rawLean * room);
+    this.springs.dorsalFin.impulse(-rawLean * 0.95);
+    this.springs.tailBend.impulse(rawLean * 1.2);
+    this.springs.headY.impulse(clamp(dyPx * 0.008, -0.14, 0.14));
+
+    this._setReaction("pet_happy", 0.85, {
+      browDelta: -0.42,
+      squintDelta: 0.30, // pleased soft eye narrowing
+      gazeX: 0,
+      gazeY: -0.22,
+    });
+
+    if (this._patSfxCooldown <= 0) {
+      this._patSfxCooldown = 0.48;
+      this.engine.vfx?.spawnHappySparkle(hit.x, hit.y - 24, 3);
+      this.onSfx("touch_pat", { happiness: this._happiness });
+    }
+  }
+
+  /**
+   * Handle drag/stroking across ANY body zone:
+   *  - Head / dorsal fin -> delegates to pleasant `handlePet`.
+   *  - Synthetic musculature -> pushes localized & zone soft-body physics directly along `(dxPx, dyPx)`.
+   *  - Tail -> whips smoothly in stroke direction.
+   *  - Metallic armor -> rigid tap/swing feedback ONLY (zero black-muscle bounce).
+   */
+  handleRub(hit, dxPx = 0, dyPx = 0) {
+    if (!hit) return;
+    if (hit.zone === "head" || hit.zone === "dorsal_fin") {
+      this.handlePet(hit, dxPx, dyPx);
+      return;
+    }
+
+    this._wakeFromDrowsy(false);
+    const moveMag = Math.hypot(dxPx, dyPx);
+    if (moveMag < 0.5) return;
+
+    const dirX = dxPx / moveMag;
+    const dirY = dyPx / moveMag;
+    const speedScale = clamp(moveMag / 16.0, 0.25, 1.35);
+    const { zone, material, normX, normY } = hit;
+    const glanceX = clamp((normX - 0.5) * 2.1, -0.55, 0.55);
+    const glanceY = clamp((normY - 0.14) * 1.4, -0.45, 0.65);
+
+    // Distance-normalized meter accumulation (independent of mouse polling rate; ~115px stroke ≈ 1 poke)
+    const strokeUnits = clamp(moveMag, 0, 28) / 115.0;
+    const meterScale = material === "muscle" || zone === "tail" ? strokeUnits : strokeUnits * 0.22;
+    this._applyMeterDelta(zone, meterScale);
+
+    if (material === "muscle") {
+      this._applyMuscleImpulse(hit, dirX, dirY, 0.68 * speedScale);
+    }
+
+    if (zone === "tail") {
+      this.springs.tailBend.impulse(clamp(dirX * 0.42 * speedScale, -0.65, 0.65));
+      this._setReaction("rub_tail", 0.65, { browDelta: 0.22, gazeX: 0.52, gazeY: 0.42 });
+      if (this._rubSfxCooldown <= 0) {
+        this._rubSfxCooldown = 0.42;
+        this.onSfx("touch_tail", { happiness: this._happiness });
+      }
+      return;
+    }
+
+    if (zone === "arm_left" || zone === "hand_left") {
+      this.springs.armL.impulse(clamp(-dirX * 0.14 * speedScale, -0.25, 0.25));
+    } else if (zone === "arm_right" || zone === "hand_right") {
+      this.springs.armR.impulse(clamp(-dirX * 0.14 * speedScale, -0.25, 0.25));
+    }
+
+    if (zone === "pelvis" && material === "muscle") {
+      this._setReaction("rub_pelvis", 0.85, {
+        browDelta: 0.55,
+        browAsym: 0.22,
+        squintDelta: 0.24,
+        gazeX: glanceX,
+        gazeY: 0.60,
+        jawBump: 0.16,
+      });
+    } else if (zone === "thighs" && material === "muscle") {
+      this._setReaction("rub_thigh", 0.7, {
+        browDelta: 0.30,
+        squintDelta: 0.14,
+        gazeX: glanceX,
+        gazeY: 0.62,
+      });
+    } else {
+      this._setReaction("rub_body", 0.6, {
+        browDelta: zone === "chest" ? -0.18 : 0.12,
+        gazeX: glanceX,
+        gazeY: glanceY,
+      });
+    }
+
+    if (this._rubSfxCooldown <= 0) {
+      this._rubSfxCooldown = 0.44;
+      if (zone === "pelvis" && material === "muscle") {
+        this.onSfx("touch_startle", { happiness: this._happiness });
+      } else {
+        this.onSfx(material === "muscle" ? "touch_muscle" : "touch_armor", { happiness: this._happiness });
+      }
+    }
+  }
+
+  /** Helper for testing time-based drowsiness & overheat tiers immediately (mutually exclusive). */
+  simulateIdleTime(seconds) {
+    const sec = Math.max(0, Number(seconds) || 0);
+    if (sec >= 300) {
+      this.stateName = "idle";
+      this.idleElapsed = sec;
+      // Clear overheat so drowsy test never smokes while sleeping
+      this.cumulativeWorkSec = 0;
+      this._overload = 0;
+    } else {
+      this.idleElapsed = sec;
+      this.sleepyFactor = 0;
+    }
+  }
+
+  simulateWorkTime(seconds) {
+    const sec = Math.max(0, Number(seconds) || 0);
+    this.cumulativeWorkSec = sec;
+    if (sec > 0) {
+      // Wake from drowsy so overheat & sleep never overlap
+      this.idleElapsed = 0;
+      this.sleepyFactor = 0;
+    } else {
+      this._overload = 0;
+    }
+  }
+
+  /** Sync real wall-clock active work seconds reported by bridge/server.py (survives reloads/hidden tabs). */
+  syncServerWorkTime(seconds) {
+    const sec = Math.max(0, Number(seconds) || 0);
+    if (sec > this.cumulativeWorkSec) {
+      this.cumulativeWorkSec = sec;
+    }
+  }
+
+  /** Advance wall-clock companion timers (work overheat, idle drowsiness, overload cooldown) even while tab is hidden. */
+  advanceWallClock(wallDt) {
+    const dt = Math.max(0, Math.min(wallDt, 3600));
+    if (dt <= 0) return;
+    if (this.stateName === "idle") {
+      this.idleElapsed += dt;
+      this.cumulativeWorkSec = Math.max(0, this.cumulativeWorkSec - dt * 0.35);
+    } else if (this.stateName === "thinking" || this.stateName === "working") {
+      this.idleElapsed = 0;
+      this.cumulativeWorkSec += dt;
+    } else {
+      this.idleElapsed = 0;
+    }
+
+    if (this._overloadHoldTimer > 0) {
+      this._overloadHoldTimer = Math.max(0, this._overloadHoldTimer - dt);
+    }
+    if (this._overload > 0 && this._overloadHoldTimer <= 0) {
+      const coolRate =
+        this.stateName === "done"
+          ? 7.5
+          : this.stateName === "idle"
+          ? 5.0
+          : 3.8;
+      this._overload = Math.max(0, this._overload - dt * coolRate);
+    }
+  }
+
+  triggerBlink() {
+    this.blinkPhase = 0;
+    this.blinkDuration = 0.17;
+  }
+
+  _updateBlink(dt, reactSquint) {
+    if (this.overrides.blink !== null) {
+      this.blinkValue = this.overrides.blink;
+      return;
+    }
+
+    if (this.blinkPhase >= 0) {
+      this.blinkPhase += dt / this.blinkDuration;
+      if (this.blinkPhase >= 1.0) {
+        this.blinkPhase = -1;
+        this.blinkValue = 0;
+        if (this.pendingDoubleBlink) {
+          this.pendingDoubleBlink = false;
+          this.blinkTimer = 0.12;
+        } else {
+          // Slower heavy blink interval when thinking or drowsy
+          const slowBias = this.stateName === "thinking" || this.sleepyFactor > 0.3 ? 1.4 : 1.0;
+          this.blinkTimer = (2.4 + Math.random() * 3.4) * slowBias;
+        }
+      } else {
+        const p = this.blinkPhase;
+        if (p < 0.38) {
+          const t = p / 0.38;
+          this.blinkValue = t * t * (3 - 2 * t);
+        } else if (p < 0.52) {
+          this.blinkValue = 1.0;
+        } else {
+          const t = (p - 0.52) / 0.48;
+          this.blinkValue = 1.0 - t * t * (3 - 2 * t);
+        }
+      }
+    } else {
+      this.blinkTimer -= dt;
+      if (this.blinkTimer <= 0) {
+        this.blinkPhase = 0;
+        const sleepySlow = this.sleepyFactor > 0.3 ? 0.18 : this.stateName === "thinking" ? 0.08 : 0.0;
+        this.blinkDuration = 0.15 + Math.random() * 0.05 + sleepySlow;
+        this.pendingDoubleBlink = this.sleepyFactor < 0.3 && Math.random() < 0.18;
+      }
+
+      // Expressive base eyelid level per state + drowsiness + happy warmth + touch reaction
+      let baseLid = 0;
+      if (this.stateName === "thinking") baseLid = 0.34;     // noticeable strained focus squint
+      else if (this.stateName === "working") baseLid = 0.14;
+      else if (this.stateName === "error") baseLid = 0.16;
+      else if (this.stateName === "done") baseLid = 0.22;    // satisfied proud squint
+      else if (this.stateName === "idle") {
+        // Gentle warm eye softness at high hidden happiness; heavy droop when sleepy
+        const happySoft = smoothstep(60, 95, this._happiness) * 0.12;
+        baseLid = Math.max(happySoft, this.sleepyFactor * 0.66);
+      }
+
+      baseLid = clamp(baseLid + reactSquint, 0, 0.88);
+      this.blinkValue = lerp(this.blinkValue, baseLid, 1 - Math.exp(-10 * dt));
+    }
+  }
+
+  _computeSpeechJaw(t) {
+    if (this.externalAudioAmp !== null) {
+      return clamp(this.externalAudioAmp, 0, 1);
+    }
+    // Natural multi-syllable speech envelope with lively vowel peaks & brief phrase pauses
+    const phraseWave = Math.sin(t * 1.15) * 0.5 + 0.5;
+    const phraseGate = smoothstep(0.12, 0.30, phraseWave);
+    const sylA = Math.pow(Math.max(0, Math.sin(t * 6.6)), 1.25);
+    const sylB = Math.pow(Math.max(0, Math.sin(t * 10.1 + 1.3)), 1.5);
+    const stress = 0.68 + 0.32 * Math.sin(t * 2.7 + 0.6);
+    const env = (0.58 * sylA + 0.42 * sylB) * stress * phraseGate;
+    return clamp(env * 1.0, 0.08, 1.0);
+  }
+
+  update(dt, wallDt = dt) {
+    const safeDt = Math.min(dt, 0.05);
+    const realDt = Math.max(safeDt, Math.min(Number(wallDt) || safeDt, 3600));
+    this.time += safeDt;
+    this.stateTime += realDt;
+    this._patSfxCooldown = Math.max(0, this._patSfxCooldown - safeDt);
+    this._rubSfxCooldown = Math.max(0, this._rubSfxCooldown - safeDt);
+    this.doneFlash = Math.max(0, this.doneFlash - safeDt * 1.45);
+
+    // 1. Update wall-clock companion timers & hidden meters (immune to background/30fps throttling)
+    this.advanceWallClock(realDt);
+    if (this.stateName === "working") {
+      this._workTickAccum += safeDt;
+      if (this._workTickAccum >= 2.6) {
+        this._workTickAccum = 0;
+        this.onSfx("work_tick", { happiness: this._happiness });
+      }
+    }
+
+    // Gentle happiness drift toward comfortable baseline (25) over very long spans
+    if (this._happiness > 25) {
+      this._happiness = Math.max(25, this._happiness - realDt * 0.06);
+    } else if (this._happiness < 25) {
+      this._happiness = Math.min(25, this._happiness + realDt * 0.12);
+    }
+
+    // Drowsy ramp after 5 minutes (300s) of idle regardless of cursor movement
+    const targetSleepy = this.stateName === "idle" && this.idleElapsed >= 300 ? 1.0 : 0.0;
+    this.sleepyFactor = lerp(this.sleepyFactor, targetSleepy, 1 - Math.exp(-1.2 * safeDt));
+
+    // Overheat tier & body-interaction blush calculation:
+    //   error state ONLY -> Tier 3 (strongest smoke + sparks, no blush)
+    //   workTier: >= 10 min (600s) -> Tier 1, >= 30 min (1800s) -> Tier 2 (full 1.0 VFX intensity)
+    //   meterTier: >= 40 -> Tier 1, >= 78 -> Tier 2 (50% VFX intensity + subtle rosy cheek blush!)
+    let targetBlush = 0.0;
+    if (this.stateName === "error") {
+      this.overheatTier = 3;
+      this.overheatVfxScale = 1.0;
+    } else if (this.sleepyFactor > 0.35) {
+      this.overheatTier = 0;
+      this.overheatVfxScale = 1.0;
+    } else {
+      const workTier = this.cumulativeWorkSec >= 1800 ? 2 : this.cumulativeWorkSec >= 600 ? 1 : 0;
+      const meterTier = this._overload >= 78 ? 2 : this._overload >= 40 ? 1 : 0;
+      this.overheatTier = Math.max(workTier, meterTier);
+      this.overheatVfxScale = meterTier > workTier ? 0.5 : 1.0;
+      targetBlush = smoothstep(20, 82, this._overload) * 0.85;
+    }
+    this.blushFactor = lerp(this.blushFactor, targetBlush, 1 - Math.exp(-5.0 * safeDt));
+
+    // Decay transient reaction overlay
+    let reactStrength = 0;
+    if (this.reaction.timer > 0) {
+      this.reaction.timer = Math.max(0, this.reaction.timer - safeDt);
+      const u = this.reaction.timer / Math.max(0.05, this.reaction.duration);
+      reactStrength = smoothstep(0, 0.35, u);
+    }
+
+    // 2. Smoothly cross-fade state parameters
+    const target = this.manifest.states[this.stateName];
+    const k = 1 - Math.exp(-6.5 * safeDt);
+    const s = this.curState;
+    for (let i = 0; i < 3; i++) {
+      s.eyeColor[i] = lerp(s.eyeColor[i], target.eyeColor[i], k);
+    }
+    s.eyeIntensity = lerp(s.eyeIntensity, target.eyeIntensity, k);
+    s.eyePulseSpeed = lerp(s.eyePulseSpeed, target.eyePulseSpeed, k);
+    s.eyePulseAmp = lerp(s.eyePulseAmp, target.eyePulseAmp, k);
+    s.breathSpeed = lerp(s.breathSpeed, target.breathSpeed, k);
+    s.breathAmp = lerp(s.breathAmp, target.breathAmp, k);
+    s.browAngle = lerp(s.browAngle, target.browAngle, k);
+    s.browOffsetY = lerp(s.browOffsetY, target.browOffsetY, k);
+    s.jawTarget = lerp(s.jawTarget, target.jawTarget, k);
+    s.tailWagSpeed = lerp(s.tailWagSpeed, target.tailWagSpeed, k);
+    s.tailWagAmp = lerp(s.tailWagAmp, target.tailWagAmp, k);
+    s.headTiltBias = lerp(s.headTiltBias, target.headTiltBias, k);
+
+    const physStr = this.overrides.physicsStrength;
+    const happyBoost = smoothstep(50, 95, this._happiness); // 0..1 warm liveliness bonus
+
+    // 3. Continuous phases
+    const effBreathSpeed = lerp(s.breathSpeed, 0.22, this.sleepyFactor);
+    const effBreathAmp = lerp(s.breathAmp, 1.22, this.sleepyFactor);
+    this.breathPhase += safeDt * effBreathSpeed * Math.PI * 2;
+    this.tailPhase += safeDt * (s.tailWagSpeed * (1.0 + happyBoost * 0.22)) * Math.PI * 2;
+
+    const breath = (Math.sin(this.breathPhase) * 0.5 + 0.5) * effBreathAmp;
+    const breathSigned = Math.sin(this.breathPhase) * effBreathAmp;
+    const bodySway =
+      (Math.sin(this.time * 0.85) * 0.55 + Math.sin(this.time * 0.37) * 0.45) *
+      (1.0 - this.sleepyFactor * 0.5);
+
+    // 4. Balanced Anti-Side-Eye Gaze (distance falloff + ~2s glance-and-return + tanh ~45% max deflection)
+    this.gazeStillTimer += safeDt;
+    if (this.gazeStillTimer > 1.8 || !this.pointerActive || this.pointerDistNorm > 1.35) {
+      this.gazeAttention = lerp(this.gazeAttention, 0.0, 1 - Math.exp(-1.6 * safeDt));
+    }
+
+    const distFalloff = 1.0 / (1.0 + Math.pow(Math.max(0, this.pointerDistNorm - 0.35) * 0.85, 2));
+    const clampedPtrX = Math.tanh(this.rawPointerX * 1.05) * 0.48 * distFalloff;
+    const clampedPtrY = Math.tanh(this.rawPointerY * 1.05) * 0.48 * distFalloff;
+
+    // Base procedural gaze when pointer attention is relaxed
+    let autoLookX = Math.sin(this.time * 0.44) * 0.20;
+    let autoLookY = Math.sin(this.time * 0.29 + 0.8) * 0.12;
+
+    if (this.stateName === "thinking") {
+      // Strained thinking: eyes drift slowly upward-sideways as if wrestling a hard problem
+      autoLookX = 0.28 + Math.sin(this.time * 0.55) * 0.18;
+      autoLookY = -0.26 + Math.cos(this.time * 0.42) * 0.10;
+    } else if (this.stateName === "working") {
+      // Calm, deliberate code-scanning sweeps (slower & smoothly eased for readability)
+      const scanPhase = (this.time * 0.55) % 1.0;
+      let sweep;
+      if (scanPhase < 0.72) {
+        sweep = lerp(-0.34, 0.34, smoothstep(0.0, 0.72, scanPhase));
+      } else {
+        sweep = lerp(0.34, -0.34, smoothstep(0.72, 1.0, scanPhase));
+      }
+      autoLookX = sweep;
+      autoLookY = 0.08 + Math.sin(this.time * 1.2) * 0.05;
+    } else if (this.stateName === "responding") {
+      // Direct engaged eye contact while speaking
+      autoLookX = Math.sin(this.time * 0.85) * 0.10;
+      autoLookY = Math.sin(this.time * 1.6) * 0.06;
+    } else if (this.stateName === "done") {
+      autoLookX = Math.sin(this.time * 0.7) * 0.12;
+      autoLookY = -0.08;
+    } else if (this.sleepyFactor > 0.2) {
+      autoLookX = Math.sin(this.time * 0.25) * 0.08;
+      autoLookY = 0.35 * this.sleepyFactor;
+    }
+
+    // Blend pointer glance (suppressed while dozing so idle sleep stays natural)
+    const ptrBlend = this.gazeAttention * (1.0 - this.sleepyFactor * 0.9);
+    let lookX = lerp(autoLookX, clampedPtrX, ptrBlend);
+    let lookY = lerp(autoLookY, clampedPtrY, ptrBlend);
+
+    // Layer touch/poke glance reaction on top
+    if (reactStrength > 0.01) {
+      lookX = lerp(lookX, this.reaction.gazeX, reactStrength * 0.85);
+      lookY = lerp(lookY, this.reaction.gazeY, reactStrength * 0.85);
+    }
+
+    if (this.overrides.gazeX !== null) lookX = this.overrides.gazeX;
+    if (this.overrides.gazeY !== null) lookY = this.overrides.gazeY;
+
+    const headX = this.springs.headX.step(lookX, safeDt, physStr);
+    const headY = this.springs.headY.step(lookY, safeDt, physStr);
+
+    // 5. Posture: subtle chestPuff (no torso bloating) + confident done silhouette + smooth transitions
+    let chestPuffGoal = 0;
+    if (this.stateName === "done") chestPuffGoal = 0.35;
+    else if (this.stateName === "thinking") chestPuffGoal = -0.36;
+    else if (this.stateName === "working") chestPuffGoal = -0.10;
+    else if (this.sleepyFactor > 0.1) chestPuffGoal = -0.25 * this.sleepyFactor;
+    const chestPuff = this.springs.chestPuff.step(chestPuffGoal, safeDt, 1.0);
+
+    let tiltTarget = s.headTiltBias + headX * 0.055 + Math.sin(this.time * 0.7) * 0.012;
+    if (this.stateName === "thinking") {
+      // Heavy slow strain sway
+      tiltTarget += Math.sin(this.time * 0.95) * 0.022;
+    } else if (this.stateName === "working") {
+      tiltTarget += Math.sin(this.time * 2.6) * 0.014;
+    } else if (this.stateName === "responding") {
+      tiltTarget += Math.sin(this.time * 2.8) * 0.032;
+    } else if (this.sleepyFactor > 0.15) {
+      tiltTarget += Math.sin(this.time * 0.55) * 0.065 * this.sleepyFactor;
+    }
+    if (this.overrides.headTilt !== null) {
+      tiltTarget = this.overrides.headTilt;
+    }
+
+    const rawHeadTilt = this.springs.headTilt.step(tiltTarget, safeDt, physStr);
+    // Tightly clamp head tilt so petting never twists head_base out of neck_collar
+    const headTilt = this.overrides.headTilt !== null ? rawHeadTilt : clamp(rawHeadTilt, -0.14, 0.14);
+    this.springs.headTilt.x = clamp(this.springs.headTilt.x, -0.16, 0.16);
+    const recoil = this.springs.recoil.step(0, safeDt, physStr);
+
+    // Secondary inertial springs
+    const finLag =
+      this.springs.dorsalFin.step(
+        -this.springs.headTilt.v * 0.06 - this.springs.headX.v * 0.025,
+        safeDt,
+        1.0
+      ) * physStr;
+
+    const tailActive =
+      Math.sin(this.tailPhase) * 0.105 * s.tailWagAmp * (1.0 + happyBoost * 0.18) +
+      Math.sin(this.tailPhase * 0.5 + 0.7) * 0.03 * s.tailWagAmp;
+    const tailInertia =
+      this.springs.tailBend.step(-headX * 0.045 - this.springs.headX.v * 0.02, safeDt, 1.0) * physStr;
+    const tailBend = tailActive + tailInertia;
+
+    // Arm posture: clear proud outward power-stance on `done` (readable without bloating torso!)
+    const armStateBias =
+      this.stateName === "done"
+        ? 0.095
+        : this.stateName === "thinking"
+        ? -0.024
+        : this.stateName === "working"
+        ? -0.012
+        : 0.0;
+    const armImpulse = -this.springs.headX.v * 0.015 * physStr;
+    const armLRot = this.springs.armL.step(
+      -breath * 0.022 - armStateBias + bodySway * 0.010 + armImpulse,
+      safeDt,
+      1.0
+    );
+    const armRRot = this.springs.armR.step(
+      breath * 0.022 + armStateBias + bodySway * 0.010 + armImpulse,
+      safeDt,
+      1.0
+    );
+
+    // 6. Blink & Jaw
+    const reactSquint = reactStrength * this.reaction.squintDelta;
+    this._updateBlink(safeDt, reactSquint);
+
+    let jawGoal = s.jawTarget + reactStrength * this.reaction.jawBump;
+    if (this.stateName === "responding") {
+      jawGoal = this._computeSpeechJaw(this.time);
+    } else if (this.stateName === "error") {
+      jawGoal = 0.24 + Math.abs(Math.sin(this.time * 7.5)) * 0.10;
+    }
+    if (this.overrides.jaw !== null) jawGoal = this.overrides.jaw;
+    const jawOpen = clamp(this.springs.jaw.step(jawGoal, safeDt, 1.0), 0, 1.1);
+
+    // 7. Full-suit black synthetic musculature secondary springs
+    // React subtly to torso inertia, breathing acceleration, recoil, and touch impulses
+    const breathAccel = Math.cos(this.breathPhase) * effBreathAmp;
+    const headVelX = this.springs.headX.v;
+    const headVelY = this.springs.headY.v;
+    const recoilVel = this.springs.recoil.v;
+
+    const neckSX = clamp(this.springs.neckSoftX.step(-headVelX * 1.4, safeDt, 1.0) * physStr, -9, 9);
+    const neckSY = clamp(this.springs.neckSoftY.step(-headVelY * 1.2 + breathAccel * 1.4, safeDt, 1.0) * physStr, -9, 10);
+    const chestSX = clamp(this.springs.chestSoftX.step(-headVelX * 1.8 - recoilVel * 0.9, safeDt, 1.0) * physStr, -16, 16);
+    const chestSY = clamp(this.springs.chestSoftY.step(breathAccel * 3.4 - recoilVel * 1.2, safeDt, 1.0) * physStr, -16, 15);
+    const absSX = clamp(this.springs.absSoftX.step(-headVelX * 1.2, safeDt, 1.0) * physStr, -16, 16);
+    const absSY = clamp(this.springs.absSoftY.step(breathAccel * 2.4 - recoilVel * 0.8, safeDt, 1.0) * physStr, -16, 16);
+    const armLSX = clamp(this.springs.armLSoftX.step(-this.springs.armL.v * 7.5, safeDt, 1.0) * physStr, -14, 14);
+    const armLSY = clamp(this.springs.armLSoftY.step(breathAccel * 1.6, safeDt, 1.0) * physStr, -14, 14);
+    const armRSX = clamp(this.springs.armRSoftX.step(-this.springs.armR.v * 7.5, safeDt, 1.0) * physStr, -14, 14);
+    const armRSY = clamp(this.springs.armRSoftY.step(breathAccel * 1.6, safeDt, 1.0) * physStr, -14, 14);
+    const pelvisSX = clamp(this.springs.pelvisSoftX.step(-bodySway * 1.5, safeDt, 1.0) * physStr, -16, 16);
+    const pelvisSY = clamp(this.springs.pelvisSoftY.step(breathAccel * 1.4, safeDt, 1.0) * physStr, -15, 16);
+    const thighSX = clamp(this.springs.thighSoftX.step(-bodySway * 1.2, safeDt, 1.0) * physStr, -16, 16);
+    const thighSY = clamp(this.springs.thighSoftY.step(breathAccel * 1.1, safeDt, 1.0) * physStr, -15, 16);
+
+    // Step localized pinpoint poke springs
+    for (const ps of Object.values(this.pokeSprings)) {
+      ps.sx.step(0, safeDt, 1.0);
+      ps.sy.step(0, safeDt, 1.0);
+    }
+
+    // 8. Eye glow pulse, speech-reactive boost, done flash & error optic glitch
+    let pulse = 1.0 + Math.sin(this.time * s.eyePulseSpeed * Math.PI * 2) * s.eyePulseAmp;
+    let glitchX = 0;
+    if (this.stateName === "responding") {
+      // Speech-reactive eye glow pulsing cleanly with speech jaw amplitude!
+      pulse *= 0.88 + jawOpen * 0.42;
+    } else if (this.stateName === "error") {
+      // Optic glitch flicker
+      const gWave = Math.sin(this.time * 47.0) * Math.sin(this.time * 19.3);
+      if (gWave > 0.72) {
+        pulse *= 0.35;
+        glitchX = (Math.random() - 0.5) * 4.5;
+      }
+    }
+
+    const sleepyDim = 1.0 - this.sleepyFactor * 0.38;
+    const flashBoost = 1.0 + this.doneFlash * 0.55;
+    const eyeIntensity = s.eyeIntensity * pulse * sleepyDim * flashBoost * this.overrides.eyeGlow;
+    const eyeBloom = clamp(0.48 * eyeIntensity, 0.0, 0.98);
+    // Mix slightly toward crisp white on done entry flash
+    const eyeTint = [
+      lerp(s.eyeColor[0], 0.95, this.doneFlash * 0.45),
+      lerp(s.eyeColor[1], 1.0, this.doneFlash * 0.45),
+      lerp(s.eyeColor[2], 0.95, this.doneFlash * 0.45),
+    ];
+
+    // 9. Error recoil micro-shake
+    const shakeX =
+      this.stateName === "error"
+        ? Math.sin(this.time * 38.0) * 5.0 * Math.exp(-this.stateTime * 1.3) + recoil * 5.0 * physStr
+        : recoil * 3.2 * physStr;
+
+    // 10. Apply poses to all 18 layers
+    const set = (id, fn) => {
+      const layer = this.engine.layerMap.get(id);
+      if (layer) fn(layer.pose, layer);
+    };
+
+    const getPokeVec = (id) => {
+      const ps = this.pokeSprings[id];
+      if (!ps) return [0, 0, 0.5, 0.5];
+      return [
+        clamp(ps.sx.x * physStr, -15, 15),
+        clamp(ps.sy.x * physStr, -15, 15),
+        ps.fracX,
+        ps.fracY,
+      ];
+    };
+
+    // Smooth posture interpolation (eliminates abrupt head/body jumps when entering thinking/working/done)
+    const kPosture = 1 - Math.exp(-5.5 * safeDt);
+    const crouchTarget =
+      (this.stateName === "thinking" ? 6.0 : 0) +
+      this.sleepyFactor * 8.0 -
+      (this.stateName === "done" ? 5.0 : 0);
+    this._smoothCrouch = lerp(this._smoothCrouch, crouchTarget, kPosture);
+
+    const armLiftTarget = this.stateName === "done" ? -7.5 : this.stateName === "thinking" ? 3.0 : 0;
+    this._smoothArmLiftY = lerp(this._smoothArmLiftY, armLiftTarget, kPosture);
+
+    const finLiftTarget = this.stateName === "done" ? -5.0 : 0;
+    this._smoothFinLiftY = lerp(this._smoothFinLiftY, finLiftTarget, kPosture);
+
+    // Proud double-nod beat on `done` entry (0..1.05s) + smooth state nod/droop targets
+    const doneDoubleNod =
+      this.stateName === "done" && this.stateTime < 1.05
+        ? Math.sin(this.stateTime * Math.PI * 3.8) * 7.5 * (1.0 - this.stateTime / 1.05)
+        : 0;
+    const nodTarget =
+      this.stateName === "thinking"
+        ? 7.5 + Math.sin(this.breathPhase) * 2.8
+        : this.stateName === "working"
+        ? 3.0 + Math.sin(this.time * 2.8) * 3.2
+        : this.stateName === "responding"
+        ? Math.sin(this.time * 4.8) * 5.0 * jawOpen
+        : this.stateName === "done"
+        ? -9.0 + doneDoubleNod
+        : this.sleepyFactor > 0.1
+        ? (10.0 + Math.sin(this.time * 0.85) * 9.5) * this.sleepyFactor
+        : 0;
+    this._smoothNodY = lerp(this._smoothNodY, nodTarget, kPosture);
+
+    // Root: legs_base (feet grounded; upper pelvic overlap + black groin/thigh soft physics)
+    const hipSwayPx = bodySway * 7.5 + headX * 5.0 + shakeX * 0.35;
+    const crouchPx = breathSigned * 2.2 + this._smoothCrouch;
+    const torsoLean =
+      bodySway * 0.011 +
+      headX * 0.016 +
+      (this.stateName === "working" ? Math.sin(this.time * 2.6) * 0.006 : 0);
+
+    set("legs_base", (p) => {
+      p.tx = 0;
+      p.ty = 0;
+      p.rot = 0;
+      p.deformParams = [hipSwayPx, crouchPx, 0, 0];
+      p.softJiggle = [pelvisSX, pelvisSY, thighSX, thighSY];
+      p.softImpulse = getPokeVec("legs_base");
+    });
+
+    // Tail: soft mesh bend + active heavy wag + secondary inertial tip wave
+    set("tail_back", (p) => {
+      p.tx = hipSwayPx;
+      p.ty = crouchPx;
+      p.rot = tailBend * 0.36;
+      p.deformParams = [tailBend * 1.15, this.tailPhase, 0.038 * s.tailWagAmp * physStr, 0];
+    });
+
+    // Torso: welded to legs_base pelvis + chestPuff + independent chest/abs/groin soft-muscle jiggle
+    const torsoLayer = this.engine.layerMap.get("torso_base");
+    set("torso_base", (p) => {
+      p.tx = hipSwayPx;
+      p.ty = crouchPx;
+      p.rot = 0;
+      p.deformParams = [breath, torsoLean, chestPuff, 0];
+      p.softJiggle = [chestSX, chestSY, absSX, absSY];
+      p.pelvisSoft = [pelvisSX, pelvisSY];
+      p.softImpulse = getPokeVec("torso_base");
+    });
+
+    // Arms: track exact deformed shoulder socket points on torso_base + proud `done` shoulder lift
+    const sockets = this.rigConfig.sockets || {};
+    const shLPt = sockets.shoulderLeft || [1226, 631];
+    const shRPt = sockets.shoulderRight || [526, 631];
+    const nkPt = sockets.neck || [876, 480];
+
+    const [shLX, shLY] = torsoLayer
+      ? evalTorsoDeform(shLPt[0], shLPt[1], torsoLayer, breath, torsoLean, chestPuff)
+      : [0, 0];
+    const [shRX, shRY] = torsoLayer
+      ? evalTorsoDeform(shRPt[0], shRPt[1], torsoLayer, breath, torsoLean, chestPuff)
+      : [0, 0];
+
+    set("arm_left", (p) => {
+      p.tx = shLX;
+      p.ty = shLY + this._smoothArmLiftY;
+      p.rot = armLRot;
+      p.deformParams = [this.springs.armL.v * 0.055 * physStr, 0, 0, 0];
+      p.softJiggle = [armLSX, armLSY, 0, 0];
+      p.softImpulse = getPokeVec("arm_left");
+    });
+    set("arm_right", (p) => {
+      p.tx = shRX;
+      p.ty = shRY + this._smoothArmLiftY;
+      p.rot = armRRot;
+      p.deformParams = [this.springs.armR.v * 0.055 * physStr, 0, 0, 0];
+      p.softJiggle = [armRSX, armRSY, 0, 0];
+      p.softImpulse = getPokeVec("arm_right");
+    });
+
+    // Neck collar: keep metallic trapezius wings 100% locked to torso_base (zero headTilt rotation!)
+    // while flexing ONLY the inner dark synthetic neck core via neck_soft deformParams
+    const [nkX, nkY] = torsoLayer
+      ? evalTorsoDeform(nkPt[0], nkPt[1], torsoLayer, breath, torsoLean, chestPuff)
+      : [0, 0];
+    set("neck_collar", (p) => {
+      p.tx = nkX + shakeX * 0.2;
+      p.ty = nkY;
+      p.rot = torsoLean * 0.35;
+      p.deformParams = [
+        clamp(headX * 4.5 + headTilt * 16.0, -7.0, 7.0),
+        clamp(headY * 2.8, -4.0, 4.0),
+        0,
+        0,
+      ];
+      p.softJiggle = [neckSX, neckSY, 0, 0];
+      p.softImpulse = getPokeVec("neck_collar");
+    });
+
+    // Head base: 2.5D parallax + smooth nod/droop + subtle interaction-overload cheek blush
+    const parallaxX = headX * 11.0;
+    const parallaxY = headY * 7.5;
+
+    set("head_base", (p) => {
+      p.tx = clamp(parallaxX * 0.38, -6.0, 6.0) + shakeX * 0.65;
+      p.ty = clamp(parallaxY * 0.36, -5.0, 5.0) + this._smoothNodY - recoil * 4.0 * physStr;
+      p.rot = headTilt;
+      p.blush = this.blushFactor;
+    });
+
+    // Dorsal fin: counter-parallax + proud perk-up + spring inertial lag (tightly clamped to skull)
+    set("dorsal_fin", (p) => {
+      p.tx = -parallaxX * 0.24;
+      p.ty = -parallaxY * 0.18 + this._smoothFinLiftY;
+      p.rot = clamp(finLag, -0.12, 0.12);
+    });
+
+    // Mouth inner & Jaw lower: locked cheek hinges + expressive jaw speech drop
+    const jawDrop = this.rigConfig.jawDropPx || {};
+    const mouthDropPx = jawDrop.mouthInner ?? 22.0;
+    const jawDropPx = jawDrop.jawLower ?? 32.0;
+    set("mouth_inner", (p) => {
+      p.tx = parallaxX * 0.04;
+      p.ty = parallaxY * 0.04;
+      p.sy = 1.0;
+      p.deformParams = [jawOpen, mouthDropPx, 0, 0];
+    });
+    set("jaw_lower", (p) => {
+      p.tx = parallaxX * 0.04;
+      p.ty = parallaxY * 0.04;
+      p.rot = 0;
+      p.deformParams = [jawOpen, jawDropPx, 0, 0];
+    });
+
+    // Eye sockets (sclera masks)
+    set("eye_sclera_l", (p) => {
+      p.tx = parallaxX * 0.18;
+      p.ty = parallaxY * 0.15;
+    });
+    set("eye_sclera_r", (p) => {
+      p.tx = parallaxX * 0.18;
+      p.ty = parallaxY * 0.15;
+    });
+
+    // Glowing Irises (clipped to eye_sclera_* in fragment shader!)
+    const irisCfg = this.rigConfig.irisTravelPx || {};
+    const irisX = clamp(lookX * (irisCfg.x ?? 14.0), irisCfg.clampX?.[0] ?? -13, irisCfg.clampX?.[1] ?? 13) + glitchX;
+    const irisY = clamp(lookY * (irisCfg.y ?? 9.0), irisCfg.clampY?.[0] ?? -7, irisCfg.clampY?.[1] ?? 9);
+    const irisScale =
+      this.stateName === "error"
+        ? 0.93
+        : this.stateName === "done"
+        ? 1.08
+        : this.stateName === "thinking"
+        ? 0.96
+        : 1.0;
+
+    for (const id of ["eye_iris_l", "eye_iris_r"]) {
+      set(id, (p) => {
+        p.tx = irisX;
+        p.ty = irisY;
+        p.sx = irisScale;
+        p.sy = irisScale;
+        p.tint = eyeTint;
+        p.intensity = eyeIntensity;
+        p.bloom = eyeBloom;
+      });
+    }
+
+    // Armored Eyelid shutters (clipped to eye_sclera_*; slide down from eyelidSlidePx to 0px!)
+    const eyelidSlidePx = this.rigConfig.eyelidSlidePx ?? -54.0;
+    const lidSlideY = (1.0 - clamp(this.blinkValue, 0, 1)) * eyelidSlidePx;
+    const lidOpacity = this.blinkValue > 0.015 ? 1.0 : 0.0;
+    for (const id of ["eyelid_l", "eyelid_r"]) {
+      set(id, (p) => {
+        p.tx = 0;
+        p.ty = lidSlideY;
+        p.opacity = lidOpacity;
+      });
+    }
+
+    // Brows: asymmetric strained furrow in `thinking`, warm happy softness, & touch reactions
+    const happyBrowBias = this.stateName === "idle" ? -happyBoost * 0.18 : 0;
+    const baseMood =
+      this.overrides.brow !== null
+        ? this.overrides.brow
+        : s.browAngle + happyBrowBias + reactStrength * this.reaction.browDelta;
+
+    // Asymmetric strain: in `thinking`, left brow drops & angles sharper than right brow
+    const thinkAsym = this.stateName === "thinking" && this.overrides.brow === null ? 0.24 : 0.0;
+    const asym = thinkAsym + reactStrength * this.reaction.browAsym;
+
+    const browBaseY =
+      (this.overrides.brow !== null ? baseMood * 7.0 : s.browOffsetY * this.engine.canvasHeight) +
+      lookY * 2.5 -
+      jawOpen * 2.2 +
+      this.sleepyFactor * 3.5;
+
+    const browLRot = -(baseMood + asym) * 0.17;
+    const browRRot = (baseMood - asym * 0.55) * 0.17;
+
+    set("brow_l", (p) => {
+      p.tx = parallaxX * 0.30;
+      p.ty = parallaxY * 0.25 + browBaseY + asym * 6.5;
+      p.rot = browLRot;
+    });
+    set("brow_r", (p) => {
+      p.tx = parallaxX * 0.30;
+      p.ty = parallaxY * 0.25 + browBaseY - asym * 3.5;
+      p.rot = browRRot;
+    });
+
+    // 11. Step 2D WebGL2 Particle VFX system
+    this.engine.vfx?.update(safeDt, {
+      state: this.stateName,
+      overheatTier: this.overheatTier,
+      overheatScale: this.overheatVfxScale,
+      sleepy: this.sleepyFactor,
+      happiness: this._happiness,
+    });
+  }
+}

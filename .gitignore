@@ -1,0 +1,32 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.tmp
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Raw source sprites & QA preview artifacts
+img/
+assets/qa_preview/
+*.bak
+
+# Local dev / agent docs
+AGENTS.md
+PLAN.md
+
+# Tauri v2 / Node build outputs & external skin packs
+dist/
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+release/
+release_addon/
+skins/
+assets/layers/*_alt.png
+assets/layers/*2.png

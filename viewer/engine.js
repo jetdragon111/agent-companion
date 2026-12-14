@@ -1,0 +1,1201 @@
+/**
+ * engine.js — Zero-dependency WebGL2 2.5D deformable mesh, full-suit synthetic-muscle
+ * soft-body physics, clipping-mask renderer, and 2D particle VFX host for Mecha-Shark.
+ */
+
+import { WebGL2ParticleVFX } from "./vfx.js";
+
+const VERT_SRC = `#version 300 es
+precision highp float;
+
+in vec2  aLocalPos;   // Pixel position in master canvas (0..W, 0..H)
+in vec2  aTexCoord;   // Normalized UV in master canvas (0..1, 0..1)
+in vec2  aBBoxFrac;   // Normalized (0..1, 0..1) inside layer's bounding box
+in float aSoftWeight; // Baked 0..1 synthetic black-musculature softness weight
+
+uniform mat3 uWorldMat;       // Layer world transform (pixel space -> pixel space)
+uniform mat3 uInvMaskMat;     // Inverse world transform of clipping mask layer
+uniform mat3 uViewProj;       // Camera ortho projection (pixel space -> clip space)
+uniform vec2 uCanvasSize;     // (1752.0, 2336.0)
+uniform vec2 uPivotPx;        // Layer pivot in pixel space
+uniform int  uDeformMode;     // 0=rigid, 1=torso_breath, 2=tail_bend, 3=arm_pendulum, 4=legs_anchor, 5=jaw_open, 6=neck_soft
+uniform vec4 uDeformParams;   // Mode-specific deform parameters
+uniform vec4 uSoftJiggle;     // (primaryX, primaryY, secondaryX, secondaryY) in px
+uniform vec2 uPelvisSoft;     // (pelvisX, pelvisY) in px for torso_base groin musculature
+uniform vec4 uSoftImpulse;    // (pokeDx, pokeDy, pokeFracX, pokeFracY) localized elastic bounce
+
+out vec2 vTexCoord;
+out vec2 vMaskCoord;
+out vec2 vLocalPos;
+
+vec2 computeLocalizedPoke(vec2 frac) {
+  vec2 d = frac - uSoftImpulse.zw;
+  float dist2 = dot(d, d);
+  float falloff = exp(-dist2 * 16.0);
+  return uSoftImpulse.xy * falloff;
+}
+
+vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
+  vec2 poke = computeLocalizedPoke(frac) * softW;
+
+  if (uDeformMode == 1) {
+    // torso_breath: weld bottom outer hip border (frac.y >= 0.84) at 0 breath/lean to match legs_base,
+    // while allowing center black groin musculature (frac.x 0.26..0.74, frac.y 0.72..0.99) to flex elastically.
+    // Also taper soft jiggle near outer lateral & top collar borders so shoulder/neck seams never separate.
+    float breath = uDeformParams.x;
+    float lean = uDeformParams.y;
+    float chestPuff = uDeformParams.z; // + for proud done puff, - for thinking hunch
+    float upperW = smoothstep(0.84, 0.14, frac.y);
+    float midChest = sin(clamp((0.84 - frac.y) / 0.84, 0.0, 1.0) * 3.14159);
+    float dx = (pos.x - uPivotPx.x) * ((breath * 0.011 + chestPuff * 0.014) * midChest)
+             + sin(lean) * (uPivotPx.y - pos.y) * upperW;
+    float dy = -(breath * 9.0 + chestPuff * 10.0) * upperW
+             + (1.0 - cos(lean)) * (uPivotPx.y - pos.y) * 0.35 * upperW;
+
+    float edgeSafeX = smoothstep(0.06, 0.18, frac.x) * smoothstep(0.94, 0.82, frac.x);
+    // Keep top collar insertion (y <= ~540) firmly tucked beneath neck_collar so pulling chest down never reveals the cut edge
+    float edgeSafeTop = smoothstep(0.18, 0.30, frac.y);
+    float chestZone = smoothstep(0.62, 0.30, frac.y) * edgeSafeTop * edgeSafeX;
+    float absZone = smoothstep(0.38, 0.56, frac.y) * smoothstep(0.84, 0.66, frac.y) * edgeSafeX;
+    float groinX = smoothstep(0.24, 0.38, frac.x) * smoothstep(0.76, 0.62, frac.x);
+    float groinY = smoothstep(0.70, 0.83, frac.y) * smoothstep(1.00, 0.93, frac.y);
+    float groinZone = groinX * groinY;
+
+    // Extra downward guard near upper chest rim so downward chest pulls stay under neck_collar while upward pushes remain lively
+    float topDownGuard = smoothstep(0.21, 0.35, frac.y);
+    vec2 chestDisp = vec2(
+      uSoftJiggle.x,
+      min(uSoftJiggle.y, 0.0) + max(uSoftJiggle.y, 0.0) * topDownGuard
+    );
+    vec2 guardedPoke = vec2(
+      poke.x,
+      min(poke.y, 0.0) + max(poke.y, 0.0) * mix(topDownGuard, 1.0, smoothstep(0.34, 0.44, frac.y))
+    );
+
+    vec2 muscleJiggle = (
+      chestDisp * chestZone +
+      uSoftJiggle.zw * absZone +
+      uPelvisSoft * groinZone
+    ) * softW;
+    float pokeGate = max(smoothstep(0.88, 0.72, frac.y) * edgeSafeX * edgeSafeTop, groinZone);
+    return pos + vec2(dx, dy) + muscleJiggle + guardedPoke * pokeGate;
+  }
+  if (uDeformMode == 2) {
+    // tail_bend: smooth quadratic whip bend increasing from tail root to caudal fin tip
+    float bend = uDeformParams.x;
+    float wave = uDeformParams.y;
+    vec2 rel = pos - uPivotPx;
+    float dist = clamp(length(rel) / 960.0, 0.0, 1.25);
+    float bendFactor = dist * dist;
+    float angle = bend * bendFactor + sin(wave - dist * 2.4) * uDeformParams.z * bendFactor;
+    float c = cos(angle);
+    float s = sin(angle);
+    vec2 rotRel = vec2(rel.x * c - rel.y * s, rel.x * s + rel.y * c);
+    return uPivotPx + rotRel;
+  }
+  if (uDeformMode == 3) {
+    // arm_pendulum: subtle forearm/hand inertial lag below elbow + soft inner-bicep muscle bounce ONLY
+    // (strictly zero soft deformation on pauldrons, gauntlets, and hands)
+    float lag = uDeformParams.x;
+    float w = smoothstep(0.28, 1.0, frac.y);
+    float w2 = w * w;
+    vec2 rel = pos - uPivotPx;
+    float a = lag * w2;
+    float c = cos(a);
+    float s = sin(a);
+    vec2 basePos = uPivotPx + vec2(rel.x * c - rel.y * s, rel.x * s + rel.y * c);
+    float bicepZone = smoothstep(0.16, 0.28, frac.y) * smoothstep(0.62, 0.46, frac.y);
+    vec2 armSoft = uSoftJiggle.xy * bicepZone * softW;
+    return basePos + armSoft + poke * bicepZone;
+  }
+  if (uDeformMode == 4) {
+    // legs_anchor: upper pelvic overlap (frac.y <= 0.36) moves 100% with torso_base for zero hip seam,
+    // smoothly interpolating down to 0 displacement at the grounded clawed feet.
+    // Mask thigh & poke out of the center groin column (owned by torso_base z=30) and damp downward
+    // backing-groin travel so legs_base's duplicate groin NEVER peeks out behind torso_base.
+    float swayX = uDeformParams.x;
+    float crouchY = uDeformParams.y;
+    float hipW = smoothstep(0.92, 0.36, frac.y);
+    float centerGroinCol = smoothstep(0.30, 0.41, frac.x) * smoothstep(0.70, 0.59, frac.x)
+                         * smoothstep(0.48, 0.36, frac.y);
+    float notCenterGroin = 1.0 - centerGroinCol;
+    float pelvisZone = smoothstep(0.46, 0.24, frac.y) * smoothstep(0.06, 0.20, frac.y)
+                     * smoothstep(0.24, 0.38, frac.x) * smoothstep(0.76, 0.62, frac.x);
+    float thighZone = smoothstep(0.24, 0.38, frac.y) * smoothstep(0.62, 0.48, frac.y) * notCenterGroin;
+    vec2 backingPelvis = vec2(
+      uSoftJiggle.x * 0.80,
+      min(uSoftJiggle.y, 0.0) * 0.92 + max(uSoftJiggle.y, 0.0) * 0.52
+    );
+    vec2 legSoft = (backingPelvis * pelvisZone + uSoftJiggle.zw * thighZone) * softW;
+    float pokeGate = smoothstep(0.64, 0.48, frac.y) * smoothstep(0.10, 0.22, frac.y) * notCenterGroin;
+    return pos + vec2(swayX * hipW, crouchY * hipW) + legSoft + poke * pokeGate;
+  }
+  if (uDeformMode == 5) {
+    // jaw_open: pin upper cheek hinges (frac.y <= 0.36) rigidly under head_base cheeks while
+    // smoothly dropping chin & lower teeth with slight 3D perspective foreshortening
+    float open = uDeformParams.x;
+    float maxDrop = uDeformParams.y;
+    float w = smoothstep(0.36, 0.90, frac.y);
+    float narrowX = -(pos.x - uPivotPx.x) * (open * 0.035 * w);
+    float dropY = open * maxDrop * w;
+    return pos + vec2(narrowX, dropY);
+  }
+  if (uDeformMode == 6) {
+    // neck_soft: keep outer metallic trapezius wings 100% locked to torso_base while gently
+    // flexing only the inner dark synthetic neck core to bridge head motion seamlessly
+    float coreX = smoothstep(0.28, 0.40, frac.x) * smoothstep(0.72, 0.60, frac.x);
+    float coreY = smoothstep(0.05, 0.24, frac.y) * smoothstep(0.86, 0.56, frac.y);
+    float coreZone = coreX * coreY;
+    float upperNeck = coreX * smoothstep(0.78, 0.15, frac.y);
+    vec2 headBridge = uDeformParams.xy * upperNeck * softW;
+    return pos + headBridge + (uSoftJiggle.xy * coreZone + poke * coreZone) * softW;
+  }
+  return pos;
+}
+
+void main() {
+  vec2 deformed = applyLocalDeform(aLocalPos, aBBoxFrac, aSoftWeight);
+  vec3 worldPos = uWorldMat * vec3(deformed, 1.0);
+  vec3 clipPos = uViewProj * worldPos;
+  gl_Position = vec4(clipPos.xy, 0.0, 1.0);
+
+  vTexCoord = aTexCoord;
+  vLocalPos = aLocalPos;
+
+  vec3 maskLocal = uInvMaskMat * worldPos;
+  vMaskCoord = maskLocal.xy / uCanvasSize;
+}
+`;
+
+const FRAG_SRC = `#version 300 es
+precision highp float;
+
+in vec2 vTexCoord;
+in vec2 vMaskCoord;
+in vec2 vLocalPos;
+
+uniform sampler2D uTex;
+uniform sampler2D uMaskTex;
+uniform int   uUseMask;
+uniform vec3  uTint;
+uniform float uIntensity;
+uniform float uOpacity;
+uniform int   uIsBloom;
+uniform float uBlush;
+uniform vec2  uBlushCenterR;
+uniform vec2  uBlushCenterL;
+uniform vec2  uBlushRadius;
+uniform vec2  uBlushMouthFadeY;
+
+out vec4 outColor;
+
+void main() {
+  vec4 tex = texture(uTex, vTexCoord);
+  if (tex.a < 0.004) discard;
+
+  float maskA = 1.0;
+  if (uUseMask == 1) {
+    if (vMaskCoord.x < 0.0 || vMaskCoord.x > 1.0 || vMaskCoord.y < 0.0 || vMaskCoord.y > 1.0) {
+      discard;
+    }
+    float ma = texture(uMaskTex, vMaskCoord).a;
+    maskA = smoothstep(0.06, 0.28, ma);
+    if (maskA < 0.004) discard;
+  }
+
+  vec3 rgb = tex.rgb * uTint * uIntensity;
+  float alpha = tex.a * maskA * uOpacity;
+
+  if (uBlush > 0.001 && uIsBloom == 0) {
+    // Subtle rosy cheek blush anchored to head_base cheek plates right below the eyes
+    vec2 dR = (vLocalPos - uBlushCenterR) / max(uBlushRadius, vec2(1.0));
+    vec2 dL = (vLocalPos - uBlushCenterL) / max(uBlushRadius, vec2(1.0));
+    float bR = exp(-dot(dR, dR) * 1.45);
+    float bL = exp(-dot(dL, dL) * 1.45);
+    float hatch = 0.87 + 0.13 * sin((vLocalPos.x * 0.52 + vLocalPos.y * 0.42) * 0.58);
+    float cheekField = clamp(bR + bL, 0.0, 1.0) * hatch;
+    float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
+    float plateMask = smoothstep(0.16, 0.36, lum);
+    float notMouth = smoothstep(uBlushMouthFadeY.x, uBlushMouthFadeY.y, vLocalPos.y);
+    float blushAmt = cheekField * plateMask * notMouth * clamp(uBlush, 0.0, 1.0) * 0.50;
+    rgb = mix(rgb, vec3(1.0, 0.32, 0.46), blushAmt);
+  }
+
+  if (uIsBloom == 1) {
+    // Only bloom bright parts of the iris (keeps dark shark slit pupil dark!)
+    float lum = max(tex.r, max(tex.g, tex.b));
+    float bloomMask = smoothstep(0.35, 0.85, lum);
+    outColor = vec4(rgb * bloomMask, alpha * bloomMask);
+  } else {
+    outColor = vec4(rgb, alpha);
+  }
+}
+`;
+
+// --- Compact 3x3 column-major matrix utilities (GLSL mat3 convention) ---
+export function mat3Identity() {
+  return new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+}
+
+export function mat3Multiply(a, b) {
+  const out = new Float32Array(9);
+  for (let col = 0; col < 3; col++) {
+    const b0 = b[col * 3 + 0];
+    const b1 = b[col * 3 + 1];
+    const b2 = b[col * 3 + 2];
+    out[col * 3 + 0] = a[0] * b0 + a[3] * b1 + a[6] * b2;
+    out[col * 3 + 1] = a[1] * b0 + a[4] * b1 + a[7] * b2;
+    out[col * 3 + 2] = a[2] * b0 + a[5] * b1 + a[8] * b2;
+  }
+  return out;
+}
+
+export function mat3Invert(m) {
+  const a00 = m[0], a01 = m[1], a02 = m[2];
+  const a10 = m[3], a11 = m[4], a12 = m[5];
+  const a20 = m[6], a21 = m[7], a22 = m[8];
+
+  const b01 = a22 * a11 - a12 * a21;
+  const b11 = -a22 * a10 + a12 * a20;
+  const b21 = a21 * a10 - a11 * a20;
+
+  let det = a00 * b01 + a01 * b11 + a02 * b21;
+  if (Math.abs(det) < 1e-8) return mat3Identity();
+  det = 1.0 / det;
+
+  return new Float32Array([
+    b01 * det,
+    (-a22 * a01 + a02 * a21) * det,
+    (a12 * a01 - a02 * a11) * det,
+    b11 * det,
+    (a22 * a00 - a02 * a20) * det,
+    (-a12 * a00 + a02 * a10) * det,
+    b21 * det,
+    (-a21 * a00 + a01 * a20) * det,
+    (a11 * a00 - a01 * a10) * det,
+  ]);
+}
+
+/**
+ * Local transform around pivot (px, py) in pixel coordinates:
+ * T(pivot + (tx, ty)) * R(rot) * S(sx, sy) * T(-pivot)
+ */
+export function mat3LocalPivot(px, py, tx, ty, rot, sx, sy) {
+  const c = Math.cos(rot);
+  const s = Math.sin(rot);
+  const m00 = c * sx;
+  const m01 = s * sx;
+  const m10 = -s * sy;
+  const m11 = c * sy;
+  const ox = px + tx - (m00 * px + m10 * py);
+  const oy = py + ty - (m01 * px + m11 * py);
+  return new Float32Array([
+    m00, m01, 0,
+    m10, m11, 0,
+    ox,  oy,  1,
+  ]);
+}
+
+const DEFORM_MODE_MAP = {
+  rigid: 0,
+  torso_breath: 1,
+  tail_bend: 2,
+  arm_pendulum: 3,
+  legs_anchor: 4,
+  jaw_open: 5,
+  neck_soft: 6,
+};
+
+function smoothstepJS(e0, e1, x) {
+  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+}
+
+export class WebGL2RigEngine {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.gl = canvas.getContext("webgl2", {
+      alpha: true,
+      antialias: true,
+      premultipliedAlpha: false,
+      preserveDrawingBuffer: false,
+    });
+    if (!this.gl) {
+      throw new Error("WebGL2 is not supported in this browser.");
+    }
+
+    this.manifest = null;
+    this.assetsBaseUrl = "../assets/";
+    this.customImageLoader = null;
+    this.currentVariant = "default";
+    this._layerAssetCache = new Map();
+    this.layers = [];
+    this.layerMap = new Map();
+    this.canvasWidth = 1752;
+    this.canvasHeight = 2336;
+    this.blushCfg = {
+      rightCenter: [784.0, 298.0],
+      leftCenter: [968.0, 298.0],
+      radius: [40.0, 21.0],
+      mouthFadeY: [324.0, 304.0],
+    };
+
+    // Camera state (smoothly lerped toward target)
+    this.camera = { centerX: 0.5, centerY: 0.505, zoom: 1.0 };
+    this.cameraTarget = { centerX: 0.5, centerY: 0.505, zoom: 1.0 };
+    this.transparentBg = false;
+    this.vfx = new WebGL2ParticleVFX(this.gl);
+    this._identityMat = mat3Identity();
+    this._lastViewProj = mat3Identity();
+    this._lastInvViewProj = mat3Identity();
+
+    this._initProgram();
+  }
+
+  _compileShader(type, src) {
+    const gl = this.gl;
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(sh);
+      gl.deleteShader(sh);
+      throw new Error(`Shader compile error: ${log}`);
+    }
+    return sh;
+  }
+
+  _initProgram() {
+    const gl = this.gl;
+    const vs = this._compileShader(gl.VERTEX_SHADER, VERT_SRC);
+    const fs = this._compileShader(gl.FRAGMENT_SHADER, FRAG_SRC);
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      throw new Error(`Program link error: ${gl.getProgramInfoLog(prog)}`);
+    }
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    this.program = prog;
+
+    this.attribs = {
+      localPos: gl.getAttribLocation(prog, "aLocalPos"),
+      texCoord: gl.getAttribLocation(prog, "aTexCoord"),
+      bboxFrac: gl.getAttribLocation(prog, "aBBoxFrac"),
+      softWeight: gl.getAttribLocation(prog, "aSoftWeight"),
+    };
+
+    this.uniforms = {
+      worldMat: gl.getUniformLocation(prog, "uWorldMat"),
+      invMaskMat: gl.getUniformLocation(prog, "uInvMaskMat"),
+      viewProj: gl.getUniformLocation(prog, "uViewProj"),
+      canvasSize: gl.getUniformLocation(prog, "uCanvasSize"),
+      pivotPx: gl.getUniformLocation(prog, "uPivotPx"),
+      deformMode: gl.getUniformLocation(prog, "uDeformMode"),
+      deformParams: gl.getUniformLocation(prog, "uDeformParams"),
+      softJiggle: gl.getUniformLocation(prog, "uSoftJiggle"),
+      pelvisSoft: gl.getUniformLocation(prog, "uPelvisSoft"),
+      softImpulse: gl.getUniformLocation(prog, "uSoftImpulse"),
+      tex: gl.getUniformLocation(prog, "uTex"),
+      maskTex: gl.getUniformLocation(prog, "uMaskTex"),
+      useMask: gl.getUniformLocation(prog, "uUseMask"),
+      tint: gl.getUniformLocation(prog, "uTint"),
+      intensity: gl.getUniformLocation(prog, "uIntensity"),
+      opacity: gl.getUniformLocation(prog, "uOpacity"),
+      isBloom: gl.getUniformLocation(prog, "uIsBloom"),
+      blush: gl.getUniformLocation(prog, "uBlush"),
+      blushCenterR: gl.getUniformLocation(prog, "uBlushCenterR"),
+      blushCenterL: gl.getUniformLocation(prog, "uBlushCenterL"),
+      blushRadius: gl.getUniformLocation(prog, "uBlushRadius"),
+      blushMouthFadeY: gl.getUniformLocation(prog, "uBlushMouthFadeY"),
+    };
+  }
+
+  async _loadLayerAsset(def, relFile, forceReload = false) {
+    const cacheKey = `${def.id}::${relFile}`;
+    if (!forceReload && this._layerAssetCache.has(cacheKey)) {
+      return this._layerAssetCache.get(cacheKey);
+    }
+    const isDirectUrl =
+      relFile.startsWith("/") ||
+      relFile.startsWith("http://") ||
+      relFile.startsWith("https://") ||
+      relFile.startsWith("skin://") ||
+      relFile.startsWith("data:") ||
+      relFile.startsWith("blob:");
+    const url = isDirectUrl ? relFile : this.assetsBaseUrl + relFile;
+    const img = await this._loadImage(url);
+    const texture = this._createTexture(img);
+    const sampleMap = this._buildLayerSampleMap(img);
+    const mesh = this._createGridMesh(
+      def.bbox,
+      def.mesh?.cols || 2,
+      def.mesh?.rows || 2,
+      def.mesh?.softMuscle ? sampleMap : null,
+      def.id
+    );
+    const asset = { file: relFile, texture, sampleMap, mesh };
+    this._layerAssetCache.set(cacheKey, asset);
+    return asset;
+  }
+
+  async loadManifest(manifestUrl, assetsBaseUrl = "../assets/") {
+    this.assetsBaseUrl = assetsBaseUrl;
+    const res = await fetch(manifestUrl);
+    if (!res.ok) throw new Error(`Failed to fetch manifest: ${res.status}`);
+    this.manifest = await res.json();
+    this.canvasWidth = this.manifest.canvas.width;
+    this.canvasHeight = this.manifest.canvas.height;
+    this.currentVariant = this.manifest.defaultVariant || "standard";
+    this._baseVariants = { ...(this.manifest.variants || { standard: { label: "standard", layers: {} } }) };
+    this._externalVariants = {};
+
+    const blush = this.manifest.rigConfig?.blush;
+    if (blush) {
+      this.blushCfg = {
+        rightCenter: blush.rightCenter || [784.0, 298.0],
+        leftCenter: blush.leftCenter || [968.0, 298.0],
+        radius: blush.radius || [40.0, 21.0],
+        mouthFadeY: blush.mouthFadeY || [324.0, 304.0],
+      };
+    }
+    if (this.manifest.rigConfig?.vfx && this.vfx?.setConfig) {
+      this.vfx.setConfig(this.manifest.rigConfig.vfx);
+    }
+
+    // Set initial camera from preset 'full'
+    if (this.manifest.cameraPresets?.full) {
+      const p = this.manifest.cameraPresets.full;
+      this.camera = { centerX: p.centerX, centerY: p.centerY, zoom: p.zoom };
+      this.cameraTarget = { ...this.camera };
+    }
+
+    // Load all layer textures in parallel
+    const sorted = [...this.manifest.layers].sort((a, b) => a.z - b.z);
+    const loadedLayers = await Promise.all(
+      sorted.map(async (def) => {
+        const asset = await this._loadLayerAsset(def, def.file);
+        return {
+          def,
+          id: def.id,
+          parentId: def.parent,
+          clipMaskId: def.clipMask || null,
+          emissive: !!def.emissive,
+          pivotPx: [def.pivot[0] * this.canvasWidth, def.pivot[1] * this.canvasHeight],
+          deformMode: DEFORM_MODE_MAP[def.mesh?.mode || "rigid"] ?? 0,
+          activeFile: asset.file,
+          texture: asset.texture,
+          mesh: asset.mesh,
+          sampleMap: asset.sampleMap,
+          // Dynamic pose written each frame by RigController
+          pose: {
+            tx: 0,
+            ty: 0,
+            rot: 0,
+            sx: 1,
+            sy: 1,
+            opacity: 1,
+            tint: [1, 1, 1],
+            intensity: 1,
+            bloom: 0,
+            blush: 0,
+            deformParams: [0, 0, 0, 0],
+            softJiggle: [0, 0, 0, 0],
+            pelvisSoft: [0, 0],
+            softImpulse: [0, 0, 0.5, 0.5],
+          },
+          worldMat: mat3Identity(),
+          invWorldMat: mat3Identity(),
+        };
+      })
+    );
+
+    this.layers = loadedLayers;
+    this.layerMap.clear();
+    for (const layer of this.layers) {
+      this.layerMap.set(layer.id, layer);
+    }
+
+    // Topological hierarchy order for world matrix evaluation
+    this.evalOrder = this._buildEvalOrder();
+    return this.manifest;
+  }
+
+  getVariants() {
+    return {
+      ...(this._baseVariants || this.manifest?.variants || { standard: { label: "standard", layers: {} } }),
+      ...(this._externalVariants || {}),
+    };
+  }
+
+  _disposeAsset(asset) {
+    if (!asset) return;
+    const gl = this.gl;
+    if (asset.texture) gl.deleteTexture(asset.texture);
+    if (asset.mesh) {
+      if (asset.mesh.vbo) gl.deleteBuffer(asset.mesh.vbo);
+      if (asset.mesh.ibo) gl.deleteBuffer(asset.mesh.ibo);
+      if (asset.mesh.vao) gl.deleteVertexArray(asset.mesh.vao);
+    }
+  }
+
+  setExternalVariants(externalList = []) {
+    const next = {};
+    for (const skin of externalList) {
+      if (!skin || !skin.id || !skin.layers) continue;
+      next[skin.id] = {
+        label: skin.label || skin.id,
+        layers: skin.layers,
+        external: true,
+      };
+    }
+    // Evict stale external assets & free WebGL resources for any asset not currently bound
+    const activeTextures = new Set(this.layers.map((l) => l.texture));
+    for (const [key, asset] of [...this._layerAssetCache.entries()]) {
+      if (
+        key.includes("::/api/skins/") ||
+        key.includes("::http://") ||
+        key.includes("::skin://") ||
+        key.includes("::data:")
+      ) {
+        this._layerAssetCache.delete(key);
+        if (!activeTextures.has(asset.texture)) {
+          this._disposeAsset(asset);
+        }
+      }
+    }
+    this._externalVariants = next;
+  }
+
+  getVariant() {
+    return this.currentVariant;
+  }
+
+  /**
+   * Hot-swap character variant layer textures (and re-baked soft-muscle weights + hit sampleMaps)
+   * with zero flicker. Falls back cleanly if a variant asset file is not yet available.
+   */
+  async setVariant(variantId, opts = {}) {
+    const variants = this.getVariants();
+    const spec = variants[variantId];
+    if (!spec) return { ok: false, variant: this.currentVariant, reason: "unknown_variant" };
+
+    const forceReload = !!opts.forceReload;
+    const overrides = spec.layers || {};
+    const jobs = [];
+    for (const layer of this.layers) {
+      const targetFile = overrides[layer.id] || layer.def.file;
+      if (forceReload || layer.activeFile !== targetFile) {
+        jobs.push({ layer, targetFile });
+      }
+    }
+
+    if (jobs.length === 0) {
+      this.currentVariant = variantId;
+      return { ok: true, variant: variantId };
+    }
+
+    try {
+      const assets = await Promise.all(
+        jobs.map(({ layer, targetFile }) => this._loadLayerAsset(layer.def, targetFile, forceReload))
+      );
+      jobs.forEach(({ layer }, idx) => {
+        const prevTex = layer.texture;
+        const prevMesh = layer.mesh;
+        const prevKey = `${layer.id}::${layer.activeFile}`;
+        const asset = assets[idx];
+        layer.activeFile = asset.file;
+        layer.texture = asset.texture;
+        layer.sampleMap = asset.sampleMap;
+        layer.mesh = asset.mesh;
+        if (!this._layerAssetCache.has(prevKey) && prevTex !== asset.texture) {
+          this._disposeAsset({ texture: prevTex, mesh: prevMesh });
+        }
+      });
+      this.currentVariant = variantId;
+      return { ok: true, variant: variantId };
+    } catch (err) {
+      console.warn(`[Engine] Variant '${variantId}' asset unavailable:`, err);
+      return { ok: false, variant: this.currentVariant, reason: "asset_missing", error: err.message };
+    }
+  }
+
+  _buildEvalOrder() {
+    const visited = new Set();
+    const order = [];
+    const visit = (layer) => {
+      if (visited.has(layer.id)) return;
+      if (layer.parentId && this.layerMap.has(layer.parentId)) {
+        visit(this.layerMap.get(layer.parentId));
+      }
+      visited.add(layer.id);
+      order.push(layer);
+    };
+    for (const l of this.layers) visit(l);
+    return order;
+  }
+
+  setCustomImageLoader(fn) {
+    this.customImageLoader = typeof fn === "function" ? fn : null;
+  }
+
+  async _loadImage(url) {
+    if (url.startsWith("skin://") && this.customImageLoader) {
+      const blobUrl = await this.customImageLoader(url);
+      try {
+        return await this._loadImageElement(blobUrl, false);
+      } finally {
+        URL.revokeObjectURL(blobUrl);
+      }
+    }
+    return this._loadImageElement(url, true);
+  }
+
+  _loadImageElement(url, useCors = true) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      if (useCors) img.crossOrigin = "anonymous";
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error(`Failed to load texture: ${url}`));
+      img.src = url;
+    });
+  }
+
+  _createTexture(img) {
+    const gl = this.gl;
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    return tex;
+  }
+
+  /**
+   * Build a 1/4-resolution RGBA sample map once at load time for:
+   *  1) Baking per-vertex synthetic black-musculature softness weights (`aSoftWeight`)
+   *  2) Pixel-accurate pointer hit-testing & armor-vs-muscle material detection
+   */
+  _buildLayerSampleMap(img) {
+    const scale = 4;
+    const sw = Math.max(1, Math.round(this.canvasWidth / scale));
+    const sh = Math.max(1, Math.round(this.canvasHeight / scale));
+    const c = document.createElement("canvas");
+    c.width = sw;
+    c.height = sh;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, sw, sh);
+    const data = ctx.getImageData(0, 0, sw, sh).data;
+    return { width: sw, height: sh, scale, data };
+  }
+
+  /**
+   * Sample average synthetic-muscle softness (0 = metallic grey armor, 1 = dark charcoal muscle)
+   * over a smooth neighborhood around master canvas pixel (px, py).
+   * Uses both luminance and cool-steel blue excess (b - r) plus hard anatomical bounds
+   * so metallic pauldrons, gauntlets, hands, knees, shins, and feet are always strictly 0.
+   */
+  _sampleMuscleSoftness(sampleMap, px, py, layerId = null) {
+    if (!sampleMap) return 0.0;
+    const smCfg = this.manifest?.rigConfig?.softMuscle || {};
+    const bounds = smCfg.bounds?.[layerId];
+    const nx = px / this.canvasWidth;
+    const ny = py / this.canvasHeight;
+    if (bounds) {
+      if (typeof bounds.minNormY === "number" && ny <= bounds.minNormY) return 0.0;
+      if (typeof bounds.maxNormY === "number" && ny >= bounds.maxNormY) return 0.0;
+      if (typeof bounds.minNormX === "number" && nx < bounds.minNormX) return 0.0;
+      if (typeof bounds.maxNormX === "number" && nx > bounds.maxNormX) return 0.0;
+      if (typeof bounds.minPxX === "number" && px < bounds.minPxX) return 0.0;
+      if (typeof bounds.maxPxX === "number" && px > bounds.maxPxX) return 0.0;
+    } else {
+      if (layerId === "legs_base" && ny >= 0.765) return 0.0;
+      if ((layerId === "arm_left" || layerId === "arm_right") && (ny <= 0.285 || ny >= 0.475)) return 0.0;
+      if (layerId === "neck_collar" && (px < 730 || px > 1022)) return 0.0;
+    }
+
+    const [lumLo, lumHi] = smCfg.lumRange || [78, 108];
+    const [steelLo, steelHi] = smCfg.coolSteelRange || [8, 14];
+    const [inkLo, inkHi] = smCfg.pureInkRange || [14, 26];
+
+    const { width, height, scale, data } = sampleMap;
+    const cx = Math.round(px / scale);
+    const cy = Math.round(py / scale);
+    const radius = 4; // ~16px in master canvas space for smooth transitions
+    let sumW = 0;
+    let sumSoft = 0;
+
+    for (let dy = -radius; dy <= radius; dy++) {
+      const sy = cy + dy;
+      if (sy < 0 || sy >= height) continue;
+      for (let dx = -radius; dx <= radius; dx++) {
+        const sx = cx + dx;
+        if (sx < 0 || sx >= width) continue;
+        const idx = (sy * width + sx) * 4;
+        const a = data[idx + 3];
+        if (a < 36) continue;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const coolSteel = b - r; // Metallic cool-grey armor has b-r ~ 11..22; charcoal muscle ~ 0..7
+        const darkScore = 1.0 - smoothstepJS(lumLo, lumHi, lum);
+        const notSteelTint = 1.0 - smoothstepJS(steelLo, steelHi, coolSteel);
+        const notPureInk = smoothstepJS(inkLo, inkHi, lum);
+        const soft = darkScore * notSteelTint * (0.20 + 0.80 * notPureInk);
+        const w = a / 255.0;
+        sumSoft += soft * w;
+        sumW += w;
+      }
+    }
+    return sumW > 0.001 ? sumSoft / sumW : 0.0;
+  }
+
+  _createGridMesh(bbox, cols, rows, softSampleMap = null, layerId = null) {
+    const gl = this.gl;
+    const pad = 16;
+    const x0 = Math.max(0, (bbox ? bbox[0] : 0) - pad);
+    const y0 = Math.max(0, (bbox ? bbox[1] : 0) - pad);
+    const x1 = Math.min(this.canvasWidth, (bbox ? bbox[2] : this.canvasWidth) + pad);
+    const y1 = Math.min(this.canvasHeight, (bbox ? bbox[3] : this.canvasHeight) + pad);
+
+    const verts = [];
+    for (let r = 0; r <= rows; r++) {
+      const fy = r / rows;
+      const py = y0 + (y1 - y0) * fy;
+      const v = py / this.canvasHeight;
+      for (let c = 0; c <= cols; c++) {
+        const fx = c / cols;
+        const px = x0 + (x1 - x0) * fx;
+        const u = px / this.canvasWidth;
+        const sw = softSampleMap ? this._sampleMuscleSoftness(softSampleMap, px, py, layerId) : 0.0;
+        verts.push(px, py, u, v, fx, fy, sw);
+      }
+    }
+
+    const indices = [];
+    const stride = cols + 1;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const i0 = r * stride + c;
+        const i1 = i0 + 1;
+        const i2 = i0 + stride;
+        const i3 = i2 + 1;
+        indices.push(i0, i1, i2, i1, i3, i2);
+      }
+    }
+
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+
+    const floatStride = 7 * 4;
+    gl.enableVertexAttribArray(this.attribs.localPos);
+    gl.vertexAttribPointer(this.attribs.localPos, 2, gl.FLOAT, false, floatStride, 0);
+
+    gl.enableVertexAttribArray(this.attribs.texCoord);
+    gl.vertexAttribPointer(this.attribs.texCoord, 2, gl.FLOAT, false, floatStride, 2 * 4);
+
+    gl.enableVertexAttribArray(this.attribs.bboxFrac);
+    gl.vertexAttribPointer(this.attribs.bboxFrac, 2, gl.FLOAT, false, floatStride, 4 * 4);
+
+    if (this.attribs.softWeight >= 0) {
+      gl.enableVertexAttribArray(this.attribs.softWeight);
+      gl.vertexAttribPointer(this.attribs.softWeight, 1, gl.FLOAT, false, floatStride, 6 * 4);
+    }
+
+    const ibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
+
+    gl.bindVertexArray(null);
+    return { vao, vbo, ibo, count: indices.length };
+  }
+
+  /**
+   * Convert viewport client coordinates (clientX, clientY) to master canvas pixel space (0..W, 0..H).
+   */
+  screenToCanvas(clientX, clientY) {
+    const rect = this.canvas.getBoundingClientRect();
+    const ndcX = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    const ndcY = 1 - ((clientY - rect.top) / Math.max(1, rect.height)) * 2;
+    const invVP = this._lastInvViewProj;
+    const px = invVP[0] * ndcX + invVP[3] * ndcY + invVP[6];
+    const py = invVP[1] * ndcX + invVP[4] * ndcY + invVP[7];
+    return {
+      x: px,
+      y: py,
+      normX: px / this.canvasWidth,
+      normY: py / this.canvasHeight,
+    };
+  }
+
+  /**
+   * Ultra-fast per-pixel alpha check (zero GPU readPixels stall) for Tauri v2 click-through.
+   */
+  isOpaqueAt(clientX, clientY, alphaThreshold = 24) {
+    if (!this.manifest || this.layers.length === 0) return false;
+    const pt = this.screenToCanvas(clientX, clientY);
+    if (pt.x < 0 || pt.x > this.canvasWidth || pt.y < 0 || pt.y > this.canvasHeight) {
+      return false;
+    }
+    for (let i = this.layers.length - 1; i >= 0; i--) {
+      const layer = this.layers[i];
+      if (layer.pose.opacity <= 0.02 || !layer.sampleMap) continue;
+      const m = layer.invWorldMat;
+      const lx = m[0] * pt.x + m[3] * pt.y + m[6];
+      const ly = m[1] * pt.x + m[4] * pt.y + m[7];
+      const sm = layer.sampleMap;
+      const sx = Math.round(lx / sm.scale);
+      const sy = Math.round(ly / sm.scale);
+      if (sx < 0 || sx >= sm.width || sy < 0 || sy >= sm.height) continue;
+      if (sm.data[(sy * sm.width + sx) * 4 + 3] >= alphaThreshold) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Pixel-accurate hit-test against character layers (front-to-back) & manifest body zones.
+   * Returns null if clicking transparent empty space.
+   */
+  hitTestPoint(clientX, clientY) {
+    if (!this.manifest || this.layers.length === 0) return null;
+    const pt = this.screenToCanvas(clientX, clientY);
+    if (pt.x < 0 || pt.x > this.canvasWidth || pt.y < 0 || pt.y > this.canvasHeight) {
+      return null;
+    }
+
+    // 1. Find topmost opaque character layer under pointer (evaluating inverse world matrix)
+    let hitLayer = null;
+    let localX = pt.x;
+    let localY = pt.y;
+    let hitLum = 150;
+
+    for (let i = this.layers.length - 1; i >= 0; i--) {
+      const layer = this.layers[i];
+      if (layer.pose.opacity <= 0.02 || !layer.sampleMap) continue;
+      const m = layer.invWorldMat;
+      const lx = m[0] * pt.x + m[3] * pt.y + m[6];
+      const ly = m[1] * pt.x + m[4] * pt.y + m[7];
+      const sm = layer.sampleMap;
+      const sx = Math.round(lx / sm.scale);
+      const sy = Math.round(ly / sm.scale);
+      if (sx < 0 || sx >= sm.width || sy < 0 || sy >= sm.height) continue;
+      const idx = (sy * sm.width + sx) * 4;
+      const a = sm.data[idx + 3];
+      if (a >= 36) {
+        hitLayer = layer;
+        localX = lx;
+        localY = ly;
+        hitLum = 0.299 * sm.data[idx] + 0.587 * sm.data[idx + 1] + 0.114 * sm.data[idx + 2];
+        break;
+      }
+    }
+
+    if (!hitLayer) return null;
+
+    const normX = localX / this.canvasWidth;
+    const normY = localY / this.canvasHeight;
+
+    // 2. Determine touched material using neighborhood softness + anatomical bounds
+    const muscleSoft = hitLayer.def.mesh?.softMuscle
+      ? this._sampleMuscleSoftness(hitLayer.sampleMap, localX, localY, hitLayer.id)
+      : 0.0;
+
+    // 3. Map to semantic body zone (separating metallic extremities from synthetic musculature)
+    const splits = this.manifest?.rigConfig?.hitZoneSplits || {};
+    const armHandY = splits.armHandNormY ?? 0.475;
+    const torsoChestY = splits.torsoChestNormY ?? 0.405;
+    const torsoAbsY = splits.torsoAbsNormY ?? 0.56;
+    const legsPelvisY = splits.legsPelvisNormY ?? 0.655;
+    const legsThighsY = splits.legsThighsNormY ?? 0.765;
+    const muscleThreshold = this.manifest?.rigConfig?.softMuscle?.threshold ?? 0.44;
+
+    let zone = "chest";
+    if (hitLayer.id === "dorsal_fin") {
+      zone = "dorsal_fin";
+    } else if (
+      hitLayer.id === "head_base" ||
+      hitLayer.id.startsWith("brow_") ||
+      hitLayer.id.startsWith("eye_") ||
+      hitLayer.id.startsWith("eyelid_") ||
+      hitLayer.id === "jaw_lower" ||
+      hitLayer.id === "mouth_inner"
+    ) {
+      zone = "head";
+    } else if (hitLayer.id === "neck_collar") {
+      zone = "neck";
+    } else if (hitLayer.id === "arm_left") {
+      zone = normY >= armHandY ? "hand_left" : "arm_left";
+    } else if (hitLayer.id === "arm_right") {
+      zone = normY >= armHandY ? "hand_right" : "arm_right";
+    } else if (hitLayer.id === "tail_back") {
+      zone = "tail";
+    } else if (hitLayer.id === "torso_base") {
+      zone = normY < torsoChestY ? "chest" : normY < torsoAbsY ? "abs" : "pelvis";
+    } else if (hitLayer.id === "legs_base") {
+      zone = normY < legsPelvisY ? "pelvis" : normY < legsThighsY ? "thighs" : "feet";
+    } else if (this.manifest.hitboxes) {
+      for (const hb of this.manifest.hitboxes) {
+        const [x0, y0, x1, y1] = hb.rect;
+        if (normX >= x0 && normX <= x1 && normY >= y0 && normY <= y1) {
+          zone = hb.zone;
+          break;
+        }
+      }
+    }
+
+    let material = "armor";
+    if (zone === "tail") {
+      material = "tail";
+    } else if (
+      zone !== "feet" &&
+      zone !== "hand_left" &&
+      zone !== "hand_right" &&
+      muscleSoft >= muscleThreshold
+    ) {
+      material = "muscle";
+    }
+
+    // Compute normalized bbox fraction for localized elastic poke shader
+    const bb = hitLayer.def.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
+    const pad = 16;
+    const bx0 = Math.max(0, bb[0] - pad);
+    const by0 = Math.max(0, bb[1] - pad);
+    const bx1 = Math.min(this.canvasWidth, bb[2] + pad);
+    const by1 = Math.min(this.canvasHeight, bb[3] + pad);
+    const fracX = Math.max(0, Math.min(1, (localX - bx0) / Math.max(1, bx1 - bx0)));
+    const fracY = Math.max(0, Math.min(1, (localY - by0) / Math.max(1, by1 - by0)));
+
+    return {
+      zone,
+      layerId: hitLayer.id,
+      material,
+      x: localX,
+      y: localY,
+      normX,
+      normY,
+      fracX,
+      fracY,
+    };
+  }
+
+  setCameraPreset(presetName, immediate = false) {
+    const p = this.manifest?.cameraPresets?.[presetName];
+    if (!p) return;
+    this.cameraTarget = { centerX: p.centerX, centerY: p.centerY, zoom: p.zoom };
+    if (immediate) {
+      this.camera = { ...this.cameraTarget };
+    }
+  }
+
+  panCamera(dxNorm, dyNorm) {
+    this.cameraTarget.centerX = Math.max(0.15, Math.min(0.85, this.cameraTarget.centerX - dxNorm / this.cameraTarget.zoom));
+    this.cameraTarget.centerY = Math.max(0.05, Math.min(0.95, this.cameraTarget.centerY - dyNorm / this.cameraTarget.zoom));
+  }
+
+  zoomCamera(factor) {
+    this.cameraTarget.zoom = Math.max(0.65, Math.min(5.2, this.cameraTarget.zoom * factor));
+  }
+
+  resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.floor(this.canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.floor(this.canvas.clientHeight * dpr));
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+    }
+    this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+  }
+
+  _computeViewProj() {
+    const vw = Math.max(1, this.canvas.width);
+    const vh = Math.max(1, this.canvas.height);
+    const viewAspect = vw / vh;
+    const charAspect = this.canvasWidth / this.canvasHeight;
+
+    // Fit full character height (with 4% breathing margin) at zoom=1.0
+    const margin = 1.04;
+    let halfH, halfW;
+    if (viewAspect >= charAspect) {
+      halfH = (this.canvasHeight * margin * 0.5) / this.camera.zoom;
+      halfW = halfH * viewAspect;
+    } else {
+      halfW = (this.canvasWidth * margin * 0.5) / this.camera.zoom;
+      halfH = halfW / viewAspect;
+    }
+
+    const cx = this.camera.centerX * this.canvasWidth;
+    const cy = this.camera.centerY * this.canvasHeight;
+
+    // Pixel space (y down) -> WebGL clip space (x: -1..1, y: +1..-1)
+    const sx = 1.0 / halfW;
+    const sy = -1.0 / halfH;
+    const tx = -cx * sx;
+    const ty = -cy * sy;
+
+    return new Float32Array([
+      sx, 0,  0,
+      0,  sy, 0,
+      tx, ty, 1,
+    ]);
+  }
+
+  _updateHierarchy() {
+    for (const layer of this.evalOrder) {
+      const p = layer.pose;
+      const local = mat3LocalPivot(
+        layer.pivotPx[0],
+        layer.pivotPx[1],
+        p.tx,
+        p.ty,
+        p.rot,
+        p.sx,
+        p.sy
+      );
+      if (layer.parentId && this.layerMap.has(layer.parentId)) {
+        layer.worldMat = mat3Multiply(this.layerMap.get(layer.parentId).worldMat, local);
+      } else {
+        layer.worldMat = local;
+      }
+      // Precompute inverse only for layers used as masks (or cheaply for all 18)
+      layer.invWorldMat = mat3Invert(layer.worldMat);
+    }
+  }
+
+  render(dt) {
+    this.resize();
+
+    // Smooth camera interpolation
+    const k = 1 - Math.exp(-8.5 * Math.min(dt, 0.05));
+    this.camera.centerX += (this.cameraTarget.centerX - this.camera.centerX) * k;
+    this.camera.centerY += (this.cameraTarget.centerY - this.camera.centerY) * k;
+    this.camera.zoom += (this.cameraTarget.zoom - this.camera.zoom) * k;
+
+    this._updateHierarchy();
+
+    const gl = this.gl;
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    gl.useProgram(this.program);
+    gl.enable(gl.BLEND);
+
+    const viewProj = this._computeViewProj();
+    this._lastViewProj = viewProj;
+    this._lastInvViewProj = mat3Invert(viewProj);
+    gl.uniformMatrix3fv(this.uniforms.viewProj, false, viewProj);
+    gl.uniform2f(this.uniforms.canvasSize, this.canvasWidth, this.canvasHeight);
+    gl.uniform2f(this.uniforms.blushCenterR, this.blushCfg.rightCenter[0], this.blushCfg.rightCenter[1]);
+    gl.uniform2f(this.uniforms.blushCenterL, this.blushCfg.leftCenter[0], this.blushCfg.leftCenter[1]);
+    gl.uniform2f(this.uniforms.blushRadius, this.blushCfg.radius[0], this.blushCfg.radius[1]);
+    gl.uniform2f(this.uniforms.blushMouthFadeY, this.blushCfg.mouthFadeY[0], this.blushCfg.mouthFadeY[1]);
+    gl.uniform1i(this.uniforms.tex, 0);
+    gl.uniform1i(this.uniforms.maskTex, 1);
+
+    const identity = this._identityMat;
+
+    for (const layer of this.layers) {
+      const p = layer.pose;
+      if (p.opacity <= 0.004) continue;
+
+      gl.bindVertexArray(layer.mesh.vao);
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, layer.texture);
+
+      const maskLayer = layer.clipMaskId ? this.layerMap.get(layer.clipMaskId) : null;
+      if (maskLayer) {
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, maskLayer.texture);
+        gl.uniform1i(this.uniforms.useMask, 1);
+        gl.uniformMatrix3fv(this.uniforms.invMaskMat, false, maskLayer.invWorldMat);
+      } else {
+        gl.uniform1i(this.uniforms.useMask, 0);
+        gl.uniformMatrix3fv(this.uniforms.invMaskMat, false, identity);
+      }
+
+      gl.uniformMatrix3fv(this.uniforms.worldMat, false, layer.worldMat);
+      gl.uniform2f(this.uniforms.pivotPx, layer.pivotPx[0], layer.pivotPx[1]);
+      gl.uniform1i(this.uniforms.deformMode, layer.deformMode);
+      gl.uniform4f(
+        this.uniforms.deformParams,
+        p.deformParams[0],
+        p.deformParams[1],
+        p.deformParams[2],
+        p.deformParams[3]
+      );
+      gl.uniform4f(
+        this.uniforms.softJiggle,
+        p.softJiggle[0],
+        p.softJiggle[1],
+        p.softJiggle[2],
+        p.softJiggle[3]
+      );
+      gl.uniform2f(
+        this.uniforms.pelvisSoft,
+        p.pelvisSoft ? p.pelvisSoft[0] : 0,
+        p.pelvisSoft ? p.pelvisSoft[1] : 0
+      );
+      gl.uniform4f(
+        this.uniforms.softImpulse,
+        p.softImpulse[0],
+        p.softImpulse[1],
+        p.softImpulse[2],
+        p.softImpulse[3]
+      );
+
+      // Standard alpha blend pass
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.uniform3f(this.uniforms.tint, p.tint[0], p.tint[1], p.tint[2]);
+      gl.uniform1f(this.uniforms.intensity, p.intensity);
+      gl.uniform1f(this.uniforms.opacity, p.opacity);
+      gl.uniform1i(this.uniforms.isBloom, 0);
+      gl.uniform1f(this.uniforms.blush, p.blush || 0);
+      gl.drawElements(gl.TRIANGLES, layer.mesh.count, gl.UNSIGNED_SHORT, 0);
+
+      // Additive emissive bloom pass for glowing cyan/state eyes
+      if (layer.emissive && p.bloom > 0.01) {
+        const bloomLocal = mat3LocalPivot(
+          layer.pivotPx[0],
+          layer.pivotPx[1],
+          p.tx,
+          p.ty,
+          p.rot,
+          p.sx * 1.24,
+          p.sy * 1.24
+        );
+        const bloomWorld =
+          layer.parentId && this.layerMap.has(layer.parentId)
+            ? mat3Multiply(this.layerMap.get(layer.parentId).worldMat, bloomLocal)
+            : bloomLocal;
+
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE);
+        gl.uniformMatrix3fv(this.uniforms.worldMat, false, bloomWorld);
+        gl.uniform3f(this.uniforms.tint, p.tint[0], p.tint[1], p.tint[2]);
+        gl.uniform1f(this.uniforms.intensity, p.intensity * 0.95);
+        gl.uniform1f(this.uniforms.opacity, p.opacity * p.bloom);
+        gl.uniform1i(this.uniforms.isBloom, 1);
+        gl.drawElements(gl.TRIANGLES, layer.mesh.count, gl.UNSIGNED_SHORT, 0);
+      }
+    }
+
+    gl.bindVertexArray(null);
+
+    // 2D WebGL2 Particle VFX pass (smoke, sparks, done sparkles, working data ticks)
+    this.vfx.render(viewProj);
+  }
+}
