@@ -51,6 +51,7 @@ struct SkinsUpdatedPayload {
 struct AppState {
     hub: Arc<StateHub>,
     move_unlocked: Arc<AtomicBool>,
+    allow_exit: Arc<AtomicBool>,
     last_skins_fp: Arc<Mutex<String>>,
     move_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     autostart_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
@@ -59,40 +60,54 @@ struct AppState {
     variant_menu_items: Mutex<HashMap<String, MenuItem<tauri::Wry>>>,
 }
 
+fn append_app_log(filename: &str, line: &str) {
+    let Some(skins_dir) = skins::user_skins_dir() else {
+        return;
+    };
+    let Some(app_dir) = skins_dir.parent() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(app_dir);
+    let log_path = app_dir.join(filename);
+    // Keep diagnostic log compact (rotate if > 64 KB)
+    if let Ok(meta) = std::fs::metadata(&log_path) {
+        if meta.len() > 65_536 {
+            let _ = std::fs::remove_file(&log_path);
+        }
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+    {
+        use std::io::Write;
+        let _ = writeln!(f, "[{ts}] [pid={}] {line}", std::process::id());
+    }
+}
+
 fn install_panic_logger() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if let Some(skins_dir) = skins::user_skins_dir() {
-            if let Some(app_dir) = skins_dir.parent() {
-                let _ = std::fs::create_dir_all(app_dir);
-                let log_path = app_dir.join("crash.log");
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                let thread = std::thread::current();
-                let tname = thread.name().unwrap_or("<unnamed>");
-                let loc = info
-                    .location()
-                    .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-                    .unwrap_or_else(|| "<unknown>".to_string());
-                let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
-                    (*s).to_string()
-                } else if let Some(s) = info.payload().downcast_ref::<String>() {
-                    s.clone()
-                } else {
-                    "non-string panic payload".to_string()
-                };
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(log_path)
-                {
-                    use std::io::Write;
-                    let _ = writeln!(f, "[{ts}] PANIC on thread '{tname}' at {loc}: {msg}");
-                }
-            }
-        }
+        let thread = std::thread::current();
+        let tname = thread.name().unwrap_or("<unnamed>");
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "<unknown>".to_string());
+        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic payload".to_string()
+        };
+        let entry = format!("PANIC on thread '{tname}' at {loc}: {msg}");
+        append_app_log("crash.log", &entry);
+        append_app_log("lifecycle.log", &entry);
         default_hook(info);
     }));
 }
@@ -224,8 +239,17 @@ fn set_active_skin(state: State<'_, AppState>, skin_id: String) {
 }
 
 #[tauri::command]
-fn quit_app(app: AppHandle) {
+fn quit_app(app: AppHandle, state: State<'_, AppState>) {
+    state.allow_exit.store(true, Ordering::SeqCst);
+    append_app_log("lifecycle.log", "QUIT requested via HUD button");
     app.exit(0);
+}
+
+#[tauri::command]
+fn log_frontend_event(kind: String, detail: String) {
+    let k: String = kind.chars().take(40).collect();
+    let d: String = detail.chars().take(240).collect();
+    append_app_log("lifecycle.log", &format!("FRONTEND [{k}] {d}"));
 }
 
 #[tauri::command]
@@ -426,11 +450,14 @@ fn spawn_global_cursor_poller(app: AppHandle) {
             let Some(win) = app.get_webview_window("main") else {
                 continue;
             };
-            if !win.is_visible().unwrap_or(true) {
+            if !win.is_visible().unwrap_or(true) || win.is_minimized().unwrap_or(false) {
                 continue;
             }
             let Ok(pos) = win.inner_position() else { continue };
             let Ok(size) = win.inner_size() else { continue };
+            if size.width == 0 || size.height == 0 {
+                continue;
+            }
             let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
 
             let rel_x_phys = (gx - pos.x) as f64;
@@ -475,21 +502,49 @@ fn emit_tray_cmd(app: &AppHandle, payload: serde_json::Value) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     install_panic_logger();
+    append_app_log("lifecycle.log", "START Mecha-Shark Companion");
     let hub = StateHub::new();
     let move_unlocked = Arc::new(AtomicBool::new(false));
+    let allow_exit = Arc::new(AtomicBool::new(false));
+    let win_allow_exit = Arc::clone(&allow_exit);
+    let run_allow_exit = Arc::clone(&allow_exit);
     let last_skins_fp = Arc::new(Mutex::new(String::new()));
     let watcher_skins_fp = Arc::clone(&last_skins_fp);
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(AppState {
             hub: Arc::clone(&hub),
             move_unlocked: Arc::clone(&move_unlocked),
+            allow_exit: Arc::clone(&allow_exit),
             last_skins_fp,
             move_item: Mutex::new(None),
             autostart_item: Mutex::new(None),
             hook_item: Mutex::new(None),
             variant_submenu: Mutex::new(None),
             variant_menu_items: Mutex::new(HashMap::new()),
+        })
+        .on_window_event(move |window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                if !win_allow_exit.load(Ordering::SeqCst) {
+                    append_app_log(
+                        "lifecycle.log",
+                        &format!("WINDOW '{}' CloseRequested (prevented)", window.label()),
+                    );
+                    api.prevent_close();
+                } else {
+                    append_app_log(
+                        "lifecycle.log",
+                        &format!("WINDOW '{}' CloseRequested (allowed)", window.label()),
+                    );
+                }
+            }
+            tauri::WindowEvent::Destroyed => {
+                append_app_log(
+                    "lifecycle.log",
+                    &format!("WINDOW '{}' Destroyed", window.label()),
+                );
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             set_click_through,
@@ -503,6 +558,7 @@ pub fn run() {
             set_active_skin,
             open_skins_folder,
             reload_skins,
+            log_frontend_event,
             quit_app
         ])
         .setup(move |app| {
@@ -676,6 +732,7 @@ pub fn run() {
                         let app = tray.app_handle();
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = win.show();
+                            let _ = win.set_always_on_top(true);
                             let _ = win.set_focus();
                         }
                     }
@@ -766,6 +823,8 @@ pub fn run() {
                             emit_tray_cmd(app, json!({"type": "notify", "text": msg}));
                         }
                         "quit" => {
+                            app.state::<AppState>().allow_exit.store(true, Ordering::SeqCst);
+                            append_app_log("lifecycle.log", "QUIT requested via Tray menu");
                             app.exit(0);
                         }
                         _ => {}
@@ -779,6 +838,21 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Mecha-Shark Companion");
+        .build(tauri::generate_context!())
+        .expect("error while building Mecha-Shark Companion");
+
+    app.run(move |_app_handle, event| match event {
+        tauri::RunEvent::ExitRequested { api, code, .. } => {
+            if !run_allow_exit.load(Ordering::SeqCst) && code.is_none() {
+                append_app_log("lifecycle.log", "RUN ExitRequested (code=None, prevented)");
+                api.prevent_exit();
+            } else {
+                append_app_log("lifecycle.log", &format!("RUN ExitRequested (code={code:?})"));
+            }
+        }
+        tauri::RunEvent::Exit => {
+            append_app_log("lifecycle.log", "RUN Exit");
+        }
+        _ => {}
+    });
 }

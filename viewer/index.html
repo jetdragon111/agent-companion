@@ -237,7 +237,19 @@
     async function boot() {
       const sfx = new MechaSharkSFX();
       const engine = new WebGL2RigEngine(canvas);
-      engine.onContextRestored = () => window.location.reload();
+      const logDiag = (kind, detail = "") => {
+        if (isTauri) {
+          tauriInvoke("log_frontend_event", { kind: String(kind), detail: String(detail) }).catch(() => {});
+        }
+      };
+      canvas.addEventListener("webglcontextlost", () => logDiag("webglcontextlost", "canvas context lost"));
+      engine.onContextRestored = () => {
+        logDiag("webglcontextrestored", "reloading viewer");
+        window.location.reload();
+      };
+      window.addEventListener("error", (ev) => logDiag("js_error", ev.message || "unknown"));
+      window.addEventListener("unhandledrejection", (ev) => logDiag("js_rejection", String(ev.reason || "unknown")));
+      window.addEventListener("beforeunload", () => logDiag("beforeunload", "webview unloading"));
 
       // Load external `skin://<id>/<file>.png` directly via Tauri binary IPC (zero HTTP/CORS/port dependency)
       if (isTauri) {
