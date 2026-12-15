@@ -890,10 +890,9 @@ _UIA_WORKED_RE = re.compile(r"^(Worked|Thought) for (\d+h\s*)?(\d+m\s*)?\d+[smh]
 _UIA_NOISE_RE = re.compile(
     r"^(Worked|Thought) for (\d+h\s*)?(\d+m\s*)?\d+[smh]?(\s*[>›▾⌄])?$"
     r"|^\d+/\d+\s+steps?$|^\d+\s+files?\s+changed$|^[+-]\d+$|^\d+[smhdw]\s+ago$"
-    r"|^(Running|Thinking|Planning|Working)\b"
 )
 _UIA_TOOL_LOG_RE = re.compile(
-    r"^(Analyzed|Read|Viewed|Edited|Modified|Updated|Created|Wrote|Deleted|Removed|Ran|Executed|Searched|Listed|Inspected|Checked|Found|Opened|Fetched|Relocated|Background command|Command exited|Exit code|Ran command|Ran background command)\b"
+    r"^(Preparing|Generating|Analyzing|Reading|Editing|Writing|Searching|Listing|Checking|Inspecting|Building|Testing|Verifying|Compiling|Loading|Saving|Updating|Running|Thinking|Planning|Working|Analyzed|Read|Viewed|Edited|Modified|Updated|Created|Wrote|Deleted|Removed|Ran|Executed|Searched|Listed|Inspected|Checked|Found|Opened|Fetched|Relocated|Background command|Command exited|Exit code|Ran command|Ran background command)\b"
 )
 _UIA_LINE_REF_RE = re.compile(r"(#L\d+|L#\d+|\bL\d+-L?\d+)")
 _UIA_TERM_RE = re.compile(r"[.!?。！？]$")

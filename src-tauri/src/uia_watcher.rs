@@ -53,7 +53,9 @@ fn parser_regexes() -> &'static ParserRegexes {
         diff_count: Regex::new(r"^[+-]\d+$").unwrap(),
         time_ago: Regex::new(r"^\d+[smhdw]\s+ago$").unwrap(),
         term_punct: Regex::new(r"[.!?。！？]$").unwrap(),
-        running_focus: Regex::new(r"^(Running|Thinking|Planning|Working)\b").unwrap(),
+        running_focus: Regex::new(
+            r"^(Preparing|Generating|Analyzing|Reading|Editing|Writing|Searching|Listing|Checking|Inspecting|Building|Testing|Verifying|Compiling|Loading|Saving|Updating|Running|Thinking|Planning|Working)\b"
+        ).unwrap(),
         tool_activity: Regex::new(
             r"^(Analyzed|Read|Viewed|Edited|Modified|Updated|Created|Wrote|Deleted|Removed|Ran|Executed|Searched|Listed|Inspected|Checked|Found|Opened|Fetched|Relocated|Background command|Command exited|Exit code|Ran command|Ran background command)\b"
         ).unwrap(),
@@ -121,14 +123,13 @@ fn is_chrome_noise_line(s: &str) -> bool {
     let re = parser_regexes();
     let is_short_tool_log = s.chars().count() < 120
         && !re.term_punct.is_match(s)
-        && (re.tool_activity.is_match(s) || re.line_ref.is_match(s));
+        && (re.tool_activity.is_match(s) || re.line_ref.is_match(s) || re.running_focus.is_match(s));
     re.elapsed_timer.is_match(s)
         || re.worked_or_thought.is_match(s)
         || re.steps_ratio.is_match(s)
         || re.files_changed.is_match(s)
         || re.diff_count.is_match(s)
         || re.time_ago.is_match(s)
-        || re.running_focus.is_match(s)
         || is_short_tool_log
 }
 
@@ -642,6 +643,9 @@ mod win_uia {
 /// Completely dormant when no Antigravity turn is active.
 #[cfg(windows)]
 pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
+    if let Ok(h) = tokio::runtime::Handle::try_current() {
+        hub.attach_runtime(h);
+    }
     std::thread::Builder::new()
         .name("uia-stream-watcher".to_string())
         .spawn(move || {
@@ -808,6 +812,7 @@ Fix bridgeOrigin initialization order bug
 Done
 Inspect Antigravity window UIA accessibility tree
 In progress
+Preparing tool calls (3)
 Running inspect Antigravity TextPattern and chat markers
 2m 41s
 Message input

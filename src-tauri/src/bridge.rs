@@ -357,6 +357,7 @@ fn norm_bubble_head(s: &str) -> String {
 pub struct StateHub {
     inner: Mutex<InnerState>,
     tx: broadcast::Sender<WidgetStateSnapshot>,
+    rt_handle: Mutex<Option<tokio::runtime::Handle>>,
     on_emit: Mutex<Option<Arc<dyn Fn(&WidgetStateSnapshot) + Send + Sync>>>,
     on_skins_reload: Mutex<Option<Arc<dyn Fn(Option<String>) + Send + Sync>>>,
 }
@@ -396,9 +397,40 @@ impl StateHub {
                 },
             }),
             tx,
+            rt_handle: Mutex::new(tokio::runtime::Handle::try_current().ok()),
             on_emit: Mutex::new(None),
             on_skins_reload: Mutex::new(None),
         })
+    }
+
+    pub fn attach_runtime(&self, handle: tokio::runtime::Handle) {
+        if let Ok(mut guard) = self.rt_handle.lock() {
+            *guard = Some(handle);
+        }
+    }
+
+    fn spawn_task<F>(&self, fut: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
+            h.spawn(fut);
+            return;
+        }
+        if let Ok(guard) = self.rt_handle.lock() {
+            if let Some(h) = guard.as_ref() {
+                h.spawn(fut);
+                return;
+            }
+        }
+        let _ = std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+            {
+                rt.block_on(fut);
+            }
+        });
     }
 
     pub fn set_emitter<F>(&self, cb: F)
@@ -546,7 +578,7 @@ impl StateHub {
         if let Some(ttl_sec) = ttl {
             if ttl_sec > 0.0 {
                 let hub = Arc::clone(self);
-                tokio::spawn(async move {
+                self.spawn_task(async move {
                     tokio::time::sleep(Duration::from_secs_f64(ttl_sec)).await;
                     let valid = {
                         let g = hub.inner.lock().unwrap();
@@ -661,7 +693,7 @@ impl StateHub {
         let decay_sec = if is_final { 1.4 } else { 4.8 };
         let next_st = if is_final { "done" } else { "working" };
         let hub = Arc::clone(self);
-        tokio::spawn(async move {
+        self.spawn_task(async move {
             tokio::time::sleep(Duration::from_secs_f64(decay_sec)).await;
             let valid = {
                 let g = hub.inner.lock().unwrap();
@@ -885,7 +917,7 @@ impl StateHub {
             let src = source.to_string();
             let stop_fast_finish =
                 source == "hook:Stop" && uia_already_streamed && uia_elapsed >= 0.4;
-            tokio::spawn(async move {
+            self.spawn_task(async move {
                 let mut cur_first_bubbles = first_bubbles;
                 for (idx, step) in steps.iter().enumerate() {
                     let mut dur = step.duration;
@@ -1184,6 +1216,9 @@ fn step_signature(obj: &Value) -> String {
 
 /// Passive background Antigravity `transcript.jsonl` watcher (zero PreToolUse hook required).
 pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
+    if let Ok(h) = tokio::runtime::Handle::try_current() {
+        hub.attach_runtime(h);
+    }
     tokio::spawn(async move {
         let mut mtimes: HashMap<PathBuf, f64> = HashMap::new();
         let mut seen_keys: HashMap<PathBuf, String> = HashMap::new();
@@ -1657,6 +1692,9 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<StateHub>) {
 
 /// Start the embedded local HTTP/SSE bridge on `127.0.0.1:8765`.
 pub fn spawn_http_bridge(hub: Arc<StateHub>, port: u16) {
+    if let Ok(h) = tokio::runtime::Handle::try_current() {
+        hub.attach_runtime(h);
+    }
     tokio::spawn(async move {
         let addr = format!("127.0.0.1:{port}");
         let Ok(listener) = TcpListener::bind(&addr).await else {
@@ -1673,4 +1711,24 @@ pub fn spawn_http_bridge(hub: Arc<StateHub>, port: u16) {
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uia_stream_update_from_non_tokio_thread_does_not_panic() {
+        let hub = StateHub::new();
+        hub.mark_turn_activity(true, false);
+        let h = Arc::clone(&hub);
+        let handle = std::thread::spawn(move || {
+            h.on_uia_stream_update(vec!["테스트 스트리밍 문장입니다.".to_string()], false);
+            h.on_uia_stream_update(vec!["최종 응답 문장입니다.".to_string()], true);
+            let _ = h.set_state("working", "test", "cmd", None, Some(0.05), "idle", "실행 중...", Vec::new());
+        });
+        handle.join().expect("non-tokio thread must never panic on StateHub calls");
+        let snap = hub.snapshot();
+        assert!(snap.seq >= 2);
+    }
 }

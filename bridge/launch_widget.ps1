@@ -106,19 +106,37 @@ public static class Win32TopMost {
 "@
 
   $pinned = $false
+  $profileNorm = $ProfileDir.ToLowerInvariant()
   for ($i = 0; $i -lt 30; $i++) {
     Start-Sleep -Milliseconds 200
-    $candidates = Get-Process | Where-Object {
-      $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like "*Mecha-Shark*"
+    # Strictly match ONLY the isolated browser process launched with our dedicated `--user-data-dir`
+    # so we NEVER pin the user's main Chrome/Edge window (e.g. a GitHub tab with "Mecha-Shark" in its title)!
+    $widgetPids = @()
+    try {
+      $widgetPids = @(
+        Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($profileNorm) } |
+        ForEach-Object { [int]$_.ProcessId }
+      )
+    } catch {}
+    if ($proc -and -not $proc.HasExited) {
+      $widgetPids += [int]$proc.Id
     }
-    foreach ($win in $candidates) {
-      [Win32TopMost]::SetWindowPos(
-        $win.MainWindowHandle,
-        [Win32TopMost]::HWND_TOPMOST,
-        0, 0, 0, 0,
-        [Win32TopMost]::SWP_NOMOVE -bor [Win32TopMost]::SWP_NOSIZE -bor [Win32TopMost]::SWP_SHOWWINDOW
-      ) | Out-Null
-      $pinned = $true
+    $widgetPids = $widgetPids | Select-Object -Unique
+
+    if ($widgetPids.Count -gt 0) {
+      $candidates = Get-Process -Id $widgetPids -ErrorAction SilentlyContinue | Where-Object {
+        $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -eq "Mecha-Shark Companion"
+      }
+      foreach ($win in $candidates) {
+        [Win32TopMost]::SetWindowPos(
+          $win.MainWindowHandle,
+          [Win32TopMost]::HWND_TOPMOST,
+          0, 0, 0, 0,
+          [Win32TopMost]::SWP_NOMOVE -bor [Win32TopMost]::SWP_NOSIZE -bor [Win32TopMost]::SWP_SHOWWINDOW
+        ) | Out-Null
+        $pinned = $true
+      }
     }
     if ($pinned) { break }
   }
