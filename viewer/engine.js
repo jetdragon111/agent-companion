@@ -203,6 +203,7 @@ uniform float uSuitSmooth;
 uniform float uSuitPattern;
 uniform vec4  uPatternBounds;     // (minX, minY, maxX, maxY) in master canvas px for suit pattern
 uniform float uGroinPatternScale; // 1.0 for standard, lower (~0.42) for non-standard variations on groin
+uniform float uHipSeamFeather;    // 1.0 on torso_base to smoothly blend lower lateral hip-armor cut into legs_base
 
 out vec4 outColor;
 
@@ -370,6 +371,20 @@ void main() {
 
   vec3 rgb = tex.rgb * uTint * uIntensity;
   float alpha = tex.a * maskA * uOpacity;
+
+  if (uHipSeamFeather > 0.5 && uIsBloom == 0) {
+    // Smoothly feather torso_base's lower lateral hip-armor cut line into legs_base's continuous thigh plate
+    // (fixes both standard and variation torso skins without touching source PNGs)
+    float dx = abs(vLocalPos.x - 876.0);
+    if (dx > 226.0 && vLocalPos.y > 1230.0) {
+      float t = clamp((dx - 246.0) / 142.0, 0.0, 1.0);
+      float cutY = mix(1326.0, 1256.0, t);
+      float hipZone = smoothstep(230.0, 246.0, dx);
+      float seamFade = 1.0 - hipZone * smoothstep(cutY - 14.0, cutY + 2.0, vLocalPos.y);
+      alpha *= seamFade;
+      if (alpha < 0.004) discard;
+    }
+  }
 
   if ((uSuitSmooth > 0.001 || uSuitPattern > 0.001) && uIsBloom == 0) {
     rgb = applyTorsoSuitFinish(rgb, tex, vTexCoord, vLocalPos, pxFootprint);
@@ -586,6 +601,7 @@ export class WebGL2RigEngine {
       suitPattern: gl.getUniformLocation(prog, "uSuitPattern"),
       patternBounds: gl.getUniformLocation(prog, "uPatternBounds"),
       groinPatternScale: gl.getUniformLocation(prog, "uGroinPatternScale"),
+      hipSeamFeather: gl.getUniformLocation(prog, "uHipSeamFeather"),
     };
   }
 
@@ -1384,6 +1400,7 @@ export class WebGL2RigEngine {
       const hasSuitPattern = Boolean(layer.def.mesh?.softMuscle);
       gl.uniform1f(this.uniforms.suitSmooth, isTorso ? this.suitSmooth : 0.0);
       gl.uniform1f(this.uniforms.suitPattern, hasSuitPattern ? this.suitPattern : 0.0);
+      gl.uniform1f(this.uniforms.hipSeamFeather, isTorso ? 1.0 : 0.0);
       if (hasSuitPattern) {
         const bounds = this._getLayerPatternBounds(layer);
         gl.uniform4f(this.uniforms.patternBounds, bounds[0], bounds[1], bounds[2], bounds[3]);

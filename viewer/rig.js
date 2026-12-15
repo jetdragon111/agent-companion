@@ -861,8 +861,9 @@ export class MechaSharkRig {
     else if (this.stateName === "error") baseLid = 0.14;
     else if (this.stateName === "done") baseLid = 0.34;     // clearly visible satisfied smile squint (~21% iris)
     else if (this.stateName === "drowsy") {
-      // Noticeably drooped sleepy eyelids (~30-35% iris covered), strictly below 50% closed
-      baseLid = clamp(0.40 + Math.sin(this.time * 0.9) * 0.035, 0.34, 0.45);
+      // Gently bobbing sleepy eyelids (~13-38% iris covered), strictly below 50% closed
+      const drowsyCycle = Math.sin(this.time * 0.85) * 0.5 + 0.5;
+      baseLid = clamp(0.28 + Math.pow(drowsyCycle, 1.25) * 0.18, 0.26, 0.47);
     } else if (this.stateName === "idle") {
       // Gentle warm eye softness at high hidden happiness
       baseLid = smoothstep(60, 95, this._happiness) * 0.14;
