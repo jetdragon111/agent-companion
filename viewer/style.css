@@ -302,6 +302,72 @@ body.hud-hidden .status-pill {
   gap: 6px;
 }
 
+.rest-state-row button.chip {
+  padding: 6px 5px;
+  font-size: 11.5px;
+  gap: 5px;
+}
+
+details.panel-collapsible {
+  border: 1px solid rgba(140, 190, 220, 0.14);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.024);
+  padding: 8px 10px;
+  gap: 0;
+}
+
+details.panel-collapsible[open] {
+  border-color: rgba(140, 190, 220, 0.24);
+  background: rgba(255, 255, 255, 0.036);
+}
+
+summary.collapsible-head {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  transition: color 0.16s ease;
+}
+
+summary.collapsible-head::-webkit-details-marker {
+  display: none;
+}
+
+summary.collapsible-head:hover {
+  color: var(--text-main);
+}
+
+summary.collapsible-head .chevron {
+  font-size: 11px;
+  color: var(--text-muted);
+  transition: transform 0.18s ease, color 0.16s ease;
+}
+
+details.panel-collapsible[open] summary.collapsible-head .chevron {
+  transform: rotate(90deg);
+  color: var(--accent);
+}
+
+.collapsible-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(140, 190, 220, 0.12);
+}
+
+.collapsible-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sub-hint {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
 button.chip {
   appearance: none;
   border: 1px solid var(--panel-border);

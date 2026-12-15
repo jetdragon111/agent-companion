@@ -250,10 +250,10 @@ export class MechaSharkRig {
   }
 
   _wakeFromDrowsy(triggerStartle = true, transitionToIdle = true) {
-    const wasAsleep = this.stateName === "sleeping";
-    const wasSleepy = this.sleepyFactor > 0.25 || wasAsleep;
+    const wasResting = this.stateName === "sleeping" || this.stateName === "drowsy";
+    const wasSleepy = this.sleepyFactor > 0.25 || wasResting;
     this.idleElapsed = 0;
-    if (wasAsleep && transitionToIdle) {
+    if (wasResting && transitionToIdle) {
       this.stateName = "idle";
       this.stateTime = 0;
       this.onAutoStateChange?.("idle");
@@ -303,13 +303,17 @@ export class MechaSharkRig {
     this.stateName = name;
     this.stateTime = 0;
 
-    if (name !== "idle" && name !== "sleeping") {
-      this._wakeFromDrowsy(prev === "idle" || prev === "sleeping", false);
+    if (name !== "idle" && name !== "drowsy" && name !== "sleeping") {
+      this._wakeFromDrowsy(prev === "idle" || prev === "drowsy" || prev === "sleeping", false);
+    } else if (name === "drowsy") {
+      this.idleElapsed = 300;
+      this.cumulativeWorkSec = 0;
+      this._overload = 0;
     } else if (name === "sleeping") {
       this.idleElapsed = Math.max(this.idleElapsed, 600);
       this.cumulativeWorkSec = 0;
       this._overload = 0;
-    } else if (name === "idle" && prev === "sleeping") {
+    } else if (name === "idle" && (prev === "drowsy" || prev === "sleeping")) {
       this.idleElapsed = 0;
       this.sleepyFactor = 0;
     }
@@ -326,22 +330,22 @@ export class MechaSharkRig {
       this.engine.vfx?.burstErrorFault();
       this.onSfx("state_error", { happiness: this._happiness });
     } else if (name === "done") {
-      this.doneFlash = 1.0;
-      this.springs.tailBend.impulse(1.1);
-      this.springs.chestPuff.impulse(1.1);
-      this.springs.chestSoftY.impulse(-30);
-      this.springs.armL.impulse(-0.55);
-      this.springs.armR.impulse(0.55);
-      this.springs.dorsalFin.impulse(0.65);
+      this.springs.tailBend.impulse(1.0);
+      this.springs.chestPuff.impulse(0.85);
+      this.springs.chestSoftY.impulse(-24);
+      this.springs.armL.impulse(-0.18);
+      this.springs.armR.impulse(0.18);
+      this.springs.dorsalFin.impulse(0.55);
       this._happiness = clamp(this._happiness + 6, 0, 100);
       this._overload = clamp(this._overload - 8, 0, 100);
       this.cumulativeWorkSec = Math.max(0, this.cumulativeWorkSec - 45);
       this.engine.vfx?.burstDoneSparkles(24);
       this.onSfx("state_done", { happiness: this._happiness });
     } else if (name === "waiting") {
-      this.springs.headTilt.impulse(-0.26);
-      this.springs.dorsalFin.impulse(0.42);
-      this.springs.headY.impulse(-0.22);
+      this.springs.headTilt.impulse(0.32);
+      this.springs.dorsalFin.impulse(0.52);
+      this.springs.headY.impulse(-0.18);
+      this.springs.tailBend.impulse(0.45);
       this.engine.vfx?.burstWaitingPrompt(8);
       this.onSfx("state_waiting", { happiness: this._happiness });
     } else if (name === "working") {
@@ -756,7 +760,7 @@ export class MechaSharkRig {
     }
   }
 
-  /** Helper for testing time-based drowsiness, sleeping (10m) & overheat tiers immediately (mutually exclusive). */
+  /** Helper for testing time-based drowsiness (5m), sleeping (10m) & overheat tiers immediately (mutually exclusive). */
   simulateIdleTime(seconds) {
     const sec = Math.max(0, Number(seconds) || 0);
     if (sec >= 600 && this.manifest.states.sleeping) {
@@ -765,15 +769,14 @@ export class MechaSharkRig {
       this.cumulativeWorkSec = 0;
       this._overload = 0;
       this.onAutoStateChange?.("sleeping");
-    } else if (sec >= 300) {
-      this.stateName = "idle";
+    } else if (sec >= 300 && this.manifest.states.drowsy) {
+      this.stateName = "drowsy";
       this.idleElapsed = sec;
-      // Clear overheat so drowsy test never smokes while sleeping
       this.cumulativeWorkSec = 0;
       this._overload = 0;
-      this.onAutoStateChange?.("idle");
+      this.onAutoStateChange?.("drowsy");
     } else {
-      if (this.stateName === "sleeping") {
+      if (this.stateName === "sleeping" || this.stateName === "drowsy") {
         this.stateName = "idle";
         this.onAutoStateChange?.("idle");
       }
@@ -806,7 +809,7 @@ export class MechaSharkRig {
   advanceWallClock(wallDt) {
     const dt = Math.max(0, Math.min(wallDt, 3600));
     if (dt <= 0) return;
-    if (this.stateName === "idle" || this.stateName === "sleeping") {
+    if (this.stateName === "idle" || this.stateName === "drowsy" || this.stateName === "sleeping") {
       this.idleElapsed += dt;
       this.cumulativeWorkSec = Math.max(0, this.cumulativeWorkSec - dt * 0.35);
     } else if (this.stateName === "thinking" || this.stateName === "working") {
@@ -842,8 +845,11 @@ export class MechaSharkRig {
     }
 
     if (this.stateName === "sleeping") {
+      // On the verge of falling asleep: heavy eyelids slowly drift nearly shut then barely crack open
       this.blinkPhase = -1;
-      this.blinkValue = lerp(this.blinkValue, 0.96, 1 - Math.exp(-6 * dt));
+      const nodCycle = Math.sin(this.time * 0.72) * 0.5 + 0.5;
+      const sleepLid = clamp(0.75 + Math.pow(nodCycle, 1.4) * 0.21 + reactSquint, 0.68, 0.97);
+      this.blinkValue = lerp(this.blinkValue, sleepLid, 1 - Math.exp(-4.5 * dt));
       return;
     }
 
@@ -885,13 +891,14 @@ export class MechaSharkRig {
       let baseLid = 0;
       if (this.stateName === "thinking") baseLid = 0.34;     // noticeable strained focus squint
       else if (this.stateName === "working") baseLid = 0.14;
-      else if (this.stateName === "waiting") baseLid = 0.04; // attentive open eyes awaiting user choice
+      else if (this.stateName === "waiting") baseLid = 0.12; // warm bright attentive eyes (friendly, not staring)
       else if (this.stateName === "error") baseLid = 0.16;
-      else if (this.stateName === "done") baseLid = 0.22;    // satisfied proud squint
-      else if (this.stateName === "idle") {
-        // Gentle warm eye softness at high hidden happiness; heavy droop when sleepy
-        const happySoft = smoothstep(60, 95, this._happiness) * 0.12;
-        baseLid = Math.max(happySoft, this.sleepyFactor * 0.66);
+      else if (this.stateName === "done") baseLid = 0.36;    // clearly visible warm satisfied smile squint
+      else if (this.stateName === "drowsy") {
+        baseLid = 0.50 + Math.sin(this.time * 0.95) * 0.06;  // heavy sleepy droop
+      } else if (this.stateName === "idle") {
+        // Gentle warm eye softness at high hidden happiness
+        baseLid = smoothstep(60, 95, this._happiness) * 0.12;
       }
 
       baseLid = clamp(baseLid + reactSquint, 0, 0.88);
@@ -939,14 +946,21 @@ export class MechaSharkRig {
       this._happiness = Math.min(25, this._happiness + realDt * 0.12);
     }
 
-    // Auto-transition from idle -> sleeping after 10 minutes (600s); drowsy ramp after 5 minutes (300s)
-    if (this.stateName === "idle" && this.idleElapsed >= 600 && this.manifest.states.sleeping) {
+    // Auto-transition: idle -> drowsy (5m / 300s) -> sleeping (10m / 600s)
+    if (this.stateName === "idle" && this.idleElapsed >= 300 && this.manifest.states.drowsy) {
+      this.setState("drowsy");
+      this.onAutoStateChange?.("drowsy");
+    } else if (
+      (this.stateName === "idle" || this.stateName === "drowsy") &&
+      this.idleElapsed >= 600 &&
+      this.manifest.states.sleeping
+    ) {
       this.setState("sleeping");
       this.onAutoStateChange?.("sleeping");
     }
-    const isSleeping = this.stateName === "sleeping";
-    const targetSleepy = isSleeping ? 1.0 : this.stateName === "idle" && this.idleElapsed >= 300 ? 0.85 : 0.0;
-    this.sleepyFactor = lerp(this.sleepyFactor, targetSleepy, 1 - Math.exp(-1.2 * safeDt));
+    const targetSleepy =
+      this.stateName === "sleeping" ? 1.0 : this.stateName === "drowsy" ? 0.58 : 0.0;
+    this.sleepyFactor = lerp(this.sleepyFactor, targetSleepy, 1 - Math.exp(-1.5 * safeDt));
 
     // Overheat tier & body-interaction blush calculation:
     //   error state ONLY -> Tier 3 (strongest smoke + sparks, no blush)
@@ -1040,9 +1054,9 @@ export class MechaSharkRig {
       autoLookX = sweep;
       autoLookY = 0.08 + Math.sin(this.time * 1.2) * 0.05;
     } else if (this.stateName === "waiting") {
-      // Curious, expectant eye contact toward the user while awaiting input or permission
-      autoLookX = Math.sin(this.time * 0.9) * 0.14;
-      autoLookY = -0.10 + Math.sin(this.time * 1.35) * 0.05;
+      // Friendly golden-retriever eye contact looking slightly up toward the user
+      autoLookX = Math.sin(this.time * 0.75) * 0.08;
+      autoLookY = -0.14 + Math.sin(this.time * 1.1) * 0.03;
     } else if (this.stateName === "responding") {
       // Direct engaged eye contact while speaking
       autoLookX = Math.sin(this.time * 0.85) * 0.10;
@@ -1052,14 +1066,19 @@ export class MechaSharkRig {
       autoLookY = -0.08;
     } else if (this.stateName === "sleeping") {
       autoLookX = 0.0;
-      autoLookY = 0.45;
-    } else if (this.sleepyFactor > 0.2) {
-      autoLookX = Math.sin(this.time * 0.25) * 0.08;
-      autoLookY = 0.35 * this.sleepyFactor;
+      autoLookY = 0.42;
+    } else if (this.stateName === "drowsy") {
+      autoLookX = Math.sin(this.time * 0.30) * 0.10;
+      autoLookY = 0.24;
     }
 
-    // Blend pointer glance (suppressed while dozing/sleeping so idle sleep stays natural)
-    const ptrBlend = this.stateName === "sleeping" ? 0.0 : this.gazeAttention * (1.0 - this.sleepyFactor * 0.9);
+    // Blend pointer glance (reduced when drowsy, minimal when about to fall asleep)
+    const ptrBlend =
+      this.stateName === "sleeping"
+        ? this.gazeAttention * 0.08
+        : this.stateName === "drowsy"
+        ? this.gazeAttention * 0.35
+        : this.gazeAttention;
     let lookX = lerp(autoLookX, clampedPtrX, ptrBlend);
     let lookY = lerp(autoLookY, clampedPtrY, ptrBlend);
 
@@ -1075,13 +1094,13 @@ export class MechaSharkRig {
     const headX = this.springs.headX.step(lookX, safeDt, physStr);
     const headY = this.springs.headY.step(lookY, safeDt, physStr);
 
-    // 5. Posture: subtle chestPuff (no torso bloating) + confident done silhouette + smooth transitions
+    // 5. Posture: subtle chestPuff (no torso bloating on waiting so it stays distinct from done)
     let chestPuffGoal = 0;
-    if (this.stateName === "done") chestPuffGoal = 0.35;
-    else if (this.stateName === "waiting") chestPuffGoal = 0.10;
+    if (this.stateName === "done") chestPuffGoal = 0.28;
     else if (this.stateName === "thinking") chestPuffGoal = -0.36;
     else if (this.stateName === "working") chestPuffGoal = -0.10;
-    else if (this.sleepyFactor > 0.1) chestPuffGoal = -0.25 * this.sleepyFactor;
+    else if (this.stateName === "sleeping") chestPuffGoal = -0.24;
+    else if (this.stateName === "drowsy") chestPuffGoal = -0.14;
     const chestPuff = this.springs.chestPuff.step(chestPuffGoal, safeDt, 1.0);
 
     let tiltTarget = s.headTiltBias + headX * 0.055 + Math.sin(this.time * 0.7) * 0.012;
@@ -1091,14 +1110,14 @@ export class MechaSharkRig {
     } else if (this.stateName === "working") {
       tiltTarget += Math.sin(this.time * 2.6) * 0.014;
     } else if (this.stateName === "waiting") {
-      // Gentle inquisitive waiting tilt cadence
-      tiltTarget += Math.sin(this.time * 1.25) * 0.024;
+      // Clear inquisitive puppy head-tilt cadence
+      tiltTarget = s.headTiltBias + headX * 0.035 + Math.sin(this.time * 1.1) * 0.015;
     } else if (this.stateName === "responding") {
       tiltTarget += Math.sin(this.time * 2.8) * 0.032;
     } else if (this.stateName === "sleeping") {
-      tiltTarget = s.headTiltBias + Math.sin(this.breathPhase * 0.5) * 0.025;
-    } else if (this.sleepyFactor > 0.15) {
-      tiltTarget += Math.sin(this.time * 0.55) * 0.065 * this.sleepyFactor;
+      tiltTarget = s.headTiltBias + Math.sin(this.time * 0.55) * 0.035;
+    } else if (this.stateName === "drowsy") {
+      tiltTarget = s.headTiltBias + headX * 0.035 + Math.sin(this.time * 0.65) * 0.032;
     }
     if (this.overrides.headTilt !== null) {
       tiltTarget = this.overrides.headTilt;
@@ -1125,10 +1144,10 @@ export class MechaSharkRig {
       this.springs.tailBend.step(-headX * 0.045 - this.springs.headX.v * 0.02, safeDt, 1.0) * physStr;
     const tailBend = tailActive + tailInertia;
 
-    // Arm posture: clear proud outward power-stance on `done` (readable without bloating torso!)
+    // Arm posture: relaxed proud posture on `done` (tucked slightly closer to torso, not splayed wide)
     const armStateBias =
       this.stateName === "done"
-        ? 0.095
+        ? 0.032
         : this.stateName === "thinking"
         ? -0.024
         : this.stateName === "working"
@@ -1202,16 +1221,10 @@ export class MechaSharkRig {
       }
     }
 
-    const sleepyDim = 1.0 - this.sleepyFactor * 0.38;
-    const flashBoost = 1.0 + this.doneFlash * 0.55;
-    const eyeIntensity = s.eyeIntensity * pulse * sleepyDim * flashBoost * this.overrides.eyeGlow;
-    const eyeBloom = clamp(0.48 * eyeIntensity, 0.0, 0.98);
-    // Mix slightly toward crisp white on done entry flash
-    const eyeTint = [
-      lerp(s.eyeColor[0], 0.95, this.doneFlash * 0.45),
-      lerp(s.eyeColor[1], 1.0, this.doneFlash * 0.45),
-      lerp(s.eyeColor[2], 0.95, this.doneFlash * 0.45),
-    ];
+    const sleepyDim = 1.0 - this.sleepyFactor * 0.22;
+    const eyeIntensity = s.eyeIntensity * pulse * sleepyDim * this.overrides.eyeGlow;
+    const eyeBloom = clamp(0.46 * eyeIntensity, 0.0, 0.95);
+    const eyeTint = [s.eyeColor[0], s.eyeColor[1], s.eyeColor[2]];
 
     // 9. Error recoil micro-shake
     const shakeX =
@@ -1244,10 +1257,11 @@ export class MechaSharkRig {
       (this.stateName === "done" ? 5.0 : 0);
     this._smoothCrouch = lerp(this._smoothCrouch, crouchTarget, kPosture);
 
-    const armLiftTarget = this.stateName === "done" ? -7.5 : this.stateName === "thinking" ? 3.0 : 0;
+    const armLiftTarget = this.stateName === "done" ? -3.5 : this.stateName === "thinking" ? 3.0 : 0;
     this._smoothArmLiftY = lerp(this._smoothArmLiftY, armLiftTarget, kPosture);
 
-    const finLiftTarget = this.stateName === "done" ? -5.0 : 0;
+    const finLiftTarget =
+      this.stateName === "done" ? -5.0 : this.stateName === "waiting" ? -3.5 : 0;
     this._smoothFinLiftY = lerp(this._smoothFinLiftY, finLiftTarget, kPosture);
 
     // Proud double-nod beat on `done` entry (0..1.05s) + smooth state nod/droop targets
@@ -1261,15 +1275,15 @@ export class MechaSharkRig {
         : this.stateName === "working"
         ? 3.0 + Math.sin(this.time * 2.8) * 3.2
         : this.stateName === "waiting"
-        ? -2.5 + Math.sin(this.time * 1.4) * 2.2
+        ? -2.8 + Math.sin(this.time * 1.2) * 1.8
         : this.stateName === "responding"
         ? Math.sin(this.time * 4.8) * 5.0 * jawOpen
         : this.stateName === "done"
-        ? -9.0 + doneDoubleNod
+        ? -8.0 + doneDoubleNod
         : this.stateName === "sleeping"
-        ? 15.0 + Math.sin(this.breathPhase) * 4.2
-        : this.sleepyFactor > 0.1
-        ? (10.0 + Math.sin(this.time * 0.85) * 9.5) * this.sleepyFactor
+        ? 12.5 + Math.pow(Math.sin(this.time * 0.72) * 0.5 + 0.5, 1.5) * 6.5
+        : this.stateName === "drowsy"
+        ? 5.5 + Math.sin(this.time * 0.85) * 4.5
         : 0;
     this._smoothNodY = lerp(this._smoothNodY, nodTarget, kPosture);
 
@@ -1411,8 +1425,10 @@ export class MechaSharkRig {
     const irisScale =
       this.stateName === "error"
         ? 0.93
+        : this.stateName === "waiting"
+        ? 1.05
         : this.stateName === "done"
-        ? 1.08
+        ? 1.04
         : this.stateName === "thinking"
         ? 0.96
         : 1.0;
@@ -1448,13 +1464,11 @@ export class MechaSharkRig {
         ? this.overrides.brow
         : s.browAngle + happyBrowBias + reactStrength * this.reaction.browDelta;
 
-    // Asymmetric strain: in `thinking`, left brow drops; in `waiting`, curious inquisitive lift
+    // Asymmetric strain: in `thinking`, left brow drops; `waiting` stays bright and symmetric
     const thinkAsym =
       this.overrides.brow === null
         ? this.stateName === "thinking"
           ? 0.24
-          : this.stateName === "waiting"
-          ? -0.20
           : 0.0
         : 0.0;
     const asym = thinkAsym + reactStrength * this.reaction.browAsym;

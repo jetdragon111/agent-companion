@@ -14,13 +14,14 @@ use tokio::sync::broadcast;
 
 const VALID_STATES: &[&str] = &[
     "idle",
+    "drowsy",
+    "sleeping",
     "thinking",
     "working",
+    "waiting",
     "responding",
     "done",
     "error",
-    "waiting",
-    "sleeping",
 ];
 
 fn now_secs() -> f64 {
@@ -436,7 +437,7 @@ impl StateHub {
         let prev = g.current.state.as_str();
         if prev == "thinking" || prev == "working" {
             g.work_sec += elapsed;
-        } else if prev == "idle" {
+        } else if prev == "idle" || prev == "drowsy" || prev == "sleeping" {
             g.work_sec = (g.work_sec - elapsed * 0.35).max(0.0);
         }
         if next_state == Some("done") && prev != "done" {
@@ -1163,6 +1164,32 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                             hub.mark_turn_activity(false, true);
                             let tool_name = pick_tool_name(tool_calls.unwrap());
                             if tool_name == "ask_question" || tool_name == "request_review" {
+                                let mut q_bubble = "어떻게 진행할까요? 선택을 기다리고 있어요!".to_string();
+                                if let Some(tcs) = tool_calls {
+                                    for tc in tcs {
+                                        if tc.get("name").and_then(|v| v.as_str()) == Some("ask_question") {
+                                            let args_val = tc.get("arguments").or_else(|| tc.get("args"));
+                                            let parsed_args = match args_val {
+                                                Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
+                                                Some(v) => Some(v.clone()),
+                                                None => None,
+                                            };
+                                            if let Some(q) = parsed_args
+                                                .as_ref()
+                                                .and_then(|a| a.get("questions"))
+                                                .and_then(|qs| qs.as_array())
+                                                .and_then(|arr| arr.first())
+                                                .and_then(|item| item.get("question"))
+                                                .and_then(|v| v.as_str())
+                                            {
+                                                if let Some(first) = extract_reply_sentences(q, 1, 90).into_iter().next() {
+                                                    q_bubble = first;
+                                                }
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
                                 let _ = hub.set_state(
                                     "waiting",
                                     "watcher",
@@ -1170,7 +1197,7 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                                     None,
                                     Some(300.0),
                                     "idle",
-                                    "선택/입력을 기다리는 중...",
+                                    &q_bubble,
                                     Vec::new(),
                                 );
                                 continue;

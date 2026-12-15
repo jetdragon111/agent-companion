@@ -312,12 +312,12 @@ export class WebGL2ParticleVFX {
     }
   }
 
-  /** Subtle attentive rose-magenta sparkles when Antigravity awaits user choice / approval. */
+  /** Subtle warm sunny-gold sparkles when Antigravity awaits user choice / approval. */
   burstWaitingPrompt(count = 8) {
     const [cx, cy] = this.config.happySparkleAnchor || [876, 175];
     for (let i = 0; i < count; i++) {
       const isWhite = Math.random() < 0.35;
-      const col = isWhite ? [1.0, 0.94, 0.98] : [1.0, 0.46, 0.80];
+      const col = isWhite ? [1.0, 0.98, 0.88] : [1.0, 0.90, 0.42];
       const sz = rand(20, 36);
       this._spawn({
         x: cx + rand(-220, 220),
@@ -649,10 +649,10 @@ export class WebGL2ParticleVFX {
       }
     }
 
-    // 4. Subtle sleepy floating wisps rising above the head when dozing (5m idle) or sleeping (10m+)
-    if (state === "sleeping" || (sleepy > 0.45 && state === "idle")) {
-      const wispRate = state === "sleeping" ? 1.25 : 1.6;
-      const wispStrength = state === "sleeping" ? 1.0 : sleepy;
+    // 4. Subtle sleepy floating wisps rising above the head when drowsy (5m) or sleeping (10m+)
+    if (state === "sleeping" || state === "drowsy") {
+      const wispRate = state === "sleeping" ? 1.35 : 0.95;
+      const wispStrength = state === "sleeping" ? 1.0 : 0.72;
       this.emitAccum.sleep += safeDt * wispRate;
       while (this.emitAccum.sleep >= 1.0) {
         this.emitAccum.sleep -= 1.0;
@@ -671,10 +671,10 @@ export class WebGL2ParticleVFX {
           spin: 0.35,
           life: 0,
           maxLife: rand(1.7, 2.6),
-          r: state === "sleeping" ? 0.46 : 0.55,
-          g: state === "sleeping" ? 0.74 : 0.84,
+          r: state === "sleeping" ? 0.46 : 0.56,
+          g: state === "sleeping" ? 0.74 : 0.86,
           b: 1.0,
-          a: (state === "sleeping" ? 0.42 : 0.46) * wispStrength,
+          a: (state === "sleeping" ? 0.42 : 0.38) * wispStrength,
           shape: 0,
           additive: true,
         });

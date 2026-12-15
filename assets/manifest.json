@@ -116,6 +116,36 @@
       "tailWagAmp": 0.90,
       "headTiltBias": 0.0
     },
+    "drowsy": {
+      "label": "Drowsy",
+      "eyeColor": [0.20, 0.74, 0.94],
+      "eyeIntensity": 0.82,
+      "eyePulseSpeed": 0.75,
+      "eyePulseAmp": 0.09,
+      "breathSpeed": 0.28,
+      "breathAmp": 1.14,
+      "browAngle": -0.10,
+      "browOffsetY": 0.0014,
+      "jawTarget": 0.02,
+      "tailWagSpeed": 0.14,
+      "tailWagAmp": 0.42,
+      "headTiltBias": 0.045
+    },
+    "sleeping": {
+      "label": "Sleeping",
+      "eyeColor": [0.16, 0.48, 0.80],
+      "eyeIntensity": 0.48,
+      "eyePulseSpeed": 0.45,
+      "eyePulseAmp": 0.10,
+      "breathSpeed": 0.21,
+      "breathAmp": 1.26,
+      "browAngle": -0.16,
+      "browOffsetY": 0.0020,
+      "jawTarget": 0.04,
+      "tailWagSpeed": 0.08,
+      "tailWagAmp": 0.18,
+      "headTiltBias": 0.075
+    },
     "thinking": {
       "label": "Thinking",
       "eyeColor": [0.56, 0.36, 1.0],
@@ -146,6 +176,21 @@
       "tailWagAmp": 0.78,
       "headTiltBias": -0.028
     },
+    "waiting": {
+      "label": "Waiting",
+      "eyeColor": [1.0, 0.90, 0.42],
+      "eyeIntensity": 1.32,
+      "eyePulseSpeed": 1.4,
+      "eyePulseAmp": 0.08,
+      "breathSpeed": 0.42,
+      "breathAmp": 0.96,
+      "browAngle": -0.44,
+      "browOffsetY": -0.0042,
+      "jawTarget": 0.18,
+      "tailWagSpeed": 0.62,
+      "tailWagAmp": 1.18,
+      "headTiltBias": 0.125
+    },
     "responding": {
       "label": "Responding",
       "eyeColor": [0.46, 0.97, 1.0],
@@ -164,17 +209,17 @@
     "done": {
       "label": "Done",
       "eyeColor": [0.18, 1.0, 0.48],
-      "eyeIntensity": 1.65,
-      "eyePulseSpeed": 2.6,
-      "eyePulseAmp": 0.22,
+      "eyeIntensity": 1.38,
+      "eyePulseSpeed": 0.0,
+      "eyePulseAmp": 0.0,
       "breathSpeed": 0.44,
       "breathAmp": 1.02,
-      "browAngle": -0.68,
-      "browOffsetY": -0.0052,
-      "jawTarget": 0.24,
-      "tailWagSpeed": 0.88,
-      "tailWagAmp": 1.50,
-      "headTiltBias": -0.06
+      "browAngle": -0.56,
+      "browOffsetY": -0.0048,
+      "jawTarget": 0.42,
+      "tailWagSpeed": 0.85,
+      "tailWagAmp": 1.45,
+      "headTiltBias": -0.055
     },
     "error": {
       "label": "Error",
@@ -190,36 +235,6 @@
       "tailWagSpeed": 0.16,
       "tailWagAmp": 0.32,
       "headTiltBias": 0.035
-    },
-    "waiting": {
-      "label": "Waiting",
-      "eyeColor": [1.0, 0.44, 0.78],
-      "eyeIntensity": 1.48,
-      "eyePulseSpeed": 1.9,
-      "eyePulseAmp": 0.22,
-      "breathSpeed": 0.38,
-      "breathAmp": 0.96,
-      "browAngle": -0.34,
-      "browOffsetY": -0.0032,
-      "jawTarget": 0.05,
-      "tailWagSpeed": 0.42,
-      "tailWagAmp": 0.88,
-      "headTiltBias": -0.105
-    },
-    "sleeping": {
-      "label": "Sleeping",
-      "eyeColor": [0.16, 0.36, 0.68],
-      "eyeIntensity": 0.30,
-      "eyePulseSpeed": 0.45,
-      "eyePulseAmp": 0.14,
-      "breathSpeed": 0.21,
-      "breathAmp": 1.28,
-      "browAngle": -0.18,
-      "browOffsetY": 0.0020,
-      "jawTarget": 0.03,
-      "tailWagSpeed": 0.08,
-      "tailWagAmp": 0.18,
-      "headTiltBias": 0.075
     }
   },
   "hitboxes": [

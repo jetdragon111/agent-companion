@@ -43,6 +43,7 @@
         <span>Antigravity State</span>
         <button class="mini-btn" id="btnBlink">Blink</button>
       </div>
+      <div class="btn-row rest-state-row" id="restStateButtons"></div>
       <div class="btn-grid" id="stateButtons"></div>
     </div>
 
@@ -70,19 +71,6 @@
     </div>
 
     <div class="panel-section">
-      <div class="section-title"><span>Backdrop &amp; Performance</span></div>
-      <div class="toggle-row">
-        <button class="chip active" data-bg="studio">Studio</button>
-        <button class="chip" data-bg="checker">Alpha Grid</button>
-        <button class="chip" data-bg="transparent">Transparent</button>
-      </div>
-      <div class="toggle-row">
-        <button class="chip active" data-fps="60">60 fps</button>
-        <button class="chip" data-fps="30">30 fps Eco</button>
-      </div>
-    </div>
-
-    <div class="panel-section">
       <div class="section-title"><span>Sound Effects (SFX)</span></div>
       <div class="btn-row">
         <button class="chip" data-sfx="mute">Mute</button>
@@ -95,75 +83,103 @@
       </div>
     </div>
 
-    <div class="panel-section">
-      <div class="section-title"><span>Companion Tests</span></div>
-      <div class="btn-grid">
-        <button class="chip" id="btnTestDrowsy" title="Toggle 5-min idle drowsiness">Drowsy (5m)</button>
-        <button class="chip" id="btnTestBubble" title="Trigger one-shot sample speech bubble">Bubble ▶</button>
-        <button class="chip" id="btnTestHeat1" title="Toggle Tier 1 mild overheat steam (10m)">Overheat T1</button>
-        <button class="chip" id="btnTestHeat2" title="Toggle Tier 2 medium overheat + sparks (30m)">Overheat T2</button>
+    <details class="panel-section panel-collapsible" id="secDisplayPerf">
+      <summary class="section-title collapsible-head">
+        <span>Backdrop &amp; Performance</span>
+        <span class="chevron" aria-hidden="true">▸</span>
+      </summary>
+      <div class="collapsible-body">
+        <div class="toggle-row">
+          <button class="chip active" data-bg="studio">Studio</button>
+          <button class="chip" data-bg="checker">Alpha Grid</button>
+          <button class="chip" data-bg="transparent">Transparent</button>
+        </div>
+        <div class="toggle-row">
+          <button class="chip active" data-fps="60">60 fps</button>
+          <button class="chip" data-fps="30">30 fps Eco</button>
+        </div>
       </div>
-    </div>
+    </details>
 
-    <div class="panel-section">
-      <div class="section-title">
+    <details class="panel-section panel-collapsible" id="secCompanionTests">
+      <summary class="section-title collapsible-head">
+        <span>Companion Tests</span>
+        <span class="chevron" aria-hidden="true">▸</span>
+      </summary>
+      <div class="collapsible-body">
+        <div class="btn-row">
+          <button class="chip" id="btnTestBubble" title="Trigger one-shot sample speech bubble">Bubble ▶</button>
+          <button class="chip" id="btnTestHeat1" title="Toggle Tier 1 mild overheat steam (10m)">Heat T1</button>
+          <button class="chip" id="btnTestHeat2" title="Toggle Tier 2 medium overheat + sparks (30m)">Heat T2</button>
+        </div>
+      </div>
+    </details>
+
+    <details class="panel-section panel-collapsible" id="secManualRig">
+      <summary class="section-title collapsible-head">
         <span>Manual Rig Overrides</span>
-        <button class="mini-btn" id="btnAutoReset">Auto</button>
-      </div>
+        <span class="chevron" aria-hidden="true">▸</span>
+      </summary>
+      <div class="collapsible-body">
+        <div class="collapsible-actions">
+          <span class="sub-hint">Fine-tune pose &amp; suit shader</span>
+          <button class="mini-btn" id="btnAutoReset">Auto Reset</button>
+        </div>
 
-      <div class="slider-group">
-        <div class="slider-head"><span>Gaze X</span><span id="valGazeX">auto</span></div>
-        <input type="range" id="slGazeX" min="-1" max="1" step="0.02" value="0" />
-      </div>
+        <div class="slider-group">
+          <div class="slider-head"><span>Gaze X</span><span id="valGazeX">auto</span></div>
+          <input type="range" id="slGazeX" min="-1" max="1" step="0.02" value="0" />
+        </div>
 
-      <div class="slider-group">
-        <div class="slider-head"><span>Gaze Y</span><span id="valGazeY">auto</span></div>
-        <input type="range" id="slGazeY" min="-1" max="1" step="0.02" value="0" />
-      </div>
+        <div class="slider-group">
+          <div class="slider-head"><span>Gaze Y</span><span id="valGazeY">auto</span></div>
+          <input type="range" id="slGazeY" min="-1" max="1" step="0.02" value="0" />
+        </div>
 
-      <div class="slider-group">
-        <div class="slider-head"><span>Blink</span><span id="valBlink">auto</span></div>
-        <input type="range" id="slBlink" min="0" max="1" step="0.02" value="0" />
-      </div>
+        <div class="slider-group">
+          <div class="slider-head"><span>Blink</span><span id="valBlink">auto</span></div>
+          <input type="range" id="slBlink" min="0" max="1" step="0.02" value="0" />
+        </div>
 
-      <div class="slider-group">
-        <div class="slider-head"><span>Jaw Open</span><span id="valJaw">auto</span></div>
-        <input type="range" id="slJaw" min="0" max="1" step="0.02" value="0" />
-      </div>
+        <div class="slider-group">
+          <div class="slider-head"><span>Jaw Open</span><span id="valJaw">auto</span></div>
+          <input type="range" id="slJaw" min="0" max="1" step="0.02" value="0" />
+        </div>
 
-      <div class="slider-group">
-        <div class="slider-head"><span>Brow Angle</span><span id="valBrow">auto</span></div>
-        <input type="range" id="slBrow" min="-1" max="1" step="0.02" value="0" />
-      </div>
+        <div class="slider-group">
+          <div class="slider-head"><span>Brow Angle</span><span id="valBrow">auto</span></div>
+          <input type="range" id="slBrow" min="-1" max="1" step="0.02" value="0" />
+        </div>
 
-      <div class="slider-group">
-        <div class="slider-head"><span>Head Tilt</span><span id="valTilt">auto</span></div>
-        <input type="range" id="slTilt" min="-0.22" max="0.22" step="0.005" value="0" />
-      </div>
+        <div class="slider-group">
+          <div class="slider-head"><span>Head Tilt</span><span id="valTilt">auto</span></div>
+          <input type="range" id="slTilt" min="-0.22" max="0.22" step="0.005" value="0" />
+        </div>
 
-      <div class="slider-group">
-        <div class="slider-head"><span>Physics Strength</span><span id="valPhys">1.00</span></div>
-        <input type="range" id="slPhys" min="0" max="1.6" step="0.05" value="1" />
-      </div>
+        <div class="slider-group">
+          <div class="slider-head"><span>Physics Strength</span><span id="valPhys">1.00</span></div>
+          <input type="range" id="slPhys" min="0" max="1.6" step="0.05" value="1" />
+        </div>
 
-      <div class="slider-group">
-        <div class="slider-head"><span>Eye Glow</span><span id="valGlow">1.00</span></div>
-        <input type="range" id="slGlow" min="0.4" max="2.0" step="0.05" value="1" />
-      </div>
+        <div class="slider-group">
+          <div class="slider-head"><span>Eye Glow</span><span id="valGlow">1.00</span></div>
+          <input type="range" id="slGlow" min="0.4" max="2.0" step="0.05" value="1" />
+        </div>
 
-      <div class="slider-group">
-        <div class="slider-head"><span>Suit Soften</span><span id="valSuitSmooth">78%</span></div>
-        <input type="range" id="slSuitSmooth" min="0" max="1" step="0.02" value="0.78" />
-      </div>
+        <div class="slider-group">
+          <div class="slider-head"><span>Suit Soften</span><span id="valSuitSmooth">78%</span></div>
+          <input type="range" id="slSuitSmooth" min="0" max="1" step="0.02" value="0.78" />
+        </div>
 
-      <div class="slider-group">
-        <div class="slider-head"><span>Suit Pattern</span><span id="valSuitPattern">65%</span></div>
-        <input type="range" id="slSuitPattern" min="0" max="1" step="0.02" value="0.65" />
+        <div class="slider-group">
+          <div class="slider-head"><span>Suit Pattern</span><span id="valSuitPattern">65%</span></div>
+          <input type="range" id="slSuitPattern" min="0" max="1" step="0.02" value="0.65" />
+        </div>
       </div>
-    </div>
+    </details>
 
     <div class="hint">
-      Click/drag to poke/rub/pet. <b>Right-drag</b> or <b>Ctrl+drag</b> to pan viewpoint, <b>scroll</b> to zoom. <b>Shift+drag</b> moves window. Press <b>H</b> for HUD, <b>1–8</b> for states.
+      Click/drag to poke/rub/pet. <b>Right-drag</b> or <b>Ctrl+drag</b> to pan viewpoint, <b>scroll</b> to zoom. <b>Shift+drag</b> moves window. Press <b>H</b> for HUD, <b>1–9</b> for states.
     </div>
 
     <div class="panel-footer">
@@ -185,6 +201,7 @@
     const statusDetail = document.getElementById("statusDetail");
     const bridgeBadge = document.getElementById("bridgeBadge");
     const fpsLabel = document.getElementById("fpsLabel");
+    const restStateButtonsEl = document.getElementById("restStateButtons");
     const stateButtonsEl = document.getElementById("stateButtons");
     const variantButtonsEl = document.getElementById("variantButtons");
     const cameraButtonsEl = document.getElementById("cameraButtons");
@@ -280,7 +297,7 @@
 
       function clearStatusBubbles() {
         for (const entry of [...activeBubbles]) {
-          if (entry.isStatus) removeBubbleEntry(entry);
+          if (entry.isStatus || entry.isWaiting) removeBubbleEntry(entry);
         }
       }
 
@@ -289,10 +306,11 @@
         if (!clean) return;
 
         const isStatus = !!opts.statusStyle;
-        const durationMs = opts.durationMs ?? (isStatus ? 3200 : 7400);
+        const isWaiting = !!opts.waitingStyle;
+        const durationMs = opts.durationMs ?? (isStatus ? 3200 : isWaiting ? 8200 : 7400);
 
-        if (isStatus) {
-          // Keep working tool-status pills concise by replacing any prior status pill
+        if (isStatus || isWaiting) {
+          // Keep working/waiting prompt bubbles concise by replacing any prior transient prompt
           clearStatusBubbles();
         } else {
           clearStatusBubbles();
@@ -308,7 +326,7 @@
         el.textContent = isStatus ? clean : "";
         bubbleStackEl.appendChild(el);
 
-        const entry = { el, isStatus, hideTimer: null, typeTimer: null, removed: false };
+        const entry = { el, isStatus, isWaiting, hideTimer: null, typeTimer: null, removed: false };
         activeBubbles.push(entry);
         el.addEventListener("click", () => removeBubbleEntry(entry));
 
@@ -417,19 +435,27 @@
         });
       }
 
-      // Build state buttons
+      // Build state buttons: 3-stage rest progression row (Idle -> Drowsy 5m -> Sleeping 10m) + 6 active states
+      const REST_STATE_KEYS = new Set(["idle", "drowsy", "sleeping"]);
+      const STATE_TOOLTIPS = {
+        idle: "Idle (0-5m)",
+        drowsy: "Drowsy (auto at 5m idle)",
+        sleeping: "Sleeping / nodding off (auto at 10m idle)",
+      };
       const stateKeys = Object.keys(manifest.states);
       const stateBtnMap = new Map();
       for (const key of stateKeys) {
         const st = manifest.states[key];
         const btn = document.createElement("button");
         btn.className = "chip" + (key === "idle" ? " active" : "");
+        if (STATE_TOOLTIPS[key]) btn.title = STATE_TOOLTIPS[key];
         btn.innerHTML = `<span class="chip-dot" style="background:${rgbToCss(st.eyeColor)};box-shadow:0 0 8px ${rgbToCss(st.eyeColor)}"></span>${st.label}`;
         btn.addEventListener("click", () => {
           sfx.unlock();
           applyState(key, "", "", true);
         });
-        stateButtonsEl.appendChild(btn);
+        const targetHost = REST_STATE_KEYS.has(key) ? restStateButtonsEl : stateButtonsEl;
+        targetHost.appendChild(btn);
         stateBtnMap.set(key, btn);
       }
 
@@ -554,14 +580,23 @@
             ? bubbles
             : bubble
             ? [bubble]
+            : key === "waiting"
+            ? ["이대로 진행할까요? 확인을 기다리고 있어요!"]
             : [];
 
         if (bubbleList.length > 0) {
-          showBubbleSequence(bubbleList, {
-            statusStyle: key === "working" || key === "waiting",
-            accentColor: col,
-          });
-        } else if (key === "idle" || key === "sleeping") {
+          if (key === "waiting") {
+            pushBubble(bubbleList[0], {
+              waitingStyle: true,
+              accentColor: col,
+            });
+          } else {
+            showBubbleSequence(bubbleList, {
+              statusStyle: key === "working",
+              accentColor: col,
+            });
+          }
+        } else if (key === "idle" || key === "drowsy" || key === "sleeping") {
           // Let existing reply bubbles finish naturally, only clear working/waiting status pills
           clearStatusBubbles();
         }
@@ -750,29 +785,16 @@
         valSfxVol.textContent = `${Math.round(sfx.volume * 100)}%`;
       });
 
-      // Companion test helpers (clear toggle states, mutually exclusive Drowsy vs Overheat, 1-shot Bubble pulse)
-      const btnTestDrowsy = document.getElementById("btnTestDrowsy");
+      // Companion test helpers (clear toggle states for Overheat T1/T2 + 1-shot Bubble pulse)
       const btnTestHeat1 = document.getElementById("btnTestHeat1");
       const btnTestHeat2 = document.getElementById("btnTestHeat2");
       const btnTestBubble = document.getElementById("btnTestBubble");
 
       function syncCompanionTestUi() {
-        const isDrowsy = rig.stateName === "idle" && (rig.idleElapsed >= 300 || rig.sleepyFactor > 0.25);
-        btnTestDrowsy.classList.toggle("active", isDrowsy);
-        btnTestHeat1.classList.toggle("active", !isDrowsy && rig.overheatTier === 1);
-        btnTestHeat2.classList.toggle("active", !isDrowsy && rig.overheatTier === 2);
+        const isResting = rig.stateName === "drowsy" || rig.stateName === "sleeping";
+        btnTestHeat1.classList.toggle("active", !isResting && rig.overheatTier === 1);
+        btnTestHeat2.classList.toggle("active", !isResting && rig.overheatTier === 2);
       }
-
-      btnTestDrowsy.addEventListener("click", () => {
-        const active = btnTestDrowsy.classList.contains("active");
-        if (active) {
-          rig.simulateIdleTime(0);
-        } else {
-          applyState("idle");
-          rig.simulateIdleTime(305);
-        }
-        syncCompanionTestUi();
-      });
 
       btnTestHeat1.addEventListener("click", () => {
         const active = btnTestHeat1.classList.contains("active");
@@ -780,7 +802,9 @@
           rig.simulateWorkTime(0);
         } else {
           rig.simulateWorkTime(620);
-          if (rig.stateName === "error") applyState("working");
+          if (rig.stateName === "error" || rig.stateName === "drowsy" || rig.stateName === "sleeping") {
+            applyState("working");
+          }
         }
         syncCompanionTestUi();
       });
@@ -791,7 +815,9 @@
           rig.simulateWorkTime(0);
         } else {
           rig.simulateWorkTime(1860);
-          if (rig.stateName === "error") applyState("working");
+          if (rig.stateName === "error" || rig.stateName === "drowsy" || rig.stateName === "sleeping") {
+            applyState("working");
+          }
         }
         syncCompanionTestUi();
       });

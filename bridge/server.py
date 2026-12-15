@@ -31,7 +31,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VALID_STATES = ("idle", "thinking", "working", "responding", "done", "error", "waiting", "sleeping")
+VALID_STATES = ("idle", "drowsy", "sleeping", "thinking", "working", "waiting", "responding", "done", "error")
 
 
 def _extract_reply_sentences(text: str, max_sentences: int = 3, max_chars: int = 96) -> list[str]:
@@ -247,7 +247,7 @@ class StateHub:
         prev_state = self._current.get("state", "idle")
         if prev_state in ("thinking", "working"):
             self._work_sec += elapsed
-        elif prev_state == "idle":
+        elif prev_state in ("idle", "drowsy", "sleeping"):
             self._work_sec = max(0.0, self._work_sec - elapsed * 0.35)
         if next_state == "done" and prev_state != "done":
             self._work_sec = max(0.0, self._work_sec - 45.0)
@@ -739,11 +739,26 @@ class TranscriptWatcher(threading.Thread):
                 self.hub.mark_turn_activity(new_turn=False, bump_baseline=True)
                 tool_name = self._pick_tool_name(tool_calls)
                 if tool_name in ("ask_question", "request_review"):
+                    q_bubble = "어떻게 진행할까요? 선택을 기다리고 있어요!"
+                    for tc in tool_calls:
+                        if isinstance(tc, dict) and tc.get("name") == "ask_question":
+                            args = tc.get("arguments") or tc.get("args") or {}
+                            if isinstance(args, str):
+                                try:
+                                    args = json.loads(args)
+                                except json.JSONDecodeError:
+                                    args = {}
+                            qs = args.get("questions") if isinstance(args, dict) else None
+                            if isinstance(qs, list) and qs and isinstance(qs[0], dict) and qs[0].get("question"):
+                                sents = _extract_reply_sentences(str(qs[0]["question"]), max_sentences=1, max_chars=90)
+                                if sents:
+                                    q_bubble = sents[0]
+                            break
                     self.hub.set_state(
                         "waiting",
                         source="watcher",
                         detail=tool_name,
-                        bubble="선택/입력을 기다리는 중...",
+                        bubble=q_bubble,
                         ttl=300.0,
                         next_state="idle",
                     )
@@ -1130,7 +1145,25 @@ class UiaStreamWatcher(threading.Thread):
                     elif waiting_kind and not stream_triggered:
                         if waiting_kind != last_waiting_kind:
                             last_waiting_kind = waiting_kind
-                            bub = "선택/입력을 기다리는 중..." if waiting_kind == "choice" else "권한 승인을 기다리는 중..."
+                            if baseline_text and clean_text.startswith(baseline_text):
+                                w_delta = clean_text[len(baseline_text) :].lstrip()
+                            else:
+                                w_delta = clean_text
+                            w_lines = [ln.strip() for ln in w_delta.splitlines() if len(ln.strip()) >= 4]
+                            q_line = next((ln for ln in reversed(w_lines) if ln.endswith(("?", "？"))), None)
+                            if q_line:
+                                sents = _extract_reply_sentences(q_line, max_sentences=1, max_chars=90)
+                                bub = sents[0] if sents else q_line[:90]
+                            elif w_lines:
+                                sents = _extract_reply_sentences(w_lines[-1], max_sentences=1, max_chars=76)
+                                head = sents[0] if sents else w_lines[-1][:76]
+                                bub = f"{head} 진행할까요?" if waiting_kind == "permission" else head
+                            else:
+                                bub = (
+                                    "어떻게 진행할까요? 선택을 기다리고 있어요!"
+                                    if waiting_kind == "choice"
+                                    else "이 작업을 진행해도 될까요? 승인해 주세요!"
+                                )
                             self.hub.on_uia_waiting_state(True, waiting_kind, bub)
                     else:
                         if last_waiting_kind is not None:

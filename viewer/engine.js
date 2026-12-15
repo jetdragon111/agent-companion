@@ -317,10 +317,17 @@ vec3 applyTorsoSuitFinish(vec3 baseRgb, vec4 rawTex, vec2 uv, vec2 localPos, flo
   }
 
   // 3) Subtle Techwear Hexagonal Micro-Mesh Pattern across full synthetic suit (neck, torso, arms, thighs)
-  // Slightly gentler amplitude overall; further softened in center groin when a non-standard variation is active.
-  float groinX = smoothstep(615.0, 725.0, localPos.x) * smoothstep(1137.0, 1027.0, localPos.x);
-  float groinY = smoothstep(1275.0, 1365.0, localPos.y) * smoothstep(1615.0, 1520.0, localPos.y);
-  float groinMult = mix(1.0, uGroinPatternScale, groinX * groinY);
+  // Soften ONLY the tapered center groin on torso_base when a non-standard variation is active;
+  // legs_base passes uGroinPatternScale = 1.0 so thighs always retain full pattern clarity.
+  float groinMult = 1.0;
+  if (uGroinPatternScale < 0.999) {
+    float yTaper = clamp((localPos.y - 1315.0) / 245.0, 0.0, 1.0);
+    float halfW = mix(178.0, 102.0, yTaper);
+    float dxCenter = abs(localPos.x - 876.0);
+    float groinX = 1.0 - smoothstep(halfW - 44.0, halfW + 18.0, dxCenter);
+    float groinY = smoothstep(1290.0, 1365.0, localPos.y) * smoothstep(1610.0, 1540.0, localPos.y);
+    groinMult = mix(1.0, uGroinPatternScale, groinX * groinY);
+  }
 
   float patMask = selfMuscle * borderSafe * patBoundsMask * uSuitPattern * groinMult;
   if (patMask > 0.002) {
@@ -1368,8 +1375,8 @@ export class WebGL2RigEngine {
       if (hasSuitPattern) {
         const bounds = this._getLayerPatternBounds(layer);
         gl.uniform4f(this.uniforms.patternBounds, bounds[0], bounds[1], bounds[2], bounds[3]);
-        const isVariation = this.currentVariant !== "standard";
-        gl.uniform1f(this.uniforms.groinPatternScale, isVariation ? 0.42 : 1.0);
+        const isVariationGroin = isTorso && this.currentVariant !== "standard";
+        gl.uniform1f(this.uniforms.groinPatternScale, isVariationGroin ? 0.42 : 1.0);
       } else {
         gl.uniform4f(this.uniforms.patternBounds, 0, 0, 0, 0);
         gl.uniform1f(this.uniforms.groinPatternScale, 1.0);

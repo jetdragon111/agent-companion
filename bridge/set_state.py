@@ -15,7 +15,7 @@ import time
 import urllib.error
 import urllib.request
 
-VALID_STATES = ("idle", "thinking", "working", "waiting", "responding", "done", "error", "sleeping")
+VALID_STATES = ("idle", "drowsy", "sleeping", "thinking", "working", "waiting", "responding", "done", "error")
 
 
 def push(url: str, payload: dict) -> dict:

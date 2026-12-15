@@ -334,6 +334,37 @@ pub fn extract_streaming_ready_sentences(
     ready
 }
 
+/// Extract a friendly question bubble when Antigravity pauses for choice or permission.
+pub fn extract_waiting_question(text: &str, kind: WaitingKind) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| l.chars().count() >= 4)
+        .collect();
+    // Prefer an explicit question line (ending in ? / ？)
+    for line in lines.iter().rev() {
+        if line.ends_with('?') || line.ends_with('？') {
+            let sents = extract_reply_sentences(line, 1, 90);
+            if let Some(first) = sents.into_iter().next() {
+                return first;
+            }
+        }
+    }
+    if let Some(last) = lines.last() {
+        let sents = extract_reply_sentences(last, 1, 76);
+        if let Some(first) = sents.into_iter().next() {
+            return match kind {
+                WaitingKind::Permission => format!("{first} 진행할까요?"),
+                WaitingKind::Choice => first,
+            };
+        }
+    }
+    match kind {
+        WaitingKind::Choice => "어떻게 진행할까요? 선택을 기다리고 있어요!".to_string(),
+        WaitingKind::Permission => "이 작업을 진행해도 될까요? 승인해 주세요!".to_string(),
+    }
+}
+
 /// Compute the newly streamed text delta after a mid-turn baseline snapshot
 /// (so tool-step turns with mid-turn text still detect the final response cleanly).
 fn extract_delta_after_baseline<'a>(full: &'a str, baseline: &str) -> &'a str {
@@ -662,11 +693,14 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                         } else if parsed.waiting_kind.is_some() && !stream_triggered {
                             if parsed.waiting_kind != last_waiting_kind {
                                 last_waiting_kind = parsed.waiting_kind;
-                                let (detail, bubble) = match parsed.waiting_kind.unwrap() {
-                                    WaitingKind::Choice => ("choice", "선택/입력을 기다리는 중..."),
-                                    WaitingKind::Permission => ("permission", "권한 승인을 기다리는 중..."),
+                                let kind = parsed.waiting_kind.unwrap();
+                                let detail = match kind {
+                                    WaitingKind::Choice => "choice",
+                                    WaitingKind::Permission => "permission",
                                 };
-                                hub.on_uia_waiting_state(true, detail, bubble);
+                                let delta = extract_delta_after_baseline(&parsed.clean_text, &baseline_text);
+                                let bubble = extract_waiting_question(delta, kind);
+                                hub.on_uia_waiting_state(true, detail, &bubble);
                             }
                         } else {
                             if last_waiting_kind.is_some() {
@@ -804,5 +838,9 @@ Submit
 Message input";
         let c = parse_active_agent_turn(choice_doc).unwrap();
         assert_eq!(c.waiting_kind, Some(WaitingKind::Choice));
+        assert!(extract_waiting_question("어떤 방식을 선택할까요?\nOption A", WaitingKind::Choice)
+            .contains("어떤 방식을 선택할까요?"));
+        assert!(extract_waiting_question("Run build command", WaitingKind::Permission)
+            .contains("진행할까요?"));
     }
 }
