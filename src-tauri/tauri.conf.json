@@ -24,7 +24,10 @@
         "shadow": false,
         "skipTaskbar": true,
         "resizable": true,
-        "visible": true
+        "visible": true,
+        "browserExtensionsEnabled": false,
+        "generalAutofillEnabled": false,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints --disable-background-networking --disable-sync --disable-extensions --disk-cache-size=1048576 --media-cache-size=1048576"
       }
     ],
     "security": {

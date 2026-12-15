@@ -19,13 +19,15 @@ assets/qa_preview/
 # Local dev / agent docs & helper scripts
 AGENTS.md
 PLAN.md
+optimization_and_next_brief.md
 scripts/dev_ops.ps1
 
-# Tauri v2 / Node build outputs & external skin packs
+# Tauri v2 / Node / Native Rust build outputs & external skin packs
 dist/
 node_modules/
 src-tauri/target/
 src-tauri/gen/
+native/target/
 release/
 release_addon/
 skins/

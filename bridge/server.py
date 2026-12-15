@@ -1730,9 +1730,14 @@ def main():
         help="Disable passive transcript.jsonl watching",
     )
     parser.add_argument(
+        "--watch-uia",
+        action="store_true",
+        help="Opt-in: enable scoped Windows UI Automation PowerShell worker (adds ~40-80 MB RAM in dev fallback)",
+    )
+    parser.add_argument(
         "--no-watch-uia",
         action="store_true",
-        help="Disable scoped Windows UI Automation response-streaming detection",
+        help="(Default) Disable scoped Windows UI Automation response-streaming detection",
     )
     args = parser.parse_args()
 
@@ -1744,10 +1749,10 @@ def main():
         print(f"[bridge] Passive transcript watcher enabled ({watcher.brain_root})")
 
     uia_watcher = None
-    if os.name == "nt" and not args.no_watch_uia:
+    if os.name == "nt" and args.watch_uia and not args.no_watch_uia:
         uia_watcher = UiaStreamWatcher(hub)
         uia_watcher.start()
-        print("[bridge] Scoped Windows UIA stream watcher enabled (active-turn only)")
+        print("[bridge] Scoped Windows UIA stream watcher enabled (opt-in, active-turn only)")
 
     handler = make_handler(hub, ROOT_DIR)
     ThreadingHTTPServer.allow_reuse_address = True

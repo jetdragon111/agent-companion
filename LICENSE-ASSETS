@@ -4,7 +4,7 @@ Asset & Artwork License (CC BY-NC-SA 4.0)
 Scope
 -----
 Source code in this repository (`viewer/`, `bridge/`, `scripts/`,
-`src-tauri/src/`, build configs, and shaders) is licensed under the
+`src-tauri/src/`, `native/`, build configs, and shaders) is licensed under the
 MIT License (see `LICENSE`).
 
 All character illustrations, layer PNGs, and derived app icons under:

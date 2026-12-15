@@ -1,8 +1,8 @@
 /**
  * rig.js — Procedural animation, 2.5D head parallax, anti-side-eye gaze/blink,
- * jaw speech cadence, upgraded state expressions (`idle`, `thinking`, `working`,
- * `responding`, `done`, `error`), full-suit black-musculature soft-body physics,
- * time-based drowsiness & overheat tiers, and hidden `overload` / `happiness` meters.
+ * jaw speech cadence, 9-state expressions (`idle`, `drowsy`, `sleeping`, `thinking`,
+ * `working`, `waiting`, `responding`, `done`, `error`), full-suit black-musculature
+ * soft-body physics, time-based rest & overheat tiers, and hidden `overload` / `happiness` meters.
  */
 
 class Spring {
@@ -15,8 +15,8 @@ class Spring {
   }
 
   step(target, dt, strength = 1.0) {
-    const safeDt = Math.min(dt, 0.033);
-    const subSteps = 2;
+    const safeDt = Math.min(dt, 0.08);
+    const subSteps = Math.max(2, Math.ceil(safeDt / 0.016));
     const h = safeDt / subSteps;
     const k = this.k * (0.4 + 0.6 * strength);
     const c = this.c * (0.55 + 0.45 * strength);
@@ -154,7 +154,7 @@ export class MechaSharkRig {
     // Time-based companion behaviors
     this.idleElapsed = 0;        // Seconds spent in idle (ignores mouse move; 300s -> drowsy)
     this.sleepyFactor = 0;       // 0..1 smooth drowsiness blend
-    this.cumulativeWorkSec = 0;  // Combined thinking + working time (300s -> Tier 1, 1500s -> Tier 2)
+    this.cumulativeWorkSec = 0;  // Combined thinking + working time (600s -> Tier 1, 1800s -> Tier 2)
     this.overheatTier = 0;       // 0=none, 1=mild, 2=medium, 3=error-only strongest
     this.overheatVfxScale = 1.0; // 1.0 for work/error overheat; 0.5 for body-interaction overload
     this.blushFactor = 0;        // 0..1 subtle cheek blush when overload rises from body interaction
@@ -930,7 +930,7 @@ export class MechaSharkRig {
   }
 
   update(dt, wallDt = dt) {
-    const safeDt = Math.min(dt, 0.05);
+    const safeDt = Math.min(dt, 0.08);
     const realDt = Math.max(safeDt, Math.min(Number(wallDt) || safeDt, 3600));
     this.time += safeDt;
     this.stateTime += realDt;

@@ -2,6 +2,18 @@
 
 All notable changes to Mecha-Shark Companion are documented in this file.
 
+## Unreleased
+
+### Pure-Rust `wgpu` Native Overlay (`native/`)
+- Added a standalone, zero-WebView2 Windows desktop overlay built with `winit`, `wgpu` (DX12 DirectComposition premultiplied transparency), `egui`, `tray-icon`, `muda`, and `cpal`.
+- Ported all 7 deformable mesh modes, inverse-matrix eye clipping, suit softening/hex pattern, cheek blush, additive eye bloom, 5-shape instanced VFX, 9-state soft-body rig, 12 procedural SFX cues, Korean/English speech bubbles, and external `1752x2336` skin hot-swapping.
+- Reduced single-instance runtime footprint from 8 processes (658.2 MB Task Manager Private WS) to 1 native process (213.3 MB Private WS, -67.6%).
+
+### Memory, VRAM & Runtime Optimizations
+- Added zero-dependency tight-bbox PNG staging (`scripts/stage_frontend.mjs`) and canonical `1752x2336` UV/mask projection in `viewer/engine.js`, cutting uncompressed GPU RGBA texture memory by 92.2% (281.0 MB -> 21.9 MB) while keeping external `1752x2336` skins 100% drop-in compatible.
+- Added selective mipmaps, sequential `createImageBitmap` decoding, and bbox-cropped 1/4-scale `sampleMap` (~18.4 MB -> ~1.1 MB).
+- Added adaptive FPS throttling (60 -> 30 idle -> 24 drowsy -> 15 sleeping -> 0 hidden/other virtual desktop), Windows Named Mutex single-instance guard, Tray **Show on All Desktops** toggle, OS-native `FindFirstChangeNotificationW` skin watching, adaptive cursor polling, lean WebView2 browser args, 9-state `bridge/set_state.py` demo, and opt-in Python UIA (`--watch-uia`).
+
 ## v1.1.0
 
 ### Suit Shader & Visual Quality

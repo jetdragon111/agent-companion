@@ -49,7 +49,7 @@ pub fn portable_skins_dir() -> Option<PathBuf> {
         .and_then(|p| p.parent().map(|d| d.join("skins")))
 }
 
-fn candidate_skin_roots() -> Vec<PathBuf> {
+pub fn candidate_skin_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(p) = portable_skins_dir() {
         roots.push(p);

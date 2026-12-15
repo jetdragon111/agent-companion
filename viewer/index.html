@@ -262,7 +262,7 @@
           const raw = await tauriInvoke("read_skin_layer", { skinId, filename });
           if (!raw) throw new Error(`Empty skin bytes for ${skinUrl}`);
           const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
-          return URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+          return new Blob([bytes], { type: "image/png" });
         });
       }
 
@@ -276,6 +276,13 @@
       const unlockAudio = () => sfx.unlock();
       window.addEventListener("pointerdown", unlockAudio, { once: true });
       window.addEventListener("keydown", unlockAudio, { once: true });
+
+      let lastInteractionAt = performance.now();
+      let desktopVisible = true;
+      let wakeRenderLoop = null;
+      function bumpRenderActivity() {
+        lastInteractionAt = performance.now();
+      }
 
       // Stacked floating speech bubble controller (up to 3 bubbles, typewriter reveal, click-to-dismiss)
       const MAX_STACK_BUBBLES = 3;
@@ -330,6 +337,7 @@
       function pushBubble(text, opts = {}) {
         const clean = String(text || "").trim();
         if (!clean) return;
+        bumpRenderActivity();
 
         const isStatus = !!opts.statusStyle;
         const isWaiting = !!opts.waitingStyle;
@@ -626,6 +634,7 @@
 
       function applyState(key, detail = "", bubble = "", forceEffects = false, bubbles = null) {
         if (!manifest.states[key]) return;
+        bumpRenderActivity();
         rig.setState(key, { forceEffects });
         syncStateBadgeUi(key, detail);
         const col = rgbToCss(manifest.states[key].eyeColor);
@@ -677,6 +686,7 @@
 
       function applyCamera(key, immediate = false, clearCustom = true) {
         if (!manifest.cameraPresets[key]) return;
+        bumpRenderActivity();
         currentCamPreset = key;
         engine.setCameraPreset(key, immediate);
         if (clearCustom) clearCustomCameraView();
@@ -719,8 +729,12 @@
         btn.addEventListener("click", () => applyBackdrop(btn.dataset.bg));
       });
 
-      document.getElementById("btnBlink").addEventListener("click", () => rig.triggerBlink());
+      document.getElementById("btnBlink").addEventListener("click", () => {
+        bumpRenderActivity();
+        rig.triggerBlink();
+      });
       document.getElementById("hudToggle").addEventListener("click", () => {
+        bumpRenderActivity();
         document.body.classList.toggle("hud-hidden");
       });
 
@@ -977,9 +991,11 @@
         if (!pointerDown && e.target === canvas) {
           const hover = engine.hitTestPoint(e.clientX, e.clientY);
           canvas.classList.toggle("hover-character", !!hover);
+          if (hover) bumpRenderActivity();
         }
 
         if (!pointerDown) return;
+        bumpRenderActivity();
 
         const dxPx = e.clientX - lastX;
         const dyPx = e.clientY - lastY;
@@ -1037,6 +1053,7 @@
 
       canvas.addEventListener("pointerdown", (e) => {
         sfx.unlock();
+        bumpRenderActivity();
 
         // Right-click drag, Middle-click drag, Ctrl+Left drag, or HUD Pan View mode -> pan camera viewpoint inside window
         if (e.button === 2 || e.button === 1 || (e.button === 0 && (e.ctrlKey || panViewMode))) {
@@ -1089,6 +1106,7 @@
         "wheel",
         (e) => {
           e.preventDefault();
+          bumpRenderActivity();
           engine.zoomCamera(e.deltaY < 0 ? 1.12 : 0.89);
           saveCustomCameraView();
         },
@@ -1324,6 +1342,7 @@
         tauriListen("global-cursor", (ev) => {
           const p = ev.payload;
           if (!p) return;
+          if (p.insideWindow) bumpRenderActivity();
           rig.setGlobalPointer(p.dxNorm ?? 0, p.dyNorm ?? 0, p.distPx ?? 0);
           const shouldIgnore = p.insideWindow
             ? !isInteractiveAtClient(p.clientX, p.clientY)
@@ -1331,6 +1350,16 @@
           if (shouldIgnore !== lastIgnoreCursor) {
             lastIgnoreCursor = shouldIgnore;
             tauriInvoke("set_click_through", { ignore: shouldIgnore }).catch(() => {});
+          }
+        });
+
+        tauriListen("window:visibility", (ev) => {
+          const vis = ev.payload?.visible !== false;
+          const wasVisible = desktopVisible;
+          desktopVisible = vis;
+          if (vis && !wasVisible) {
+            bumpRenderActivity();
+            if (typeof wakeRenderLoop === "function") wakeRenderLoop();
           }
         });
 
@@ -1436,26 +1465,81 @@
         if (msg.type === "agy:pointer") rig.setGlobalPointer(msg.dxNorm ?? 0, msg.dyNorm ?? 0, msg.distPx ?? 0);
       });
 
-      // Render loop with automatic background-tab pause & optional 30fps Eco cap
-      // Uses real wall-clock timestamps so cumulative work/idle timers never stall when hidden or throttled
+      // Render loop with automatic background-tab / inactive-desktop pause & adaptive FPS throttling:
+      // 60 fps (or user 30 Eco) when active/hovering/HUD open, stepping down to 30 fps in quiet idle,
+      // 24 fps in drowsy, 15 fps in sleeping, and 0 fps when hidden or on another virtual desktop.
       let lastTime = performance.now();
       let lastWallTime = Date.now();
       let lastDraw = 0;
       let fpsFrames = 0;
       let fpsAccum = 0;
+      let pausedTimer = null;
+      let rafScheduled = false;
+
+      function scheduleNextFrame() {
+        if (rafScheduled) return;
+        rafScheduled = true;
+        requestAnimationFrame(frame);
+      }
+
+      wakeRenderLoop = () => {
+        if (pausedTimer) {
+          clearTimeout(pausedTimer);
+          pausedTimer = null;
+        }
+        lastTime = performance.now();
+        scheduleNextFrame();
+      };
+
+      function computeEffectiveFps(now) {
+        const hudVisible = !document.body.classList.contains("hud-hidden");
+        const camSettling =
+          Math.abs(engine.camera.zoom - engine.cameraTarget.zoom) > 0.002 ||
+          Math.abs(engine.camera.centerX - engine.cameraTarget.centerX) > 0.001 ||
+          Math.abs(engine.camera.centerY - engine.cameraTarget.centerY) > 0.001;
+        const activeState =
+          rig.stateName !== "idle" && rig.stateName !== "drowsy" && rig.stateName !== "sleeping";
+        const recentlyInteracted = now - lastInteractionAt < 2500;
+        if (
+          hudVisible ||
+          pointerDown ||
+          activeBubbles.length > 0 ||
+          activeState ||
+          camSettling ||
+          recentlyInteracted
+        ) {
+          return targetFps;
+        }
+        if (rig.stateName === "sleeping") return Math.min(targetFps, 15);
+        if (rig.stateName === "drowsy") return Math.min(targetFps, 24);
+        return Math.min(targetFps, 30);
+      }
 
       function frame(now) {
-        requestAnimationFrame(frame);
+        rafScheduled = false;
         const wallNow = Date.now();
-        if (document.hidden) {
+        if (document.hidden || !desktopVisible) {
           const hiddenDt = Math.max(0, (wallNow - lastWallTime) / 1000);
           lastWallTime = wallNow;
           lastTime = now;
           if (hiddenDt > 0) rig.advanceWallClock(hiddenDt);
+          if (!desktopVisible) {
+            if (!pausedTimer) {
+              pausedTimer = setTimeout(() => {
+                pausedTimer = null;
+                scheduleNextFrame();
+              }, 350);
+            }
+          } else {
+            scheduleNextFrame();
+          }
           return;
         }
 
-        const minFrameMs = targetFps <= 30 ? 31.5 : 0;
+        scheduleNextFrame();
+
+        const effFps = computeEffectiveFps(now);
+        const minFrameMs = effFps >= 58 ? 0 : 1000 / effFps - 1.5;
         if (minFrameMs > 0 && now - lastDraw < minFrameMs) {
           return;
         }
@@ -1479,7 +1563,7 @@
         }
       }
 
-      requestAnimationFrame(frame);
+      scheduleNextFrame();
     }
 
     boot().catch((err) => {

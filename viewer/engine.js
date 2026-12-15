@@ -15,6 +15,7 @@ in float aSoftWeight; // Baked 0..1 synthetic black-musculature softness weight
 
 uniform mat3 uWorldMat;       // Layer world transform (pixel space -> pixel space)
 uniform mat3 uInvMaskMat;     // Inverse world transform of clipping mask layer
+uniform vec4 uMaskRect;       // (mx0, my0, mw, mh) canonical pixel rect of clipping mask texture
 uniform mat3 uViewProj;       // Camera ortho projection (pixel space -> clip space)
 uniform vec2 uCanvasSize;     // (1752.0, 2336.0)
 uniform vec2 uPivotPx;        // Layer pivot in pixel space
@@ -175,7 +176,7 @@ void main() {
   vLocalPos = aLocalPos;
 
   vec3 maskLocal = uInvMaskMat * worldPos;
-  vMaskCoord = maskLocal.xy / uCanvasSize;
+  vMaskCoord = (maskLocal.xy - uMaskRect.xy) / max(uMaskRect.zw, vec2(1.0));
 }
 `;
 
@@ -555,6 +556,8 @@ export class WebGL2RigEngine {
     this._tmpLocalMat = mat3Identity();
     this._tmpBloomLocal = mat3Identity();
     this._tmpBloomWorld = mat3Identity();
+    this._scratchCanvas = null;
+    this._scratchCtx = null;
     this.contextLost = false;
     this.onContextRestored = null;
 
@@ -610,6 +613,7 @@ export class WebGL2RigEngine {
     this.uniforms = {
       worldMat: gl.getUniformLocation(prog, "uWorldMat"),
       invMaskMat: gl.getUniformLocation(prog, "uInvMaskMat"),
+      maskRect: gl.getUniformLocation(prog, "uMaskRect"),
       viewProj: gl.getUniformLocation(prog, "uViewProj"),
       canvasSize: gl.getUniformLocation(prog, "uCanvasSize"),
       pivotPx: gl.getUniformLocation(prog, "uPivotPx"),
@@ -639,6 +643,26 @@ export class WebGL2RigEngine {
     };
   }
 
+  _computeDesiredCropRect(def) {
+    if (Array.isArray(def.cropRect) && def.cropRect.length === 4) {
+      return def.cropRect;
+    }
+    const bb = def.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
+    const pad = def.mesh?.softMuscle ? 28 : 20;
+    const rx0 = Math.max(0, Math.floor(bb[0]) - pad);
+    const ry0 = Math.max(0, Math.floor(bb[1]) - pad);
+    const rx1 = Math.min(this.canvasWidth, Math.ceil(bb[2]) + 1 + pad);
+    const ry1 = Math.min(this.canvasHeight, Math.ceil(bb[3]) + 1 + pad);
+    return [rx0, ry0, Math.max(1, rx1 - rx0), Math.max(1, ry1 - ry0)];
+  }
+
+  _releaseScratchCanvas() {
+    if (this._scratchCanvas) {
+      this._scratchCanvas.width = 1;
+      this._scratchCanvas.height = 1;
+    }
+  }
+
   async _loadLayerAsset(def, relFile, forceReload = false) {
     const cacheKey = `${def.id}::${relFile}`;
     if (!forceReload && this._layerAssetCache.has(cacheKey)) {
@@ -652,26 +676,36 @@ export class WebGL2RigEngine {
       relFile.startsWith("data:") ||
       relFile.startsWith("blob:");
     const url = isDirectUrl ? relFile : this.assetsBaseUrl + relFile;
-    const img = await this._loadImage(url);
-    const texture = this._createTexture(img);
-    const sampleMap = this._buildLayerSampleMap(img);
-    const mesh = this._createGridMesh(
-      def.bbox,
-      def.mesh?.cols || 2,
-      def.mesh?.rows || 2,
-      def.mesh?.softMuscle ? sampleMap : null,
-      def.id
-    );
-    const asset = { file: relFile, texture, sampleMap, mesh };
-    const oldCached = this._layerAssetCache.get(cacheKey);
-    this._layerAssetCache.set(cacheKey, asset);
-    if (oldCached && oldCached.texture !== texture) {
-      const stillBound = this.layers.some((l) => l.texture === oldCached.texture);
-      if (!stillBound) {
-        this._disposeAsset(oldCached);
+    const desiredRect = this._computeDesiredCropRect(def);
+    const decoded = await this._loadImageSource(url, desiredRect);
+    try {
+      const { source, texRect } = decoded;
+      const isMaskLayer = this.manifest.layers.some((l) => l.clipMask === def.id);
+      const needMipmap =
+        !isMaskLayer && (Boolean(def.mesh?.softMuscle) || Math.max(texRect[2], texRect[3]) >= 160);
+      const texture = this._createTexture(source, needMipmap);
+      const sampleMap = this._buildLayerSampleMap(source, texRect, Boolean(def.mesh?.softMuscle));
+      const mesh = this._createGridMesh(
+        def.bbox,
+        def.mesh?.cols || 2,
+        def.mesh?.rows || 2,
+        def.mesh?.softMuscle ? sampleMap : null,
+        def.id,
+        texRect
+      );
+      const asset = { file: relFile, texture, sampleMap, mesh, texRect };
+      const oldCached = this._layerAssetCache.get(cacheKey);
+      this._layerAssetCache.set(cacheKey, asset);
+      if (oldCached && oldCached.texture !== texture) {
+        const stillBound = this.layers.some((l) => l.texture === oldCached.texture);
+        if (!stillBound) {
+          this._disposeAsset(oldCached);
+        }
       }
+      return asset;
+    } finally {
+      if (decoded.close) decoded.close();
     }
-    return asset;
   }
 
   async loadManifest(manifestUrl, assetsBaseUrl = "../assets/") {
@@ -705,46 +739,47 @@ export class WebGL2RigEngine {
       this.cameraTarget = { ...this.camera };
     }
 
-    // Load all layer textures in parallel
+    // Load layer textures sequentially to avoid an 18-way concurrent decode RAM spike
     const sorted = [...this.manifest.layers].sort((a, b) => a.z - b.z);
-    const loadedLayers = await Promise.all(
-      sorted.map(async (def) => {
-        const asset = await this._loadLayerAsset(def, def.file);
-        return {
-          def,
-          id: def.id,
-          parentId: def.parent,
-          clipMaskId: def.clipMask || null,
-          emissive: !!def.emissive,
-          pivotPx: [def.pivot[0] * this.canvasWidth, def.pivot[1] * this.canvasHeight],
-          deformMode: DEFORM_MODE_MAP[def.mesh?.mode || "rigid"] ?? 0,
-          patternBounds: def.mesh?.softMuscle ? this._computeLayerPatternBounds(def) : null,
-          activeFile: asset.file,
-          texture: asset.texture,
-          mesh: asset.mesh,
-          sampleMap: asset.sampleMap,
-          // Dynamic pose written each frame by RigController
-          pose: {
-            tx: 0,
-            ty: 0,
-            rot: 0,
-            sx: 1,
-            sy: 1,
-            opacity: 1,
-            tint: [1, 1, 1],
-            intensity: 1,
-            bloom: 0,
-            blush: 0,
-            deformParams: [0, 0, 0, 0],
-            softJiggle: [0, 0, 0, 0],
-            pelvisSoft: [0, 0],
-            softImpulse: [0, 0, 0.5, 0.5],
-          },
-          worldMat: mat3Identity(),
-          invWorldMat: mat3Identity(),
-        };
-      })
-    );
+    const loadedLayers = [];
+    for (const def of sorted) {
+      const asset = await this._loadLayerAsset(def, def.file);
+      loadedLayers.push({
+        def,
+        id: def.id,
+        parentId: def.parent,
+        clipMaskId: def.clipMask || null,
+        emissive: !!def.emissive,
+        pivotPx: [def.pivot[0] * this.canvasWidth, def.pivot[1] * this.canvasHeight],
+        deformMode: DEFORM_MODE_MAP[def.mesh?.mode || "rigid"] ?? 0,
+        patternBounds: def.mesh?.softMuscle ? this._computeLayerPatternBounds(def) : null,
+        activeFile: asset.file,
+        texture: asset.texture,
+        texRect: asset.texRect,
+        mesh: asset.mesh,
+        sampleMap: asset.sampleMap,
+        // Dynamic pose written each frame by RigController
+        pose: {
+          tx: 0,
+          ty: 0,
+          rot: 0,
+          sx: 1,
+          sy: 1,
+          opacity: 1,
+          tint: [1, 1, 1],
+          intensity: 1,
+          bloom: 0,
+          blush: 0,
+          deformParams: [0, 0, 0, 0],
+          softJiggle: [0, 0, 0, 0],
+          pelvisSoft: [0, 0],
+          softImpulse: [0, 0, 0.5, 0.5],
+        },
+        worldMat: mat3Identity(),
+        invWorldMat: mat3Identity(),
+      });
+    }
+    this._releaseScratchCanvas();
 
     this.layers = loadedLayers;
     this.layerMap.clear();
@@ -832,9 +867,11 @@ export class WebGL2RigEngine {
     }
 
     try {
-      const assets = await Promise.all(
-        jobs.map(({ layer, targetFile }) => this._loadLayerAsset(layer.def, targetFile, forceReload))
-      );
+      const assets = [];
+      for (const { layer, targetFile } of jobs) {
+        assets.push(await this._loadLayerAsset(layer.def, targetFile, forceReload));
+      }
+      this._releaseScratchCanvas();
       jobs.forEach(({ layer }, idx) => {
         const prevTex = layer.texture;
         const prevMesh = layer.mesh;
@@ -842,6 +879,7 @@ export class WebGL2RigEngine {
         const asset = assets[idx];
         layer.activeFile = asset.file;
         layer.texture = asset.texture;
+        layer.texRect = asset.texRect;
         layer.sampleMap = asset.sampleMap;
         layer.mesh = asset.mesh;
         const cachedPrev = this._layerAssetCache.get(prevKey);
@@ -852,6 +890,7 @@ export class WebGL2RigEngine {
       this.currentVariant = variantId;
       return { ok: true, variant: variantId };
     } catch (err) {
+      this._releaseScratchCanvas();
       console.warn(`[Engine] Variant '${variantId}' asset unavailable:`, err);
       return { ok: false, variant: this.currentVariant, reason: "asset_missing", error: err.message };
     }
@@ -876,16 +915,80 @@ export class WebGL2RigEngine {
     this.customImageLoader = typeof fn === "function" ? fn : null;
   }
 
-  async _loadImage(url) {
-    if (url.startsWith("skin://") && this.customImageLoader) {
-      const blobUrl = await this.customImageLoader(url);
+  async _decodeBitmapWithCrop(blob, desiredRect) {
+    const opts = { premultiplyAlpha: "none", colorSpaceConversion: "none" };
+    const fullBmp = await createImageBitmap(blob, opts);
+    const [rx0, ry0, rw, rh] = desiredRect;
+    if (fullBmp.width === rw && fullBmp.height === rh) {
+      return { source: fullBmp, texRect: desiredRect, close: () => fullBmp.close() };
+    }
+    if (fullBmp.width === this.canvasWidth && fullBmp.height === this.canvasHeight) {
       try {
-        return await this._loadImageElement(blobUrl, false);
+        const cropped = await createImageBitmap(fullBmp, rx0, ry0, rw, rh, opts);
+        fullBmp.close();
+        return { source: cropped, texRect: desiredRect, close: () => cropped.close() };
+      } catch (_) {
+        // Fallback if sub-rect createImageBitmap is unsupported
+        return {
+          source: fullBmp,
+          texRect: [0, 0, this.canvasWidth, this.canvasHeight],
+          close: () => fullBmp.close(),
+        };
+      }
+    }
+    return {
+      source: fullBmp,
+      texRect: [0, 0, this.canvasWidth, this.canvasHeight],
+      close: () => fullBmp.close(),
+    };
+  }
+
+  async _loadImageSource(url, desiredRect) {
+    if (url.startsWith("skin://") && this.customImageLoader) {
+      const res = await this.customImageLoader(url);
+      if (res instanceof Blob && typeof createImageBitmap === "function") {
+        return this._decodeBitmapWithCrop(res, desiredRect);
+      }
+      const blobUrl = res instanceof Blob ? URL.createObjectURL(res) : res;
+      try {
+        if (typeof createImageBitmap === "function") {
+          const resp = await fetch(blobUrl);
+          if (resp.ok) {
+            return await this._decodeBitmapWithCrop(await resp.blob(), desiredRect);
+          }
+        }
+        const img = await this._loadImageElement(blobUrl, false);
+        const isPreCropped =
+          img.naturalWidth === desiredRect[2] && img.naturalHeight === desiredRect[3];
+        return {
+          source: img,
+          texRect: isPreCropped ? desiredRect : [0, 0, this.canvasWidth, this.canvasHeight],
+          close: null,
+        };
       } finally {
         URL.revokeObjectURL(blobUrl);
       }
     }
-    return this._loadImageElement(url, true);
+
+    if (typeof createImageBitmap === "function" && typeof fetch === "function") {
+      try {
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const blob = await resp.blob();
+        return await this._decodeBitmapWithCrop(blob, desiredRect);
+      } catch (_) {
+        // Fall back to HTMLImageElement below
+      }
+    }
+
+    const img = await this._loadImageElement(url, true);
+    const isPreCropped =
+      img.naturalWidth === desiredRect[2] && img.naturalHeight === desiredRect[3];
+    return {
+      source: img,
+      texRect: isPreCropped ? desiredRect : [0, 0, this.canvasWidth, this.canvasHeight],
+      close: null,
+    };
   }
 
   _loadImageElement(url, useCors = true) {
@@ -898,14 +1001,18 @@ export class WebGL2RigEngine {
     });
   }
 
-  _createTexture(img) {
+  _createTexture(source, needMipmap = true) {
     const gl = this.gl;
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-    gl.generateMipmap(gl.TEXTURE_2D);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    if (needMipmap) {
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    } else {
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    }
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -914,21 +1021,51 @@ export class WebGL2RigEngine {
   }
 
   /**
-   * Build a 1/4-resolution RGBA sample map once at load time for:
+   * Build a 1/4-resolution bbox-cropped sample map once at load time for:
    *  1) Baking per-vertex synthetic black-musculature softness weights (`aSoftWeight`)
    *  2) Pixel-accurate pointer hit-testing & armor-vs-muscle material detection
+   * Stores 4-byte RGBA only for `softMuscle` layers and 1-byte Alpha-only for all other layers (~1.1 MB total).
    */
-  _buildLayerSampleMap(img) {
+  _buildLayerSampleMap(source, texRect, needRgba = false) {
     const scale = 4;
-    const sw = Math.max(1, Math.round(this.canvasWidth / scale));
-    const sh = Math.max(1, Math.round(this.canvasHeight / scale));
-    const c = document.createElement("canvas");
+    const [rx0, ry0, rw, rh] = texRect;
+    const sw = Math.max(1, Math.round(rw / scale));
+    const sh = Math.max(1, Math.round(rh / scale));
+    if (!this._scratchCanvas) {
+      this._scratchCanvas = document.createElement("canvas");
+      this._scratchCtx = this._scratchCanvas.getContext("2d", { willReadFrequently: true });
+    }
+    const c = this._scratchCanvas;
+    const ctx = this._scratchCtx;
     c.width = sw;
     c.height = sh;
-    const ctx = c.getContext("2d", { willReadFrequently: true });
-    ctx.drawImage(img, 0, 0, sw, sh);
-    const data = ctx.getImageData(0, 0, sw, sh).data;
-    return { width: sw, height: sh, scale, data };
+    ctx.clearRect(0, 0, sw, sh);
+    ctx.drawImage(source, 0, 0, sw, sh);
+    const rgba = ctx.getImageData(0, 0, sw, sh).data;
+    if (needRgba) {
+      return {
+        offsetX: rx0,
+        offsetY: ry0,
+        width: sw,
+        height: sh,
+        scale,
+        channels: 4,
+        data: new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength).slice(),
+      };
+    }
+    const alpha = new Uint8Array(sw * sh);
+    for (let i = 0, j = 3; i < alpha.length; i++, j += 4) {
+      alpha[i] = rgba[j];
+    }
+    return {
+      offsetX: rx0,
+      offsetY: ry0,
+      width: sw,
+      height: sh,
+      scale,
+      channels: 1,
+      data: alpha,
+    };
   }
 
   _computeLayerPatternBounds(def) {
@@ -984,9 +1121,10 @@ export class WebGL2RigEngine {
     const [steelLo, steelHi] = smCfg.coolSteelRange || [8, 14];
     const [inkLo, inkHi] = smCfg.pureInkRange || [14, 26];
 
-    const { width, height, scale, data } = sampleMap;
-    const cx = Math.round(px / scale);
-    const cy = Math.round(py / scale);
+    if (sampleMap.channels !== 4) return 0.0;
+    const { offsetX = 0, offsetY = 0, width, height, scale, data } = sampleMap;
+    const cx = Math.round((px - offsetX) / scale);
+    const cy = Math.round((py - offsetY) / scale);
     const radius = 4; // ~16px in master canvas space for smooth transitions
     let sumW = 0;
     let sumSoft = 0;
@@ -1017,23 +1155,27 @@ export class WebGL2RigEngine {
     return sumW > 0.001 ? sumSoft / sumW : 0.0;
   }
 
-  _createGridMesh(bbox, cols, rows, softSampleMap = null, layerId = null) {
+  _createGridMesh(bbox, cols, rows, softSampleMap = null, layerId = null, texRect = null) {
     const gl = this.gl;
     const pad = 16;
     const x0 = Math.max(0, (bbox ? bbox[0] : 0) - pad);
     const y0 = Math.max(0, (bbox ? bbox[1] : 0) - pad);
     const x1 = Math.min(this.canvasWidth, (bbox ? bbox[2] : this.canvasWidth) + pad);
     const y1 = Math.min(this.canvasHeight, (bbox ? bbox[3] : this.canvasHeight) + pad);
+    const rx0 = texRect ? texRect[0] : 0;
+    const ry0 = texRect ? texRect[1] : 0;
+    const rw = texRect ? Math.max(1, texRect[2]) : this.canvasWidth;
+    const rh = texRect ? Math.max(1, texRect[3]) : this.canvasHeight;
 
     const verts = [];
     for (let r = 0; r <= rows; r++) {
       const fy = r / rows;
       const py = y0 + (y1 - y0) * fy;
-      const v = py / this.canvasHeight;
+      const v = (py - ry0) / rh;
       for (let c = 0; c <= cols; c++) {
         const fx = c / cols;
         const px = x0 + (x1 - x0) * fx;
-        const u = px / this.canvasWidth;
+        const u = (px - rx0) / rw;
         const sw = softSampleMap ? this._sampleMuscleSoftness(softSampleMap, px, py, layerId) : 0.0;
         verts.push(px, py, u, v, fx, fy, sw);
       }
@@ -1115,10 +1257,11 @@ export class WebGL2RigEngine {
       const lx = m[0] * pt.x + m[3] * pt.y + m[6];
       const ly = m[1] * pt.x + m[4] * pt.y + m[7];
       const sm = layer.sampleMap;
-      const sx = Math.round(lx / sm.scale);
-      const sy = Math.round(ly / sm.scale);
+      const sx = Math.round((lx - (sm.offsetX || 0)) / sm.scale);
+      const sy = Math.round((ly - (sm.offsetY || 0)) / sm.scale);
       if (sx < 0 || sx >= sm.width || sy < 0 || sy >= sm.height) continue;
-      if (sm.data[(sy * sm.width + sx) * 4 + 3] >= alphaThreshold) {
+      const a = sm.channels === 1 ? sm.data[sy * sm.width + sx] : sm.data[(sy * sm.width + sx) * 4 + 3];
+      if (a >= alphaThreshold) {
         return true;
       }
     }
@@ -1148,11 +1291,10 @@ export class WebGL2RigEngine {
       const lx = m[0] * pt.x + m[3] * pt.y + m[6];
       const ly = m[1] * pt.x + m[4] * pt.y + m[7];
       const sm = layer.sampleMap;
-      const sx = Math.round(lx / sm.scale);
-      const sy = Math.round(ly / sm.scale);
+      const sx = Math.round((lx - (sm.offsetX || 0)) / sm.scale);
+      const sy = Math.round((ly - (sm.offsetY || 0)) / sm.scale);
       if (sx < 0 || sx >= sm.width || sy < 0 || sy >= sm.height) continue;
-      const idx = (sy * sm.width + sx) * 4;
-      const a = sm.data[idx + 3];
+      const a = sm.channels === 1 ? sm.data[sy * sm.width + sx] : sm.data[(sy * sm.width + sx) * 4 + 3];
       if (a >= 36) {
         hitLayer = layer;
         localX = lx;
@@ -1384,7 +1526,6 @@ export class WebGL2RigEngine {
     gl.uniform2f(this.uniforms.blushCenterL, this.blushCfg.leftCenter[0], this.blushCfg.leftCenter[1]);
     gl.uniform2f(this.uniforms.blushRadius, this.blushCfg.radius[0], this.blushCfg.radius[1]);
     gl.uniform2f(this.uniforms.blushMouthFadeY, this.blushCfg.mouthFadeY[0], this.blushCfg.mouthFadeY[1]);
-    gl.uniform2f(this.uniforms.texelSize, 1.0 / this.canvasWidth, 1.0 / this.canvasHeight);
     gl.uniform1i(this.uniforms.tex, 0);
     gl.uniform1i(this.uniforms.maskTex, 1);
 
@@ -1398,6 +1539,12 @@ export class WebGL2RigEngine {
 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, layer.texture);
+      const tRect = layer.texRect;
+      gl.uniform2f(
+        this.uniforms.texelSize,
+        1.0 / (tRect ? tRect[2] : this.canvasWidth),
+        1.0 / (tRect ? tRect[3] : this.canvasHeight)
+      );
 
       const maskLayer = layer.clipMaskId ? this.layerMap.get(layer.clipMaskId) : null;
       if (maskLayer) {
@@ -1405,9 +1552,18 @@ export class WebGL2RigEngine {
         gl.bindTexture(gl.TEXTURE_2D, maskLayer.texture);
         gl.uniform1i(this.uniforms.useMask, 1);
         gl.uniformMatrix3fv(this.uniforms.invMaskMat, false, maskLayer.invWorldMat);
+        const mRect = maskLayer.texRect;
+        gl.uniform4f(
+          this.uniforms.maskRect,
+          mRect ? mRect[0] : 0,
+          mRect ? mRect[1] : 0,
+          mRect ? mRect[2] : this.canvasWidth,
+          mRect ? mRect[3] : this.canvasHeight
+        );
       } else {
         gl.uniform1i(this.uniforms.useMask, 0);
         gl.uniformMatrix3fv(this.uniforms.invMaskMat, false, identity);
+        gl.uniform4f(this.uniforms.maskRect, 0, 0, this.canvasWidth, this.canvasHeight);
       }
 
       gl.uniformMatrix3fv(this.uniforms.worldMat, false, layer.worldMat);

@@ -44,9 +44,12 @@ def main():
             demo_steps = [
                 ("thinking", "analyzing prompt", 2.5),
                 ("working", "editing files", 2.5),
+                ("waiting", "awaiting approval", 2.5),
                 ("responding", "explaining changes", 3.0),
-                ("done", "all tests passed", 3.0),
+                ("done", "all tests passed", 2.5),
                 ("error", "simulated fault", 2.5),
+                ("drowsy", "5m idle droop", 2.5),
+                ("sleeping", "10m nodding off", 2.5),
                 ("idle", "", 0.0),
             ]
             for st, detail, wait_s in demo_steps:

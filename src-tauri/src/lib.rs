@@ -51,13 +51,89 @@ struct SkinsUpdatedPayload {
 struct AppState {
     hub: Arc<StateHub>,
     move_unlocked: Arc<AtomicBool>,
+    all_desktops: Arc<AtomicBool>,
     allow_exit: Arc<AtomicBool>,
     last_skins_fp: Arc<Mutex<String>>,
     move_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    all_desktops_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     autostart_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     hook_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     variant_submenu: Mutex<Option<Submenu<tauri::Wry>>>,
     variant_menu_items: Mutex<HashMap<String, MenuItem<tauri::Wry>>>,
+}
+
+#[cfg(windows)]
+struct SingleInstanceGuard {
+    handle: windows::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl SingleInstanceGuard {
+    fn acquire() -> Option<Self> {
+        use windows::core::w;
+        use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+        use windows::Win32::System::Threading::CreateMutexW;
+
+        let handle = unsafe {
+            CreateMutexW(
+                None,
+                false,
+                w!("Local\\MechaSharkCompanion_SingleInstance_v1"),
+            )
+        }
+        .ok()?;
+        let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        if already {
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            return None;
+        }
+        Some(Self { handle })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::CloseHandle;
+        unsafe {
+            let _ = CloseHandle(self.handle);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct SingleInstanceGuard;
+
+#[cfg(not(windows))]
+impl SingleInstanceGuard {
+    fn acquire() -> Option<Self> {
+        Some(Self)
+    }
+}
+
+fn app_data_dir() -> Option<std::path::PathBuf> {
+    skins::user_skins_dir().and_then(|d| d.parent().map(|p| p.to_path_buf()))
+}
+
+fn read_all_desktops_pref() -> bool {
+    let Some(dir) = app_data_dir() else {
+        return false;
+    };
+    let raw = std::fs::read_to_string(dir.join("all_desktops.txt")).unwrap_or_default();
+    matches!(raw.trim(), "1" | "true" | "yes")
+}
+
+fn write_all_desktops_pref(enabled: bool) {
+    if let Some(dir) = app_data_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("all_desktops.txt"), if enabled { "1\n" } else { "0\n" });
+    }
+}
+
+fn apply_all_desktops_setting(win: &WebviewWindow, enabled: bool) {
+    let _ = win.set_visible_on_all_workspaces(enabled);
 }
 
 fn append_app_log(filename: &str, line: &str) {
@@ -313,16 +389,17 @@ fn refresh_external_skins(app: &AppHandle, activate: Option<String>) -> Vec<Exte
     found
 }
 
-/// Lightweight background watcher so adding/updating/removing skin files or `.active`
-/// automatically hot-reloads in the running app with zero manual refresh.
+/// Event-driven background skins watcher using OS-native directory change notifications
+/// (`FindFirstChangeNotificationW` on Windows, 0% CPU while idle) so adding/updating/removing
+/// skin files or `.active` hot-reloads instantaneously with zero polling overhead.
 fn spawn_skins_watcher(app: AppHandle, last_skins_fp: Arc<Mutex<String>>) {
     std::thread::spawn(move || {
         let initial = skins::skins_fingerprint();
         if let Ok(mut fp) = last_skins_fp.lock() {
             *fp = initial;
         }
-        loop {
-            std::thread::sleep(Duration::from_millis(1500));
+
+        let check_and_refresh = || {
             let fp = skins::skins_fingerprint();
             let changed = {
                 let mut guard = last_skins_fp.lock().unwrap_or_else(|e| e.into_inner());
@@ -336,6 +413,81 @@ fn spawn_skins_watcher(app: AppHandle, last_skins_fp: Arc<Mutex<String>>) {
             if changed {
                 let active = skins::read_active_skin();
                 let _ = refresh_external_skins(&app, active);
+            }
+        };
+
+        #[cfg(windows)]
+        {
+            use windows::core::HSTRING;
+            use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+            use windows::Win32::Storage::FileSystem::{
+                FindCloseChangeNotification, FindFirstChangeNotificationW,
+                FindNextChangeNotification, FILE_NOTIFY_CHANGE_DIR_NAME,
+                FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+            };
+            use windows::Win32::System::Threading::WaitForMultipleObjects;
+
+            let filter = FILE_NOTIFY_CHANGE_FILE_NAME
+                | FILE_NOTIFY_CHANGE_DIR_NAME
+                | FILE_NOTIFY_CHANGE_LAST_WRITE;
+
+            loop {
+                let mut watch_handles: Vec<HANDLE> = Vec::new();
+                for root in skins::candidate_skin_roots() {
+                    if !root.is_dir() {
+                        continue;
+                    }
+                    let wide = HSTRING::from(root.as_os_str());
+                    if let Ok(h) = unsafe { FindFirstChangeNotificationW(&wide, true, filter) } {
+                        if !h.is_invalid() {
+                            watch_handles.push(h);
+                        }
+                    }
+                }
+
+                if watch_handles.is_empty() {
+                    std::thread::sleep(Duration::from_secs(5));
+                    check_and_refresh();
+                    continue;
+                }
+
+                loop {
+                    let wait = unsafe { WaitForMultipleObjects(&watch_handles, false, 15_000) };
+                    let idx = wait.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+                    if idx < watch_handles.len() {
+                        // Brief debounce so multi-file skin installs coalesce into one reload
+                        std::thread::sleep(Duration::from_millis(180));
+                        let rearm_ok = unsafe { FindNextChangeNotification(watch_handles[idx]) }.is_ok();
+                        check_and_refresh();
+                        if !rearm_ok {
+                            break;
+                        }
+                    } else {
+                        // Periodic 15s safety check (handles newly created portable skins/ dir)
+                        check_and_refresh();
+                        let cur_dirs = skins::candidate_skin_roots()
+                            .into_iter()
+                            .filter(|p| p.is_dir())
+                            .count();
+                        if cur_dirs != watch_handles.len() {
+                            break;
+                        }
+                    }
+                }
+
+                for h in watch_handles {
+                    unsafe {
+                        let _ = FindCloseChangeNotification(h);
+                    }
+                }
+            }
+        }
+
+        #[cfg(not(windows))]
+        {
+            loop {
+                std::thread::sleep(Duration::from_millis(2000));
+                check_and_refresh();
             }
         }
     });
@@ -426,20 +578,117 @@ fn set_autostart_enabled(_enable: bool) -> Result<String, String> {
     Ok("Unsupported on this OS".to_string())
 }
 
-fn spawn_global_cursor_poller(app: AppHandle) {
+#[cfg(windows)]
+struct VirtualDesktopProbe {
+    vdm: Option<windows::Win32::UI::Shell::IVirtualDesktopManager>,
+    com_inited: bool,
+}
+
+#[cfg(windows)]
+impl VirtualDesktopProbe {
+    fn new() -> Self {
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+        };
+        use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
+
+        let com_inited = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        let vdm = unsafe {
+            CoCreateInstance::<_, IVirtualDesktopManager>(
+                &VirtualDesktopManager,
+                None,
+                CLSCTX_INPROC_SERVER,
+            )
+        }
+        .ok();
+        Self { vdm, com_inited }
+    }
+
+    fn is_on_current_desktop(&self, win: &WebviewWindow) -> bool {
+        use windows::Win32::Foundation::HWND;
+        let Some(ref vdm) = self.vdm else {
+            return true;
+        };
+        let Ok(raw_hwnd) = win.hwnd() else {
+            return true;
+        };
+        let hwnd = HWND(raw_hwnd.0 as *mut core::ffi::c_void);
+        unsafe { vdm.IsWindowOnCurrentVirtualDesktop(hwnd) }
+            .map(|b| b.as_bool())
+            .unwrap_or(true)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for VirtualDesktopProbe {
+    fn drop(&mut self) {
+        self.vdm = None;
+        if self.com_inited {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+    }
+}
+
+fn spawn_global_cursor_poller(app: AppHandle, hub: Arc<StateHub>, all_desktops: Arc<AtomicBool>) {
     std::thread::spawn(move || {
+        #[cfg(windows)]
+        let desktop_probe = VirtualDesktopProbe::new();
+
         let mut last_pt: Option<(i32, i32)> = None;
         let mut idle_ticks: u32 = 0;
+        let mut desktop_check_ticks: u32 = 0;
+        let mut last_visible_state = true;
+        let mut on_current_desktop = true;
 
         loop {
-            std::thread::sleep(Duration::from_millis(33));
+            let state_now = hub.snapshot().state;
+            let sleep_ms = if !last_visible_state {
+                450
+            } else if state_now == "sleeping" && idle_ticks > 6 {
+                200
+            } else if state_now == "drowsy" || idle_ticks > 25 {
+                100
+            } else {
+                33
+            };
+            std::thread::sleep(Duration::from_millis(sleep_ms));
+
+            let Some(win) = app.get_webview_window("main") else {
+                continue;
+            };
+
+            let win_visible = win.is_visible().unwrap_or(true) && !win.is_minimized().unwrap_or(false);
+            desktop_check_ticks = desktop_check_ticks.saturating_add(1);
+            if !all_desktops.load(Ordering::Relaxed) {
+                if !last_visible_state || desktop_check_ticks >= 12 {
+                    desktop_check_ticks = 0;
+                    #[cfg(windows)]
+                    {
+                        on_current_desktop = desktop_probe.is_on_current_desktop(&win);
+                    }
+                }
+            } else {
+                on_current_desktop = true;
+            }
+
+            let effective_visible = win_visible && on_current_desktop;
+            if effective_visible != last_visible_state {
+                last_visible_state = effective_visible;
+                let _ = win.emit("window:visibility", json!({ "visible": effective_visible }));
+            }
+            if !effective_visible {
+                continue;
+            }
+
             let Some((gx, gy)) = get_global_cursor_pos() else {
                 continue;
             };
             let moved = last_pt != Some((gx, gy));
             if !moved {
                 idle_ticks = idle_ticks.saturating_add(1);
-                if idle_ticks % 15 != 0 {
+                if idle_ticks % 12 != 0 {
                     continue;
                 }
             } else {
@@ -447,12 +696,6 @@ fn spawn_global_cursor_poller(app: AppHandle) {
                 last_pt = Some((gx, gy));
             }
 
-            let Some(win) = app.get_webview_window("main") else {
-                continue;
-            };
-            if !win.is_visible().unwrap_or(true) || win.is_minimized().unwrap_or(false) {
-                continue;
-            }
             let Ok(pos) = win.inner_position() else { continue };
             let Ok(size) = win.inner_size() else { continue };
             if size.width == 0 || size.height == 0 {
@@ -502,9 +745,17 @@ fn emit_tray_cmd(app: &AppHandle, payload: serde_json::Value) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     install_panic_logger();
+    let Some(_instance_guard) = SingleInstanceGuard::acquire() else {
+        append_app_log("lifecycle.log", "DUPLICATE INSTANCE blocked by single-instance mutex");
+        return;
+    };
     append_app_log("lifecycle.log", "START Mecha-Shark Companion");
     let hub = StateHub::new();
     let move_unlocked = Arc::new(AtomicBool::new(false));
+    let all_desktops = Arc::new(AtomicBool::new(read_all_desktops_pref()));
+    let setup_all_desktops = Arc::clone(&all_desktops);
+    let poller_all_desktops = Arc::clone(&all_desktops);
+    let poller_hub = Arc::clone(&hub);
     let allow_exit = Arc::new(AtomicBool::new(false));
     let win_allow_exit = Arc::clone(&allow_exit);
     let run_allow_exit = Arc::clone(&allow_exit);
@@ -515,9 +766,11 @@ pub fn run() {
         .manage(AppState {
             hub: Arc::clone(&hub),
             move_unlocked: Arc::clone(&move_unlocked),
+            all_desktops: Arc::clone(&all_desktops),
             allow_exit: Arc::clone(&allow_exit),
             last_skins_fp,
             move_item: Mutex::new(None),
+            all_desktops_item: Mutex::new(None),
             autostart_item: Mutex::new(None),
             hook_item: Mutex::new(None),
             variant_submenu: Mutex::new(None),
@@ -566,10 +819,12 @@ pub fn run() {
 
             // 1. Ensure user skins folder exists & position transparent overlay at bottom-right
             let _ = skins::ensure_user_skins_dir();
+            let init_all_desktops = setup_all_desktops.load(Ordering::Relaxed);
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
                 position_bottom_right(&win);
                 let _ = win.set_always_on_top(true);
+                apply_all_desktops_setting(&win, init_all_desktops);
             }
 
             // 2. Wire StateHub -> Tauri webview push + live skin reload handler + embedded HTTP/SSE bridge
@@ -652,6 +907,14 @@ pub fn run() {
             )?;
             let reset_pos =
                 MenuItem::with_id(app, "reset_pos", "Reset Position & Size", true, None::<&str>)?;
+            let all_desktops_item = CheckMenuItem::with_id(
+                app,
+                "toggle_all_desktops",
+                "Show on All Desktops",
+                true,
+                init_all_desktops,
+                None::<&str>,
+            )?;
 
             let autostart_item = CheckMenuItem::with_id(
                 app,
@@ -676,6 +939,9 @@ pub fn run() {
                 let st = app.state::<AppState>();
                 if let Ok(mut g) = st.move_item.lock() {
                     *g = Some(move_item.clone());
+                }
+                if let Ok(mut g) = st.all_desktops_item.lock() {
+                    *g = Some(all_desktops_item.clone());
                 }
                 if let Ok(mut g) = st.autostart_item.lock() {
                     *g = Some(autostart_item.clone());
@@ -705,6 +971,7 @@ pub fn run() {
                     &sep1,
                     &toggle_hud,
                     &move_item,
+                    &all_desktops_item,
                     &reset_pos,
                     &sep2,
                     &autostart_item,
@@ -782,6 +1049,29 @@ pub fn run() {
                             }
                             emit_tray_cmd(app, json!({"type": "move_unlocked", "value": next}));
                         }
+                        "toggle_all_desktops" => {
+                            let st = app.state::<AppState>();
+                            let next = !st.all_desktops.load(Ordering::Relaxed);
+                            st.all_desktops.store(next, Ordering::Relaxed);
+                            write_all_desktops_pref(next);
+                            if let Ok(g) = st.all_desktops_item.lock() {
+                                if let Some(item) = g.as_ref() {
+                                    let _ = item.set_checked(next);
+                                }
+                            }
+                            if let Some(win) = app.get_webview_window("main") {
+                                apply_all_desktops_setting(&win, next);
+                                if next {
+                                    let _ = win.emit("window:visibility", json!({ "visible": true }));
+                                }
+                            }
+                            let msg = if next {
+                                "모든 가상 데스크톱에 표시하도록 설정했습니다."
+                            } else {
+                                "현재 가상 데스크톱에만 표시하도록 설정했습니다."
+                            };
+                            emit_tray_cmd(app, json!({"type": "notify", "text": msg}));
+                        }
                         "reset_pos" => {
                             if let Some(win) = app.get_webview_window("main") {
                                 let _ = win.set_size(Size::Logical(LogicalSize::new(420.0, 540.0)));
@@ -832,8 +1122,8 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // 4. Start global Win32 cursor gaze & per-pixel click-through poller + skins folder watcher
-            spawn_global_cursor_poller(app_handle.clone());
+            // 4. Start adaptive Win32 cursor gaze & virtual-desktop poller + OS-native skins watcher
+            spawn_global_cursor_poller(app_handle.clone(), poller_hub, poller_all_desktops);
             spawn_skins_watcher(app_handle, watcher_skins_fp);
 
             Ok(())
