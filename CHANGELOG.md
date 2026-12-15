@@ -2,6 +2,13 @@
 
 All notable changes to Mecha-Shark Companion are documented in this file.
 
+## v1.2.1
+
+### Localization, Controls & Documentation
+- Added an English / Korean (`EN` / `한국어`) language selector in both the HUD and System Tray (default: English), translating all menus, sliders, `waiting` fallback bubble, test speech bubbles, and tray notifications across both the WebGL2/Tauri and pure-Rust `wgpu` apps.
+- Added a collapsible **Controls & Shortcuts** guide near the top of the HUD for quick reference without cluttering the overlay.
+- Added a minimal GitHub cover banner (`assets/cover.png`), cleaned up `README.md` (English), and added `README.ko.md` (Korean).
+
 ## v1.2.0
 
 ### Pure-Rust `wgpu` Native Overlay (`native/`)

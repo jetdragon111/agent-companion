@@ -313,6 +313,58 @@ details.panel-collapsible {
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.024);
   padding: 8px 10px;
+}
+
+.lang-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(140, 190, 220, 0.12);
+}
+
+.lang-pills {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.lang-pills .mini-btn.active {
+  color: #ffffff;
+  border-color: rgba(44, 230, 255, 0.7);
+  background: rgba(44, 230, 255, 0.2);
+}
+
+.controls-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+  color: #cfe4f5;
+  margin-top: 2px;
+}
+
+.ctrl-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.ctrl-key {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10px;
+  color: #8bf6ff;
+  background: rgba(44, 230, 255, 0.11);
+  border: 1px solid rgba(44, 230, 255, 0.28);
+  border-radius: 5px;
+  padding: 1px 5px;
+  white-space: nowrap;
+}
+
+.ctrl-desc {
+  color: var(--text-muted);
+  text-align: right;
+}
   gap: 0;
 }
 

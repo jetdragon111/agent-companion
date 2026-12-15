@@ -21,6 +21,7 @@ pub struct UserPrefs {
     pub window_size: Option<[u32; 2]>,
     pub all_desktops: bool,
     pub active_variant: String,
+    pub lang: String,
 }
 
 impl Default for UserPrefs {
@@ -37,6 +38,7 @@ impl Default for UserPrefs {
             window_size: None,
             all_desktops: false,
             active_variant: "standard".to_string(),
+            lang: "en".to_string(),
         }
     }
 }
@@ -392,10 +394,10 @@ pub fn set_autostart_enabled(enable: bool) -> Result<String, String> {
         let val = format!("\"{}\"", exe.to_string_lossy());
         run.set_value("MechaSharkCompanion", &val)
             .map_err(|e| e.to_string())?;
-        Ok("Windows 시작 시 자동 실행을 켰습니다.".to_string())
+        Ok("enabled".to_string())
     } else {
         let _ = run.delete_value("MechaSharkCompanion");
-        Ok("Windows 시작 시 자동 실행을 껐습니다.".to_string())
+        Ok("disabled".to_string())
     }
 }
 

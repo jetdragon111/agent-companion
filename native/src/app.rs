@@ -96,6 +96,10 @@ fn build_tray(prefs: &UserPrefs, skins: &[ExternalSkin]) -> Option<TrayBundle> {
     let _ = sub_fps.append(&MenuItem::with_id("fps_60", "60 fps Smooth", true, None));
     let _ = sub_fps.append(&MenuItem::with_id("fps_30", "30 fps Eco", true, None));
 
+    let sub_lang = Submenu::new("Language", true);
+    let _ = sub_lang.append(&MenuItem::with_id("lang_en", "English", true, None));
+    let _ = sub_lang.append(&MenuItem::with_id("lang_ko", "한국어", true, None));
+
     let toggle_hud = MenuItem::with_id("toggle_hud", "Toggle HUD (H)", true, None);
     let move_item = CheckMenuItem::with_id("toggle_move", "Unlock Move & Resize", true, false, None);
     let all_desktops_item = CheckMenuItem::with_id(
@@ -128,6 +132,7 @@ fn build_tray(prefs: &UserPrefs, skins: &[ExternalSkin]) -> Option<TrayBundle> {
     let _ = menu.append(&sub_cam);
     let _ = menu.append(&sub_sfx);
     let _ = menu.append(&sub_fps);
+    let _ = menu.append(&sub_lang);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&toggle_hud);
     let _ = menu.append(&move_item);
@@ -235,6 +240,7 @@ impl NativeApp {
         let rig = RigController::new(manifest);
 
         let mut ui_state = UiState::default();
+        ui_state.lang = if prefs.lang.eq_ignore_ascii_case("ko") { "ko".to_string() } else { "en".to_string() };
         ui_state.current_cam = prefs.camera_preset.clone();
         ui_state.sfx_mode = sfx_mode;
         ui_state.sfx_volume = prefs.sfx_volume;
@@ -320,7 +326,11 @@ impl NativeApp {
         } else if !bubble.trim().is_empty() {
             vec![bubble.trim().to_string()]
         } else if key == "waiting" {
-            vec!["이대로 진행할까요? 확인을 기다리고 있어요!".to_string()]
+            if self.ui_state.lang == "ko" {
+                vec!["이대로 진행할까요? 확인을 기다리고 있어요!".to_string()]
+            } else {
+                vec!["Ready to proceed? Waiting for your confirmation!".to_string()]
+            }
         } else {
             Vec::new()
         };
@@ -378,8 +388,13 @@ impl NativeApp {
         };
         if !ok {
             if variant_id != "standard" {
+                let msg = if self.ui_state.lang == "ko" {
+                    "선택한 스킨 에셋을 불러올 수 없습니다."
+                } else {
+                    "Could not load the selected skin assets."
+                };
                 self.ui_state.bubbles.push_single(
-                    "선택한 스킨 에셋을 불러올 수 없습니다.",
+                    msg,
                     egui::Color32::from_rgb(250, 180, 50),
                     true,
                     false,
@@ -505,6 +520,12 @@ impl NativeApp {
 
     fn handle_ui_action(&mut self, act: UiAction) {
         match act {
+            UiAction::SetLang(l) => {
+                let norm = if l.eq_ignore_ascii_case("ko") { "ko" } else { "en" };
+                self.ui_state.lang = norm.to_string();
+                self.prefs.lang = norm.to_string();
+                save_prefs(&self.prefs);
+            }
             UiAction::SetState(st, force) => self.apply_state(&st, "", "", force, &[]),
             UiAction::TriggerBlink => {
                 self.bump_activity();
@@ -514,8 +535,13 @@ impl NativeApp {
             UiAction::ReloadSkins => {
                 self.sync_external_skins(None);
                 let n = self.external_skins.len();
+                let msg = if self.ui_state.lang == "ko" {
+                    format!("스킨 {n}개 감지됨")
+                } else {
+                    format!("{n} skin(s) detected")
+                };
                 self.ui_state.bubbles.push_single(
-                    &format!("스킨 {n}개 감지됨"),
+                    &msg,
                     egui::Color32::from_rgb(56, 210, 255),
                     true,
                     false,
@@ -563,10 +589,17 @@ impl NativeApp {
                     self.rig.state_name.clone()
                 };
                 self.ui_state.bubbles.clear_dedup();
-                let msgs = vec![
-                    "안녕하세요! 메카-샤크 데스크톱 컴패니언입니다. 클릭하거나 쓰다듬어 보세요!".to_string(),
-                    "Hi! I'm Mecha-Shark, your interactive desktop companion. Try poking or petting me!".to_string(),
-                ];
+                let msgs = if self.ui_state.lang == "ko" {
+                    vec![
+                        "안녕하세요! 메카-샤크 데스크톱 컴패니언입니다.".to_string(),
+                        "클릭하거나 쓰다듬어 보시고, H 키로 설정을 열어보세요!".to_string(),
+                    ]
+                } else {
+                    vec![
+                        "Hi! I'm Mecha-Shark, your interactive desktop companion.".to_string(),
+                        "Try poking or petting me, or press H to open controls!".to_string(),
+                    ]
+                };
                 self.apply_state("responding", "intro", "", true, &msgs);
                 self.bubble_test_return = Some((Instant::now() + Duration::from_millis(6800), prev));
             }
@@ -637,6 +670,8 @@ impl NativeApp {
             "sfx_all" => self.handle_ui_action(UiAction::SetSfxMode(SfxMode::All)),
             "fps_30" => self.handle_ui_action(UiAction::SetFpsCap(30)),
             "fps_60" => self.handle_ui_action(UiAction::SetFpsCap(60)),
+            "lang_en" => self.handle_ui_action(UiAction::SetLang("en".to_string())),
+            "lang_ko" => self.handle_ui_action(UiAction::SetLang("ko".to_string())),
             "toggle_hud" => {
                 self.bump_activity();
                 self.ui_state.hud_open = !self.ui_state.hud_open;
@@ -656,10 +691,12 @@ impl NativeApp {
                 if next {
                     self.desktop_visible = true;
                 }
-                let msg = if next {
-                    "모든 가상 데스크톱에 표시하도록 설정했습니다."
-                } else {
-                    "현재 가상 데스크톱에만 표시하도록 설정했습니다."
+                let ko = self.ui_state.lang == "ko";
+                let msg = match (ko, next) {
+                    (true, true) => "모든 가상 데스크톱에 표시하도록 설정했습니다.",
+                    (true, false) => "현재 가상 데스크톱에만 표시하도록 설정했습니다.",
+                    (false, true) => "Now visible on all virtual desktops.",
+                    (false, false) => "Confined to the current virtual desktop.",
                 };
                 self.ui_state.bubbles.push_single(msg, egui::Color32::from_rgb(56, 210, 255), true, false, 4.0);
             }
@@ -673,9 +710,19 @@ impl NativeApp {
             }
             "toggle_autostart" => {
                 let next = !is_autostart_enabled();
+                let ko = self.ui_state.lang == "ko";
                 let msg = match set_autostart_enabled(next) {
-                    Ok(m) => m,
-                    Err(e) => format!("자동 실행 설정 실패: {e}"),
+                    Ok(_) => match (ko, next) {
+                        (true, true) => "Windows 시작 시 자동 실행을 켰습니다.".to_string(),
+                        (true, false) => "Windows 시작 시 자동 실행을 껐습니다.".to_string(),
+                        (false, true) => "Enabled Start with Windows.".to_string(),
+                        (false, false) => "Disabled Start with Windows.".to_string(),
+                    },
+                    Err(e) => if ko {
+                        format!("자동 실행 설정 실패: {e}")
+                    } else {
+                        format!("Autostart update failed: {e}")
+                    },
                 };
                 if let Some(ref tray) = self.tray {
                     tray.autostart_item.set_checked(is_autostart_enabled());
@@ -683,6 +730,7 @@ impl NativeApp {
                 self.ui_state.bubbles.push_single(&msg, egui::Color32::from_rgb(56, 210, 255), true, false, 4.0);
             }
             "toggle_hook" => {
+                let ko = self.ui_state.lang == "ko";
                 let res = if hook::is_global_hook_installed() {
                     hook::uninstall_global_hook()
                 } else {
@@ -690,7 +738,11 @@ impl NativeApp {
                 };
                 let msg = match res {
                     Ok(m) => m,
-                    Err(e) => format!("훅 설정 실패: {e}"),
+                    Err(e) => if ko {
+                        format!("훅 설정 실패: {e}")
+                    } else {
+                        format!("Hook setup failed: {e}")
+                    },
                 };
                 if let Some(ref tray) = self.tray {
                     tray.hook_item.set_checked(hook::is_global_hook_installed());

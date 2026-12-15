@@ -52,6 +52,7 @@ struct AppState {
     hub: Arc<StateHub>,
     move_unlocked: Arc<AtomicBool>,
     all_desktops: Arc<AtomicBool>,
+    lang_ko: Arc<AtomicBool>,
     allow_exit: Arc<AtomicBool>,
     last_skins_fp: Arc<Mutex<String>>,
     move_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
@@ -130,6 +131,28 @@ fn write_all_desktops_pref(enabled: bool) {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join("all_desktops.txt"), if enabled { "1\n" } else { "0\n" });
     }
+}
+
+fn read_lang_ko_pref() -> bool {
+    let Some(dir) = app_data_dir() else {
+        return false;
+    };
+    let raw = std::fs::read_to_string(dir.join("lang.txt")).unwrap_or_default();
+    raw.trim().eq_ignore_ascii_case("ko")
+}
+
+fn write_lang_ko_pref(is_ko: bool) {
+    if let Some(dir) = app_data_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("lang.txt"), if is_ko { "ko\n" } else { "en\n" });
+    }
+}
+
+#[tauri::command]
+fn set_language(state: State<'_, AppState>, lang: String) {
+    let is_ko = lang.eq_ignore_ascii_case("ko");
+    state.lang_ko.store(is_ko, Ordering::Relaxed);
+    write_lang_ko_pref(is_ko);
 }
 
 fn apply_all_desktops_setting(win: &WebviewWindow, enabled: bool) {
@@ -561,10 +584,10 @@ fn set_autostart_enabled(enable: bool) -> Result<String, String> {
         let val = format!("\"{}\"", exe.to_string_lossy());
         run.set_value("MechaSharkCompanion", &val)
             .map_err(|e| e.to_string())?;
-        Ok("Windows 시작 시 자동 실행을 켰습니다.".to_string())
+        Ok("enabled".to_string())
     } else {
         let _ = run.delete_value("MechaSharkCompanion");
-        Ok("Windows 시작 시 자동 실행을 껐습니다.".to_string())
+        Ok("disabled".to_string())
     }
 }
 
@@ -753,6 +776,7 @@ pub fn run() {
     let hub = StateHub::new();
     let move_unlocked = Arc::new(AtomicBool::new(false));
     let all_desktops = Arc::new(AtomicBool::new(read_all_desktops_pref()));
+    let lang_ko = Arc::new(AtomicBool::new(read_lang_ko_pref()));
     let setup_all_desktops = Arc::clone(&all_desktops);
     let poller_all_desktops = Arc::clone(&all_desktops);
     let poller_hub = Arc::clone(&hub);
@@ -767,6 +791,7 @@ pub fn run() {
             hub: Arc::clone(&hub),
             move_unlocked: Arc::clone(&move_unlocked),
             all_desktops: Arc::clone(&all_desktops),
+            lang_ko: Arc::clone(&lang_ko),
             allow_exit: Arc::clone(&allow_exit),
             last_skins_fp,
             move_item: Mutex::new(None),
@@ -811,6 +836,7 @@ pub fn run() {
             set_active_skin,
             open_skins_folder,
             reload_skins,
+            set_language,
             log_frontend_event,
             quit_app
         ])
@@ -896,6 +922,10 @@ pub fn run() {
             let fps_30 = MenuItem::with_id(app, "fps_30", "30 fps Eco", true, None::<&str>)?;
             let sub_fps = Submenu::with_items(app, "Performance", true, &[&fps_60, &fps_30])?;
 
+            let lang_en = MenuItem::with_id(app, "lang_en", "English", true, None::<&str>)?;
+            let lang_ko_item = MenuItem::with_id(app, "lang_ko", "한국어", true, None::<&str>)?;
+            let sub_lang = Submenu::with_items(app, "Language", true, &[&lang_en, &lang_ko_item])?;
+
             let toggle_hud = MenuItem::with_id(app, "toggle_hud", "Toggle HUD (H)", true, None::<&str>)?;
             let move_item = CheckMenuItem::with_id(
                 app,
@@ -968,6 +998,7 @@ pub fn run() {
                     &sub_cam,
                     &sub_sfx,
                     &sub_fps,
+                    &sub_lang,
                     &sep1,
                     &toggle_hud,
                     &move_item,
@@ -1013,16 +1044,26 @@ pub fn run() {
                     match id {
                         "skins_reload" => {
                             let found = refresh_external_skins(app, None);
-                            emit_tray_cmd(
-                                app,
-                                json!({
-                                    "type": "notify",
-                                    "text": format!("스킨 {}개 감지됨", found.len())
-                                }),
-                            );
+                            let is_ko = app.state::<AppState>().lang_ko.load(Ordering::Relaxed);
+                            let text = if is_ko {
+                                format!("스킨 {}개 감지됨", found.len())
+                            } else {
+                                format!("{} skin(s) detected", found.len())
+                            };
+                            emit_tray_cmd(app, json!({ "type": "notify", "text": text }));
                         }
                         "skins_open" => {
                             let _ = open_skins_folder();
+                        }
+                        "lang_en" => {
+                            app.state::<AppState>().lang_ko.store(false, Ordering::Relaxed);
+                            write_lang_ko_pref(false);
+                            emit_tray_cmd(app, json!({"type": "lang", "value": "en"}));
+                        }
+                        "lang_ko" => {
+                            app.state::<AppState>().lang_ko.store(true, Ordering::Relaxed);
+                            write_lang_ko_pref(true);
+                            emit_tray_cmd(app, json!({"type": "lang", "value": "ko"}));
                         }
                         "cam_full" => emit_tray_cmd(app, json!({"type": "camera", "value": "full"})),
                         "cam_upper" => emit_tray_cmd(app, json!({"type": "camera", "value": "upper"})),
@@ -1065,10 +1106,12 @@ pub fn run() {
                                     let _ = win.emit("window:visibility", json!({ "visible": true }));
                                 }
                             }
-                            let msg = if next {
-                                "모든 가상 데스크톱에 표시하도록 설정했습니다."
-                            } else {
-                                "현재 가상 데스크톱에만 표시하도록 설정했습니다."
+                            let is_ko = st.lang_ko.load(Ordering::Relaxed);
+                            let msg = match (is_ko, next) {
+                                (true, true) => "모든 가상 데스크톱에 표시하도록 설정했습니다.",
+                                (true, false) => "현재 가상 데스크톱에만 표시하도록 설정했습니다.",
+                                (false, true) => "Now visible on all virtual desktops.",
+                                (false, false) => "Confined to the current virtual desktop.",
                             };
                             emit_tray_cmd(app, json!({"type": "notify", "text": msg}));
                         }
@@ -1081,9 +1124,19 @@ pub fn run() {
                         }
                         "toggle_autostart" => {
                             let next = !is_autostart_enabled();
+                            let is_ko = app.state::<AppState>().lang_ko.load(Ordering::Relaxed);
                             let msg = match set_autostart_enabled(next) {
-                                Ok(m) => m,
-                                Err(e) => format!("자동 실행 설정 실패: {e}"),
+                                Ok(_) => match (is_ko, next) {
+                                    (true, true) => "Windows 시작 시 자동 실행을 켰습니다.".to_string(),
+                                    (true, false) => "Windows 시작 시 자동 실행을 껐습니다.".to_string(),
+                                    (false, true) => "Enabled Start with Windows.".to_string(),
+                                    (false, false) => "Disabled Start with Windows.".to_string(),
+                                },
+                                Err(e) => if is_ko {
+                                    format!("자동 실행 설정 실패: {e}")
+                                } else {
+                                    format!("Autostart update failed: {e}")
+                                },
                             };
                             let st = app.state::<AppState>();
                             if let Ok(g) = st.autostart_item.lock() {
@@ -1095,6 +1148,7 @@ pub fn run() {
                         }
                         "toggle_hook" => {
                             let installed = hook::is_global_hook_installed();
+                            let is_ko = app.state::<AppState>().lang_ko.load(Ordering::Relaxed);
                             let res = if installed {
                                 hook::uninstall_global_hook()
                             } else {
@@ -1102,7 +1156,11 @@ pub fn run() {
                             };
                             let msg = match res {
                                 Ok(m) => m,
-                                Err(e) => format!("훅 설정 실패: {e}"),
+                                Err(e) => if is_ko {
+                                    format!("훅 설정 실패: {e}")
+                                } else {
+                                    format!("Hook setup failed: {e}")
+                                },
                             };
                             let st = app.state::<AppState>();
                             if let Ok(g) = st.hook_item.lock() {

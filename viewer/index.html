@@ -16,7 +16,7 @@
 
   <div class="bubble-stack" id="bubbleStack"></div>
   <div class="move-banner" id="moveBanner" title="Drag to move window, drag edges/corners to resize, press Esc to lock">
-    <span>MOVE / RESIZE: Drag body or corners (Esc to lock)</span>
+    <span id="moveBannerText">MOVE / RESIZE: Drag body or corners (Esc to lock)</span>
   </div>
   <div class="resize-handle" data-dir="North"></div>
   <div class="resize-handle" data-dir="South"></div>
@@ -38,21 +38,45 @@
   <button class="hud-toggle" id="hudToggle" title="Toggle HUD (H)">⚙</button>
 
   <aside class="panel" id="controlPanel">
+    <div class="lang-bar">
+      <span class="section-title" data-i18n="langTitle">Language</span>
+      <div class="lang-pills">
+        <button class="mini-btn active" data-lang="en">EN</button>
+        <button class="mini-btn" data-lang="ko">한국어</button>
+      </div>
+    </div>
+
     <div class="panel-section">
       <div class="section-title">
-        <span>Antigravity State</span>
-        <button class="mini-btn" id="btnBlink">Blink</button>
+        <span data-i18n="secState">Antigravity State</span>
+        <button class="mini-btn" id="btnBlink" data-i18n="btnBlink">Blink</button>
       </div>
       <div class="btn-row rest-state-row" id="restStateButtons"></div>
       <div class="btn-grid" id="stateButtons"></div>
     </div>
 
+    <details class="panel-section panel-collapsible" id="secControls">
+      <summary class="section-title collapsible-head">
+        <span data-i18n="secControls">Controls &amp; Shortcuts</span>
+        <span class="chevron" aria-hidden="true">▸</span>
+      </summary>
+      <div class="collapsible-body">
+        <div class="controls-list">
+          <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlClickKey">Click / Drag</span><span class="ctrl-desc" data-i18n="ctrlClickDesc">Poke, rub, or pet</span></div>
+          <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlPanKey">Right / Ctrl+Drag</span><span class="ctrl-desc" data-i18n="ctrlPanDesc">Pan viewpoint</span></div>
+          <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlZoomKey">Scroll</span><span class="ctrl-desc" data-i18n="ctrlZoomDesc">Zoom viewpoint</span></div>
+          <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlMoveKey">Shift / Alt+Drag</span><span class="ctrl-desc" data-i18n="ctrlMoveDesc">Move window</span></div>
+          <div class="ctrl-row"><span class="ctrl-key">H · 1-9 · Esc</span><span class="ctrl-desc" data-i18n="ctrlKeysDesc">HUD · States · Lock</span></div>
+        </div>
+      </div>
+    </details>
+
     <div class="panel-section">
       <div class="section-title">
-        <span>Character Variant</span>
+        <span data-i18n="secVariant">Character Variant</span>
         <div style="display:flex;gap:4px">
           <button class="mini-btn" id="btnReloadSkins" title="Scan for installed skin packs">↻</button>
-          <button class="mini-btn" id="btnOpenSkins" title="Open Skins Folder">Folder</button>
+          <button class="mini-btn" id="btnOpenSkins" title="Open Skins Folder" data-i18n="btnFolder">Folder</button>
         </div>
       </div>
       <div class="toggle-row" id="variantButtons"></div>
@@ -60,130 +84,126 @@
 
     <div class="panel-section">
       <div class="section-title">
-        <span>Camera Framing</span>
-        <button class="mini-btn" id="btnResetView" title="Reset camera pan and zoom">Reset</button>
+        <span data-i18n="secCamera">Camera Framing</span>
+        <button class="mini-btn" id="btnResetView" title="Reset camera pan and zoom" data-i18n="btnReset">Reset</button>
       </div>
       <div class="btn-row" id="cameraButtons"></div>
       <div class="toggle-row">
-        <button class="chip" id="btnPanView" title="Toggle left-drag viewpoint panning (or use Right/Ctrl+Drag anytime)">Pan View</button>
-        <button class="chip" id="btnUnlockMove" title="Unlock overlay window move and resize">Move / Resize</button>
+        <button class="chip" id="btnPanView" title="Toggle left-drag viewpoint panning (or use Right/Ctrl+Drag anytime)" data-i18n="btnPanView">Pan View</button>
+        <button class="chip" id="btnUnlockMove" title="Unlock overlay window move and resize" data-i18n="btnMoveResize">Move / Resize</button>
       </div>
     </div>
 
     <div class="panel-section">
-      <div class="section-title"><span>Sound Effects (SFX)</span></div>
+      <div class="section-title"><span data-i18n="secSfx">Sound Effects (SFX)</span></div>
       <div class="btn-row">
-        <button class="chip" data-sfx="mute">Mute</button>
-        <button class="chip active" data-sfx="alerts">Alerts</button>
-        <button class="chip" data-sfx="all">All</button>
+        <button class="chip" data-sfx="mute" data-i18n="sfxMute">Mute</button>
+        <button class="chip active" data-sfx="alerts" data-i18n="sfxAlerts">Alerts</button>
+        <button class="chip" data-sfx="all" data-i18n="sfxAll">All</button>
       </div>
       <div class="slider-group">
-        <div class="slider-head"><span>SFX Volume</span><span id="valSfxVol">55%</span></div>
+        <div class="slider-head"><span data-i18n="slSfxVol">SFX Volume</span><span id="valSfxVol">55%</span></div>
         <input type="range" id="slSfxVol" min="0" max="1" step="0.05" value="0.55" />
       </div>
     </div>
 
     <details class="panel-section panel-collapsible" id="secDisplayPerf">
       <summary class="section-title collapsible-head">
-        <span>Backdrop &amp; Performance</span>
+        <span data-i18n="secDisplayPerf">Backdrop &amp; Performance</span>
         <span class="chevron" aria-hidden="true">▸</span>
       </summary>
       <div class="collapsible-body">
         <div class="toggle-row">
-          <button class="chip active" data-bg="studio">Studio</button>
-          <button class="chip" data-bg="checker">Alpha Grid</button>
-          <button class="chip" data-bg="transparent">Transparent</button>
+          <button class="chip active" data-bg="studio" data-i18n="bgStudio">Studio</button>
+          <button class="chip" data-bg="checker" data-i18n="bgChecker">Alpha Grid</button>
+          <button class="chip" data-bg="transparent" data-i18n="bgTransparent">Transparent</button>
         </div>
         <div class="toggle-row">
-          <button class="chip active" data-fps="60">60 fps</button>
-          <button class="chip" data-fps="30">30 fps Eco</button>
+          <button class="chip active" data-fps="60" data-i18n="fps60">60 fps</button>
+          <button class="chip" data-fps="30" data-i18n="fps30">30 fps Eco</button>
         </div>
       </div>
     </details>
 
     <details class="panel-section panel-collapsible" id="secCompanionTests">
       <summary class="section-title collapsible-head">
-        <span>Companion Tests</span>
+        <span data-i18n="secTests">Companion Tests</span>
         <span class="chevron" aria-hidden="true">▸</span>
       </summary>
       <div class="collapsible-body">
         <div class="btn-row">
-          <button class="chip" id="btnTestBubble" title="Trigger one-shot sample speech bubble">Bubble ▶</button>
-          <button class="chip" id="btnTestHeat1" title="Toggle Tier 1 mild overheat steam (10m)">Heat T1</button>
-          <button class="chip" id="btnTestHeat2" title="Toggle Tier 2 medium overheat + sparks (30m)">Heat T2</button>
+          <button class="chip" id="btnTestBubble" title="Trigger one-shot sample speech bubble" data-i18n="btnBubble">Bubble ▶</button>
+          <button class="chip" id="btnTestHeat1" title="Toggle Tier 1 mild overheat steam (10m)" data-i18n="btnHeat1">Heat T1</button>
+          <button class="chip" id="btnTestHeat2" title="Toggle Tier 2 medium overheat + sparks (30m)" data-i18n="btnHeat2">Heat T2</button>
         </div>
       </div>
     </details>
 
     <details class="panel-section panel-collapsible" id="secManualRig">
       <summary class="section-title collapsible-head">
-        <span>Manual Rig Overrides</span>
+        <span data-i18n="secManualRig">Manual Rig Overrides</span>
         <span class="chevron" aria-hidden="true">▸</span>
       </summary>
       <div class="collapsible-body">
         <div class="collapsible-actions">
-          <span class="sub-hint">Fine-tune pose &amp; suit shader</span>
-          <button class="mini-btn" id="btnAutoReset">Auto Reset</button>
+          <span class="sub-hint" data-i18n="subHintRig">Fine-tune pose &amp; suit shader</span>
+          <button class="mini-btn" id="btnAutoReset" data-i18n="btnAutoReset">Auto Reset</button>
         </div>
 
         <div class="slider-group">
-          <div class="slider-head"><span>Gaze X</span><span id="valGazeX">auto</span></div>
+          <div class="slider-head"><span data-i18n="slGazeX">Gaze X</span><span id="valGazeX">auto</span></div>
           <input type="range" id="slGazeX" min="-1" max="1" step="0.02" value="0" />
         </div>
 
         <div class="slider-group">
-          <div class="slider-head"><span>Gaze Y</span><span id="valGazeY">auto</span></div>
+          <div class="slider-head"><span data-i18n="slGazeY">Gaze Y</span><span id="valGazeY">auto</span></div>
           <input type="range" id="slGazeY" min="-1" max="1" step="0.02" value="0" />
         </div>
 
         <div class="slider-group">
-          <div class="slider-head"><span>Blink</span><span id="valBlink">auto</span></div>
+          <div class="slider-head"><span data-i18n="slBlink">Blink</span><span id="valBlink">auto</span></div>
           <input type="range" id="slBlink" min="0" max="1" step="0.02" value="0" />
         </div>
 
         <div class="slider-group">
-          <div class="slider-head"><span>Jaw Open</span><span id="valJaw">auto</span></div>
+          <div class="slider-head"><span data-i18n="slJaw">Jaw Open</span><span id="valJaw">auto</span></div>
           <input type="range" id="slJaw" min="0" max="1" step="0.02" value="0" />
         </div>
 
         <div class="slider-group">
-          <div class="slider-head"><span>Brow Angle</span><span id="valBrow">auto</span></div>
+          <div class="slider-head"><span data-i18n="slBrow">Brow Angle</span><span id="valBrow">auto</span></div>
           <input type="range" id="slBrow" min="-1" max="1" step="0.02" value="0" />
         </div>
 
         <div class="slider-group">
-          <div class="slider-head"><span>Head Tilt</span><span id="valTilt">auto</span></div>
+          <div class="slider-head"><span data-i18n="slTilt">Head Tilt</span><span id="valTilt">auto</span></div>
           <input type="range" id="slTilt" min="-0.22" max="0.22" step="0.005" value="0" />
         </div>
 
         <div class="slider-group">
-          <div class="slider-head"><span>Physics Strength</span><span id="valPhys">1.00</span></div>
+          <div class="slider-head"><span data-i18n="slPhys">Physics Strength</span><span id="valPhys">1.00</span></div>
           <input type="range" id="slPhys" min="0" max="1.6" step="0.05" value="1" />
         </div>
 
         <div class="slider-group">
-          <div class="slider-head"><span>Eye Glow</span><span id="valGlow">1.00</span></div>
+          <div class="slider-head"><span data-i18n="slGlow">Eye Glow</span><span id="valGlow">1.00</span></div>
           <input type="range" id="slGlow" min="0.4" max="2.0" step="0.05" value="1" />
         </div>
 
         <div class="slider-group">
-          <div class="slider-head"><span>Suit Soften</span><span id="valSuitSmooth">78%</span></div>
+          <div class="slider-head"><span data-i18n="slSuitSmooth">Suit Soften</span><span id="valSuitSmooth">78%</span></div>
           <input type="range" id="slSuitSmooth" min="0" max="1" step="0.02" value="0.78" />
         </div>
 
         <div class="slider-group">
-          <div class="slider-head"><span>Suit Pattern</span><span id="valSuitPattern">65%</span></div>
+          <div class="slider-head"><span data-i18n="slSuitPattern">Suit Pattern</span><span id="valSuitPattern">65%</span></div>
           <input type="range" id="slSuitPattern" min="0" max="1" step="0.02" value="0.65" />
         </div>
       </div>
     </details>
 
-    <div class="hint">
-      Click/drag to poke/rub/pet. <b>Right-drag</b> or <b>Ctrl+drag</b> to pan viewpoint, <b>scroll</b> to zoom. <b>Shift+drag</b> moves window. Press <b>H</b> for HUD, <b>1–9</b> for states.
-    </div>
-
     <div class="panel-footer">
-      <button class="chip danger-btn" id="btnQuitApp" title="Exit Mecha-Shark Companion">Quit App</button>
+      <button class="chip danger-btn" id="btnQuitApp" title="Exit Mecha-Shark Companion" data-i18n="btnQuit">Quit App</button>
     </div>
   </aside>
 
@@ -276,6 +296,165 @@
       const unlockAudio = () => sfx.unlock();
       window.addEventListener("pointerdown", unlockAudio, { once: true });
       window.addEventListener("keydown", unlockAudio, { once: true });
+
+      // UI localization (default: English; switchable EN / KO and synced with Tauri tray)
+      const I18N = {
+        en: {
+          langTitle: "Language",
+          secState: "Antigravity State",
+          btnBlink: "Blink",
+          secControls: "Controls & Shortcuts",
+          ctrlClickKey: "Click / Drag",
+          ctrlClickDesc: "Poke, rub, or pet",
+          ctrlPanKey: "Right / Ctrl+Drag",
+          ctrlPanDesc: "Pan viewpoint",
+          ctrlZoomKey: "Scroll",
+          ctrlZoomDesc: "Zoom viewpoint",
+          ctrlMoveKey: "Shift / Alt+Drag",
+          ctrlMoveDesc: "Move window",
+          ctrlKeysDesc: "HUD · States · Lock",
+          secVariant: "Character Variant",
+          btnFolder: "Folder",
+          secCamera: "Camera Framing",
+          btnReset: "Reset",
+          btnPanView: "Pan View",
+          btnMoveResize: "Move / Resize",
+          secSfx: "Sound Effects (SFX)",
+          sfxMute: "Mute",
+          sfxAlerts: "Alerts",
+          sfxAll: "All",
+          slSfxVol: "SFX Volume",
+          secDisplayPerf: "Backdrop & Performance",
+          bgStudio: "Studio",
+          bgChecker: "Alpha Grid",
+          bgTransparent: "Transparent",
+          fps60: "60 fps",
+          fps30: "30 fps Eco",
+          secTests: "Companion Tests",
+          btnBubble: "Bubble ▶",
+          btnHeat1: "Heat T1",
+          btnHeat2: "Heat T2",
+          secManualRig: "Manual Rig Overrides",
+          subHintRig: "Fine-tune pose & suit shader",
+          btnAutoReset: "Auto Reset",
+          slGazeX: "Gaze X",
+          slGazeY: "Gaze Y",
+          slBlink: "Blink",
+          slJaw: "Jaw Open",
+          slBrow: "Brow Angle",
+          slTilt: "Head Tilt",
+          slPhys: "Physics Strength",
+          slGlow: "Eye Glow",
+          slSuitSmooth: "Suit Soften",
+          slSuitPattern: "Suit Pattern",
+          btnQuit: "Quit App",
+          moveBanner: "MOVE / RESIZE: Drag body or corners (Esc to lock)",
+          waitingDefault: "Ready to proceed? Waiting for your confirmation!",
+          skinMissing: "Could not load the selected skin assets.",
+          skinsFound: (n) => `${n} skin(s) detected`,
+          testBubbles: [
+            "Hi! I'm Mecha-Shark, your interactive desktop companion.",
+            "Try poking or petting me, or press H to open controls!",
+          ],
+          states: {
+            idle: "Idle",
+            drowsy: "Drowsy",
+            sleeping: "Sleeping",
+            thinking: "Thinking",
+            working: "Working",
+            waiting: "Waiting",
+            responding: "Responding",
+            done: "Done",
+            error: "Error",
+          },
+          cameras: {
+            full: "Full Body",
+            upper: "Upper Body",
+            face: "Face Focus",
+          },
+        },
+        ko: {
+          langTitle: "언어",
+          secState: "Antigravity 상태",
+          btnBlink: "깜빡임",
+          secControls: "조작법 및 단축키",
+          ctrlClickKey: "클릭 / 드래그",
+          ctrlClickDesc: "찌르기 · 문지르기 · 쓰다듬기",
+          ctrlPanKey: "우클릭 / Ctrl+드래그",
+          ctrlPanDesc: "시점 이동 (팬)",
+          ctrlZoomKey: "마우스 휠",
+          ctrlZoomDesc: "확대 / 축소",
+          ctrlMoveKey: "Shift / Alt+드래그",
+          ctrlMoveDesc: "창 위치 이동",
+          ctrlKeysDesc: "HUD · 상태 전환 · 잠금",
+          secVariant: "캐릭터 스킨",
+          btnFolder: "폴더",
+          secCamera: "카메라 구도",
+          btnReset: "초기화",
+          btnPanView: "시점 이동",
+          btnMoveResize: "창 이동/크기",
+          secSfx: "효과음 (SFX)",
+          sfxMute: "음소거",
+          sfxAlerts: "알림만",
+          sfxAll: "전체",
+          slSfxVol: "효과음 볼륨",
+          secDisplayPerf: "배경 및 성능",
+          bgStudio: "스튜디오",
+          bgChecker: "체커보드",
+          bgTransparent: "투명 배경",
+          fps60: "60 fps",
+          fps30: "30 fps 절전",
+          secTests: "테스트 기능",
+          btnBubble: "말풍선 ▶",
+          btnHeat1: "과열 1단계",
+          btnHeat2: "과열 2단계",
+          secManualRig: "수동 리깅 조정",
+          subHintRig: "포즈 및 슈트 셰이더 미세 조정",
+          btnAutoReset: "자동 복원",
+          slGazeX: "시선 X",
+          slGazeY: "시선 Y",
+          slBlink: "눈꺼풀",
+          slJaw: "입 벌림",
+          slBrow: "눈썹 각도",
+          slTilt: "고개 기울기",
+          slPhys: "물리 강도",
+          slGlow: "눈 발광",
+          slSuitSmooth: "슈트 부드러움",
+          slSuitPattern: "슈트 패턴",
+          btnQuit: "앱 종료",
+          moveBanner: "이동 / 크기 조절: 본체나 모서리 드래그 (Esc 잠금)",
+          waitingDefault: "이대로 진행할까요? 확인을 기다리고 있어요!",
+          skinMissing: "선택한 스킨 에셋을 불러올 수 없습니다.",
+          skinsFound: (n) => `스킨 ${n}개 감지됨`,
+          testBubbles: [
+            "안녕하세요! 메카-샤크 데스크톱 컴패니언입니다.",
+            "클릭하거나 쓰다듬어 보시고, H 키로 설정을 열어보세요!",
+          ],
+          states: {
+            idle: "대기",
+            drowsy: "졸림",
+            sleeping: "수면",
+            thinking: "생각 중",
+            working: "작업 중",
+            waiting: "확인 대기",
+            responding: "응답 중",
+            done: "완료",
+            error: "오류",
+          },
+          cameras: {
+            full: "전신",
+            upper: "상반신",
+            face: "얼굴 확대",
+          },
+        },
+      };
+
+      let currentLang = "en";
+      try {
+        const savedLang = localStorage.getItem("mechaShark.lang");
+        if (savedLang === "en" || savedLang === "ko") currentLang = savedLang;
+      } catch (_) {}
+      const tr = () => I18N[currentLang] || I18N.en;
 
       let lastInteractionAt = performance.now();
       let desktopVisible = true;
@@ -511,7 +690,7 @@
         const btn = document.createElement("button");
         btn.className = "chip" + (key === "idle" ? " active" : "");
         if (STATE_TOOLTIPS[key]) btn.title = STATE_TOOLTIPS[key];
-        btn.innerHTML = `<span class="chip-dot" style="background:${rgbToCss(st.eyeColor)};box-shadow:0 0 8px ${rgbToCss(st.eyeColor)}"></span>${st.label}`;
+        btn.innerHTML = `<span class="chip-dot" style="background:${rgbToCss(st.eyeColor)};box-shadow:0 0 8px ${rgbToCss(st.eyeColor)}"></span><span class="chip-label">${st.label}</span>`;
         btn.addEventListener("click", () => {
           sfx.unlock();
           applyState(key, "", "", true);
@@ -545,7 +724,7 @@
         const res = await engine.setVariant(key, { forceReload });
         if (!res.ok) {
           if (res.reason === "asset_missing") {
-            showBubble("선택한 스킨 에셋을 불러올 수 없습니다.", {
+            showBubble(tr().skinMissing, {
               statusStyle: true,
               durationMs: 3200,
             });
@@ -584,7 +763,7 @@
         if (isTauri) {
           const list = await tauriInvoke("reload_skins", { activate: null }).catch(() => []);
           await syncExternalSkins(list);
-          showBubble(`스킨 ${(list || []).length}개 감지됨`, { statusStyle: true, durationMs: 2600 });
+          showBubble(tr().skinsFound((list || []).length), { statusStyle: true, durationMs: 2600 });
         } else if (bridgeOrigin) {
           fetch(`${bridgeOrigin}/api/skins`, { cache: "no-store" })
             .then((r) => (r.ok ? r.json() : null))
@@ -622,6 +801,40 @@
         camBtnMap.set(key, btn);
       }
 
+      function applyLanguage(lang, persist = true) {
+        currentLang = lang === "ko" ? "ko" : "en";
+        const dict = tr();
+        document.documentElement.lang = currentLang;
+        document.querySelectorAll("[data-lang]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.lang === currentLang);
+        });
+        document.querySelectorAll("[data-i18n]").forEach((el) => {
+          const val = dict[el.dataset.i18n];
+          if (typeof val === "string") el.textContent = val;
+        });
+        const bannerText = document.getElementById("moveBannerText");
+        if (bannerText) bannerText.textContent = dict.moveBanner;
+        for (const [k, btn] of stateBtnMap) {
+          const lbl = btn.querySelector(".chip-label");
+          if (lbl && dict.states[k]) lbl.textContent = dict.states[k];
+        }
+        for (const [k, btn] of camBtnMap) {
+          if (dict.cameras[k]) btn.textContent = dict.cameras[k];
+        }
+        if (persist) {
+          try {
+            localStorage.setItem("mechaShark.lang", currentLang);
+          } catch (_) {}
+          if (isTauri) {
+            tauriInvoke("set_language", { lang: currentLang }).catch(() => {});
+          }
+        }
+      }
+      document.querySelectorAll("[data-lang]").forEach((btn) => {
+        btn.addEventListener("click", () => applyLanguage(btn.dataset.lang, true));
+      });
+      applyLanguage(currentLang, false);
+
       function syncStateBadgeUi(key, detail = "") {
         if (!manifest.states[key]) return;
         for (const [k, b] of stateBtnMap) b.classList.toggle("active", k === key);
@@ -645,7 +858,7 @@
             : bubble
             ? [bubble]
             : key === "waiting"
-            ? ["이대로 진행할까요? 확인을 기다리고 있어요!"]
+            ? [tr().waitingDefault]
             : [];
 
         if (bubbleList.length > 0) {
@@ -901,16 +1114,7 @@
         lastReplyBatchSig = "";
         lastReplyBatchList = [];
         recentSentHeads.clear();
-        applyState(
-          "responding",
-          "intro",
-          "",
-          true,
-          [
-            "안녕하세요! 메카-샤크 데스크톱 컴패니언입니다. 클릭하거나 쓰다듬어 보세요!",
-            "Hi! I'm Mecha-Shark, your interactive desktop companion. Try poking or petting me!",
-          ]
-        );
+        applyState("responding", "intro", "", true, tr().testBubbles);
         bubbleTestReturnTimer = setTimeout(() => {
           bubbleTestReturnTimer = null;
           if (rig.stateName === "responding") {
@@ -1378,6 +1582,7 @@
           const cmd = ev.payload;
           if (!cmd || typeof cmd !== "object") return;
           if (cmd.type === "variant" && cmd.value) applyVariant(cmd.value);
+          else if (cmd.type === "lang" && cmd.value) applyLanguage(cmd.value, false);
           else if (cmd.type === "camera" && cmd.value) applyCamera(cmd.value);
           else if (cmd.type === "fps" && cmd.value) applyFpsCap(Number(cmd.value));
           else if (cmd.type === "sfx" && cmd.value) {

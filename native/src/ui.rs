@@ -208,6 +208,7 @@ impl BubbleManager {
 }
 
 pub enum UiAction {
+    SetLang(String),
     SetState(String, bool),
     TriggerBlink,
     SetVariant(String),
@@ -231,6 +232,7 @@ pub enum UiAction {
 }
 
 pub struct UiState {
+    pub lang: String,
     pub hud_open: bool,
     pub move_unlocked: bool,
     pub pan_view_mode: bool,
@@ -251,6 +253,7 @@ pub struct UiState {
 impl Default for UiState {
     fn default() -> Self {
         Self {
+            lang: "en".to_string(),
             hud_open: false,
             move_unlocked: false,
             pan_view_mode: false,
@@ -369,6 +372,9 @@ pub fn build_overlay_ui(
         }
     }
 
+    let ko = ui_state.lang == "ko";
+    let t = |en: &'static str, k: &'static str| if ko { k } else { en };
+
     // 2. Move / Resize banner when unlocked
     if ui_state.move_unlocked {
         let area = egui::Area::new(egui::Id::new("move_banner"))
@@ -382,9 +388,12 @@ pub fn build_overlay_ui(
                     .inner_margin(egui::Margin::symmetric(10, 5))
                     .show(ui, |ui| {
                         ui.label(
-                            egui::RichText::new("MOVE / RESIZE: Drag body or corners (Esc to lock)")
-                                .size(11.0)
-                                .color(Color32::from_rgb(186, 230, 253)),
+                            egui::RichText::new(t(
+                                "MOVE / RESIZE: Drag body or corners (Esc to lock)",
+                                "이동 / 크기 조절: 본체나 모서리 드래그 (Esc 잠금)",
+                            ))
+                            .size(11.0)
+                            .color(Color32::from_rgb(186, 230, 253)),
                         );
                     })
                     .response;
@@ -478,20 +487,49 @@ pub fn build_overlay_ui(
                             .max_height(panel_max_h)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
+                                // Language Switcher (EN default / KO)
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(t("Language", "언어")).strong().size(11.5));
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.selectable_label(ko, "한국어").clicked() {
+                                            actions.push(UiAction::SetLang("ko".to_string()));
+                                        }
+                                        if ui.selectable_label(!ko, "EN").clicked() {
+                                            actions.push(UiAction::SetLang("en".to_string()));
+                                        }
+                                    });
+                                });
+                                ui.separator();
+
                                 // States
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("Antigravity State").strong().size(11.5));
+                                    ui.label(egui::RichText::new(t("Antigravity State", "Antigravity 상태")).strong().size(11.5));
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.small_button("Blink").clicked() {
+                                        if ui.small_button(t("Blink", "깜빡임")).clicked() {
                                             actions.push(UiAction::TriggerBlink);
                                         }
                                     });
                                 });
+                                let state_lbl = |k: &str, fallback: &str| -> String {
+                                    if !ko { return fallback.to_string(); }
+                                    match k {
+                                        "idle" => "대기",
+                                        "drowsy" => "졸림",
+                                        "sleeping" => "수면",
+                                        "thinking" => "생각 중",
+                                        "working" => "작업 중",
+                                        "waiting" => "확인 대기",
+                                        "responding" => "응답 중",
+                                        "done" => "완료",
+                                        "error" => "오류",
+                                        _ => fallback,
+                                    }.to_string()
+                                };
                                 ui.horizontal_wrapped(|ui| {
                                     for key in ["idle", "drowsy", "sleeping"] {
                                         if let Some(st) = rig.manifest.states.get(key) {
                                             let active = rig.state_name == key;
-                                            if ui.selectable_label(active, &st.label).clicked() {
+                                            if ui.selectable_label(active, state_lbl(key, &st.label)).clicked() {
                                                 actions.push(UiAction::SetState(key.to_string(), true));
                                             }
                                         }
@@ -501,7 +539,7 @@ pub fn build_overlay_ui(
                                     for key in ["thinking", "working", "waiting", "responding", "done", "error"] {
                                         if let Some(st) = rig.manifest.states.get(key) {
                                             let active = rig.state_name == key;
-                                            if ui.selectable_label(active, &st.label).clicked() {
+                                            if ui.selectable_label(active, state_lbl(key, &st.label)).clicked() {
                                                 actions.push(UiAction::SetState(key.to_string(), true));
                                             }
                                         }
@@ -509,11 +547,38 @@ pub fn build_overlay_ui(
                                 });
                                 ui.separator();
 
+                                // Prominent Collapsible Controls & Shortcuts near top of HUD
+                                egui::CollapsingHeader::new(
+                                    egui::RichText::new(t("Controls & Shortcuts", "조작법 및 단축키"))
+                                        .strong()
+                                        .size(11.5)
+                                        .color(Color32::from_rgb(139, 246, 255)),
+                                )
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    let rows = [
+                                        (t("Click / Drag", "클릭 / 드래그"), t("Poke, rub, or pet", "찌르기 · 문지르기 · 쓰다듬기")),
+                                        (t("Right / Ctrl+Drag", "우클릭 / Ctrl+드래그"), t("Pan viewpoint", "시점 이동 (팬)")),
+                                        (t("Scroll", "마우스 휠"), t("Zoom viewpoint", "확대 / 축소")),
+                                        (t("Shift / Alt+Drag", "Shift / Alt+드래그"), t("Move window", "창 위치 이동")),
+                                        ("H · 1-9 · Esc", t("HUD · States · Lock", "HUD · 상태 전환 · 잠금")),
+                                    ];
+                                    for (k, d) in rows {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(k).monospace().size(10.5).color(Color32::from_rgb(139, 246, 255)));
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                ui.label(egui::RichText::new(d).size(10.5).color(Color32::from_rgb(185, 205, 224)));
+                                            });
+                                        });
+                                    }
+                                });
+                                ui.separator();
+
                                 // Variants
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("Character Variant").strong().size(11.5));
+                                    ui.label(egui::RichText::new(t("Character Variant", "캐릭터 스킨")).strong().size(11.5));
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.small_button("Folder").clicked() {
+                                        if ui.small_button(t("Folder", "폴더")).clicked() {
                                             actions.push(UiAction::OpenSkinsFolder);
                                         }
                                         if ui.small_button("↻").clicked() {
@@ -535,49 +600,61 @@ pub fn build_overlay_ui(
 
                                 // Camera Framing
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("Camera Framing").strong().size(11.5));
+                                    ui.label(egui::RichText::new(t("Camera Framing", "카메라 구도")).strong().size(11.5));
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.small_button("Reset").clicked() {
+                                        if ui.small_button(t("Reset", "초기화")).clicked() {
                                             actions.push(UiAction::ResetView);
                                         }
                                     });
                                 });
                                 ui.horizontal_wrapped(|ui| {
-                                    for (k, lbl) in [("full", "Full Body"), ("upper", "Upper Body"), ("face", "Face Focus")] {
+                                    for (k, lbl) in [
+                                        ("full", t("Full Body", "전신")),
+                                        ("upper", t("Upper Body", "상반신")),
+                                        ("face", t("Face Focus", "얼굴 확대")),
+                                    ] {
                                         if ui.selectable_label(ui_state.current_cam == k, lbl).clicked() {
                                             actions.push(UiAction::SetCamera(k.to_string()));
                                         }
                                     }
                                 });
                                 ui.horizontal(|ui| {
-                                    if ui.selectable_label(ui_state.pan_view_mode, "Pan View").clicked() {
+                                    if ui.selectable_label(ui_state.pan_view_mode, t("Pan View", "시점 이동")).clicked() {
                                         actions.push(UiAction::TogglePanView);
                                     }
-                                    if ui.selectable_label(ui_state.move_unlocked, "Move / Resize").clicked() {
+                                    if ui.selectable_label(ui_state.move_unlocked, t("Move / Resize", "창 이동/크기")).clicked() {
                                         actions.push(UiAction::ToggleMoveUnlocked);
                                     }
                                 });
                                 ui.separator();
 
                                 // SFX
-                                ui.label(egui::RichText::new("Sound Effects (SFX)").strong().size(11.5));
+                                ui.label(egui::RichText::new(t("Sound Effects (SFX)", "효과음 (SFX)")).strong().size(11.5));
                                 ui.horizontal(|ui| {
-                                    for (m, lbl) in [(SfxMode::Mute, "Mute"), (SfxMode::Alerts, "Alerts"), (SfxMode::All, "All")] {
+                                    for (m, lbl) in [
+                                        (SfxMode::Mute, t("Mute", "음소거")),
+                                        (SfxMode::Alerts, t("Alerts", "알림만")),
+                                        (SfxMode::All, t("All", "전체")),
+                                    ] {
                                         if ui.selectable_label(ui_state.sfx_mode == m, lbl).clicked() {
                                             actions.push(UiAction::SetSfxMode(m));
                                         }
                                     }
                                 });
                                 let mut vol = ui_state.sfx_volume;
-                                if ui.add(egui::Slider::new(&mut vol, 0.0..=1.0).text("Volume")).changed() {
+                                if ui.add(egui::Slider::new(&mut vol, 0.0..=1.0).text(t("Volume", "볼륨"))).changed() {
                                     actions.push(UiAction::SetSfxVolume(vol));
                                 }
                                 ui.separator();
 
                                 // Collapsible Backdrop & Performance
-                                egui::CollapsingHeader::new("Backdrop & Performance").default_open(false).show(ui, |ui| {
+                                egui::CollapsingHeader::new(t("Backdrop & Performance", "배경 및 성능")).default_open(false).show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        for (k, lbl) in [("transparent", "Transparent"), ("studio", "Studio"), ("checker", "Alpha")] {
+                                        for (k, lbl) in [
+                                            ("transparent", t("Transparent", "투명 배경")),
+                                            ("studio", t("Studio", "스튜디오")),
+                                            ("checker", t("Alpha Grid", "체커보드")),
+                                        ] {
                                             if ui.selectable_label(ui_state.backdrop == k, lbl).clicked() {
                                                 actions.push(UiAction::SetBackdrop(k.to_string()));
                                             }
@@ -587,65 +664,65 @@ pub fn build_overlay_ui(
                                         if ui.selectable_label(ui_state.target_fps >= 60, "60 fps").clicked() {
                                             actions.push(UiAction::SetFpsCap(60));
                                         }
-                                        if ui.selectable_label(ui_state.target_fps <= 30, "30 fps Eco").clicked() {
+                                        if ui.selectable_label(ui_state.target_fps <= 30, t("30 fps Eco", "30 fps 절전")).clicked() {
                                             actions.push(UiAction::SetFpsCap(30));
                                         }
                                     });
                                 });
 
                                 // Collapsible Companion Tests
-                                egui::CollapsingHeader::new("Companion Tests").default_open(false).show(ui, |ui| {
+                                egui::CollapsingHeader::new(t("Companion Tests", "테스트 기능")).default_open(false).show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        if ui.button("Bubble ▶").clicked() {
+                                        if ui.button(t("Bubble ▶", "말풍선 ▶")).clicked() {
                                             actions.push(UiAction::TestBubble);
                                         }
                                         let h1 = rig.overheat_tier == 1;
                                         let h2 = rig.overheat_tier == 2;
-                                        if ui.selectable_label(h1, "Heat T1").clicked() {
+                                        if ui.selectable_label(h1, t("Heat T1", "과열 1단계")).clicked() {
                                             actions.push(UiAction::ToggleHeat(1));
                                         }
-                                        if ui.selectable_label(h2, "Heat T2").clicked() {
+                                        if ui.selectable_label(h2, t("Heat T2", "과열 2단계")).clicked() {
                                             actions.push(UiAction::ToggleHeat(2));
                                         }
                                     });
                                 });
 
                                 // Collapsible Manual Rig Overrides
-                                egui::CollapsingHeader::new("Manual Rig Overrides").default_open(false).show(ui, |ui| {
-                                    if ui.small_button("Auto Reset").clicked() {
+                                egui::CollapsingHeader::new(t("Manual Rig Overrides", "수동 리깅 조정")).default_open(false).show(ui, |ui| {
+                                    if ui.small_button(t("Auto Reset", "자동 복원")).clicked() {
                                         actions.push(UiAction::AutoResetOverrides);
                                     }
                                     let mut gx = rig.overrides.gaze_x.unwrap_or(0.0);
-                                    if ui.add(egui::Slider::new(&mut gx, -1.0..=1.0).text("Gaze X")).changed() {
+                                    if ui.add(egui::Slider::new(&mut gx, -1.0..=1.0).text(t("Gaze X", "시선 X"))).changed() {
                                         rig.overrides.gaze_x = Some(gx);
                                     }
                                     let mut gy = rig.overrides.gaze_y.unwrap_or(0.0);
-                                    if ui.add(egui::Slider::new(&mut gy, -1.0..=1.0).text("Gaze Y")).changed() {
+                                    if ui.add(egui::Slider::new(&mut gy, -1.0..=1.0).text(t("Gaze Y", "시선 Y"))).changed() {
                                         rig.overrides.gaze_y = Some(gy);
                                     }
                                     let mut bl = rig.overrides.blink.unwrap_or(0.0);
-                                    if ui.add(egui::Slider::new(&mut bl, 0.0..=1.0).text("Blink")).changed() {
+                                    if ui.add(egui::Slider::new(&mut bl, 0.0..=1.0).text(t("Blink", "눈꺼풀"))).changed() {
                                         rig.overrides.blink = Some(bl);
                                     }
                                     let mut jw = rig.overrides.jaw.unwrap_or(0.0);
-                                    if ui.add(egui::Slider::new(&mut jw, 0.0..=1.0).text("Jaw")).changed() {
+                                    if ui.add(egui::Slider::new(&mut jw, 0.0..=1.0).text(t("Jaw Open", "입 벌림"))).changed() {
                                         rig.overrides.jaw = Some(jw);
                                     }
                                     let mut br = rig.overrides.brow.unwrap_or(0.0);
-                                    if ui.add(egui::Slider::new(&mut br, -1.0..=1.0).text("Brow")).changed() {
+                                    if ui.add(egui::Slider::new(&mut br, -1.0..=1.0).text(t("Brow", "눈썹 각도"))).changed() {
                                         rig.overrides.brow = Some(br);
                                     }
                                     let mut tl = rig.overrides.head_tilt.unwrap_or(0.0);
-                                    if ui.add(egui::Slider::new(&mut tl, -0.22..=0.22).text("Tilt")).changed() {
+                                    if ui.add(egui::Slider::new(&mut tl, -0.22..=0.22).text(t("Head Tilt", "고개 기울기"))).changed() {
                                         rig.overrides.head_tilt = Some(tl);
                                     }
-                                    ui.add(egui::Slider::new(&mut rig.overrides.physics_strength, 0.0..=1.6).text("Physics"));
-                                    ui.add(egui::Slider::new(&mut rig.overrides.eye_glow, 0.4..=2.0).text("Eye Glow"));
+                                    ui.add(egui::Slider::new(&mut rig.overrides.physics_strength, 0.0..=1.6).text(t("Physics", "물리 강도")));
+                                    ui.add(egui::Slider::new(&mut rig.overrides.eye_glow, 0.4..=2.0).text(t("Eye Glow", "눈 발광")));
 
                                     let mut sm = ui_state.suit_smooth;
                                     let mut pt = ui_state.suit_pattern;
-                                    let c1 = ui.add(egui::Slider::new(&mut sm, 0.0..=1.0).text("Suit Soften")).changed();
-                                    let c2 = ui.add(egui::Slider::new(&mut pt, 0.0..=1.0).text("Suit Pattern")).changed();
+                                    let c1 = ui.add(egui::Slider::new(&mut sm, 0.0..=1.0).text(t("Suit Soften", "슈트 부드러움"))).changed();
+                                    let c2 = ui.add(egui::Slider::new(&mut pt, 0.0..=1.0).text(t("Suit Pattern", "슈트 패턴"))).changed();
                                     if c1 || c2 {
                                         actions.push(UiAction::SetSuitFinish(sm, pt));
                                     }
@@ -654,7 +731,7 @@ pub fn build_overlay_ui(
                                 ui.separator();
                                 ui.with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| {
                                     let quit_btn = egui::Button::new(
-                                        egui::RichText::new("Quit App").color(Color32::from_rgb(255, 190, 190)),
+                                        egui::RichText::new(t("Quit App", "앱 종료")).color(Color32::from_rgb(255, 190, 190)),
                                     )
                                     .fill(Color32::from_rgba_unmultiplied(120, 28, 36, 210))
                                     .stroke(Stroke::new(1.0, Color32::from_rgb(239, 68, 68)));
