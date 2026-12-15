@@ -343,7 +343,15 @@ struct InnerState {
     uia_stream_active_this_turn: bool,
     uia_stream_started_at: f64,
     uia_stream_bubbles: Vec<String>,
+    announced_heads: Vec<(f64, String)>,
     current: WidgetStateSnapshot,
+}
+
+fn norm_bubble_head(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace())
+        .take(22)
+        .collect()
 }
 
 pub struct StateHub {
@@ -374,6 +382,7 @@ impl StateHub {
                 uia_stream_active_this_turn: false,
                 uia_stream_started_at: 0.0,
                 uia_stream_bubbles: Vec::new(),
+                announced_heads: Vec::new(),
                 current: WidgetStateSnapshot {
                     state: "idle".to_string(),
                     source: "init".to_string(),
@@ -586,8 +595,25 @@ impl StateHub {
         g.turn_active = false;
     }
 
+    fn prune_and_filter_announced(g: &mut InnerState, bubbles: Vec<String>) -> Vec<String> {
+        let now = now_secs();
+        g.announced_heads.retain(|(ts, _)| (now - *ts) <= 90.0);
+        let mut out = Vec::new();
+        for b in bubbles {
+            let head = norm_bubble_head(&b);
+            if head.chars().count() >= 8 && g.announced_heads.iter().any(|(_, h)| h == &head) {
+                continue;
+            }
+            if head.chars().count() >= 8 {
+                g.announced_heads.push((now, head));
+            }
+            out.push(b);
+        }
+        out
+    }
+
     /// Push a real-time streaming response update detected via Windows UI Automation.
-    pub fn on_uia_stream_update(&self, bubbles: Vec<String>, is_final: bool) {
+    pub fn on_uia_stream_update(self: &Arc<Self>, bubbles: Vec<String>, is_final: bool) {
         let clean: Vec<String> = bubbles
             .into_iter()
             .map(|b| truncate_chars(b.trim(), 140))
@@ -595,7 +621,7 @@ impl StateHub {
             .take(3)
             .collect();
 
-        let should_broadcast = {
+        let (should_broadcast, gen, filtered) = {
             let mut g = self.inner.lock().unwrap();
             if !g.turn_active {
                 return;
@@ -604,27 +630,77 @@ impl StateHub {
             g.turn_started_at = now;
             let already_resp = g.current.state == "responding";
             let same_bubbles = clean == g.current.bubbles || (clean.is_empty() && already_resp);
-            if already_resp && same_bubbles {
-                false
+            if already_resp && same_bubbles && !is_final {
+                (false, g.timer_gen, Vec::new())
             } else {
-                if !g.uia_stream_active_this_turn {
-                    g.uia_stream_active_this_turn = true;
-                    g.uia_stream_started_at = now;
+                let newly = Self::prune_and_filter_announced(&mut g, clean.clone());
+                if already_resp && newly.is_empty() && !is_final {
+                    (false, g.timer_gen, Vec::new())
+                } else {
+                    if !g.uia_stream_active_this_turn {
+                        g.uia_stream_active_this_turn = true;
+                        g.uia_stream_started_at = now;
+                    }
+                    if !clean.is_empty() {
+                        g.uia_stream_bubbles = clean.clone();
+                    }
+                    g.timer_gen = g.timer_gen.wrapping_add(1);
+                    (true, g.timer_gen, if newly.is_empty() { clean } else { newly })
                 }
-                if !clean.is_empty() {
-                    g.uia_stream_bubbles = clean.clone();
-                }
-                g.timer_gen = g.timer_gen.wrapping_add(1);
-                true
             }
         };
 
         if !should_broadcast {
             return;
         }
-        let first = clean.first().cloned().unwrap_or_default();
+        let first = filtered.first().cloned().unwrap_or_default();
         let detail = if is_final { "replying" } else { "streaming" };
-        self.apply_and_broadcast("responding", "uia-stream", detail, None, &first, clean);
+        self.apply_and_broadcast("responding", "uia-stream", detail, None, &first, filtered);
+
+        // Short safety auto-decay so `responding` never lingers if streaming pauses or `Stop` hook is disabled
+        let decay_sec = if is_final { 1.4 } else { 4.8 };
+        let next_st = if is_final { "done" } else { "working" };
+        let hub = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs_f64(decay_sec)).await;
+            let valid = {
+                let g = hub.inner.lock().unwrap();
+                g.timer_gen == gen && g.current.state == "responding"
+            };
+            if valid {
+                if next_st == "done" {
+                    let _ = hub.set_sequence(
+                        vec![
+                            SeqStep {
+                                state: "done".to_string(),
+                                duration: 3.8,
+                                min_duration: 3.8,
+                                detail: "done".to_string(),
+                                camera: None,
+                                bubble: String::new(),
+                                bubbles: Vec::new(),
+                                extract_bubble: false,
+                            },
+                            SeqStep {
+                                state: "idle".to_string(),
+                                duration: 0.0,
+                                min_duration: 0.0,
+                                detail: String::new(),
+                                camera: None,
+                                bubble: String::new(),
+                                bubbles: Vec::new(),
+                                extract_bubble: false,
+                            },
+                        ],
+                        "uia-finish",
+                        "done",
+                        None,
+                    );
+                } else {
+                    hub.apply_and_broadcast(next_st, "auto-decay", "", None, "", Vec::new());
+                }
+            }
+        });
     }
 
     /// Transition cleanly into/out of `waiting` when Antigravity pauses for permission or choice input.
@@ -672,7 +748,12 @@ impl StateHub {
             return Vec::new();
         }
         g.last_reply_key = Some(key);
-        sents
+        Self::prune_and_filter_announced(&mut g, sents)
+    }
+
+    pub fn filter_new_bubbles(&self, bubbles: Vec<String>) -> Vec<String> {
+        let mut g = self.inner.lock().unwrap();
+        Self::prune_and_filter_announced(&mut g, bubbles)
     }
 
     pub fn mark_reply_announced(
@@ -803,7 +884,7 @@ impl StateHub {
             let hub = Arc::clone(self);
             let src = source.to_string();
             let stop_fast_finish =
-                source == "hook:Stop" && uia_already_streamed && uia_elapsed >= 1.5;
+                source == "hook:Stop" && uia_already_streamed && uia_elapsed >= 0.4;
             tokio::spawn(async move {
                 let mut cur_first_bubbles = first_bubbles;
                 for (idx, step) in steps.iter().enumerate() {
@@ -836,16 +917,16 @@ impl StateHub {
                     if step.state == "responding" && dur > 0.0 {
                         if idx == 0 && stop_fast_finish {
                             // Live UIA streaming already played `responding` & bubbles in real time;
-                            // hold only briefly so the tail bubble settles before celebrating `done`.
+                            // transition briskly into `done` (bubbles stay readable independently).
                             dur = if step_bubbles.len() > uia_cached_bubbles.len() {
-                                3.6
+                                1.2
                             } else {
-                                2.0
+                                0.7
                             };
                         } else {
                             let min_dur = step.min_duration.max(dur);
                             if step_bubbles.len() >= 2 {
-                                dur = dur.max(min_dur + 1.3 * (step_bubbles.len() - 1) as f64);
+                                dur = dur.max(min_dur + 0.35 * (step_bubbles.len() - 1) as f64);
                             } else {
                                 dur = dur.max(min_dur);
                             }
@@ -855,7 +936,7 @@ impl StateHub {
                     if idx < steps.len() - 1 && dur > 0.0 {
                         let start_t = now_secs();
                         let mut end = start_t + dur;
-                        let retry_deadline = start_t + 2.6;
+                        let retry_deadline = start_t + 1.4;
                         let mut next_retry = start_t + 0.16;
                         let mut waiting_for_bubble =
                             idx == 0 && first_need_extract && cur_first_bubbles.is_empty();
@@ -879,9 +960,7 @@ impl StateHub {
                                     cur_first_bubbles = fresh.clone();
                                     waiting_for_bubble = false;
                                     hub.enrich_active_responding(fresh.clone());
-                                    if fresh.len() >= 2 {
-                                        end = end.max(now_t + 5.2 + 1.2 * (fresh.len() - 1) as f64);
-                                    }
+                                    end = end.max(now_t + 1.5);
                                 } else if now_t >= retry_deadline {
                                     waiting_for_bubble = false;
                                 }
@@ -1203,19 +1282,24 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                                 continue;
                             }
                             let tool_bub = watcher_tool_bubble(&tool_name);
-                            if !sentences.is_empty() {
+                            let fresh_mid = if !sentences.is_empty() {
                                 hub.mark_reply_announced(Some(&path_str), false);
-                                let mid_dur = (2.4 + 1.3 * sentences.len() as f64).max(3.8);
+                                hub.filter_new_bubbles(sentences)
+                            } else {
+                                Vec::new()
+                            };
+                            if !fresh_mid.is_empty() {
+                                let mid_dur = (1.1 + 0.3 * fresh_mid.len() as f64).max(1.4);
                                 let _ = hub.set_sequence(
                                     vec![
                                         SeqStep {
                                             state: "responding".to_string(),
                                             duration: mid_dur,
-                                            min_duration: 3.8,
+                                            min_duration: 1.4,
                                             detail: "summary".to_string(),
                                             camera: None,
                                             bubble: String::new(),
-                                            bubbles: sentences,
+                                            bubbles: fresh_mid,
                                             extract_bubble: false,
                                         },
                                         SeqStep {
@@ -1247,16 +1331,17 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                             }
                         } else if !sentences.is_empty() {
                             hub.mark_reply_announced(Some(&path_str), false);
-                            if !hub.enrich_active_responding(sentences.clone()) {
+                            let fresh_final = hub.filter_new_bubbles(sentences);
+                            if !fresh_final.is_empty() && !hub.enrich_active_responding(fresh_final.clone()) {
                                 let _ = hub.set_state(
                                     "responding",
                                     "watcher",
                                     "replying",
                                     None,
-                                    Some(14.0),
+                                    Some(3.0),
                                     "idle",
                                     "",
-                                    sentences,
+                                    fresh_final,
                                 );
                             }
                         }

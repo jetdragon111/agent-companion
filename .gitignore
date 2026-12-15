@@ -16,9 +16,10 @@ img/
 assets/qa_preview/
 *.bak
 
-# Local dev / agent docs
+# Local dev / agent docs & helper scripts
 AGENTS.md
 PLAN.md
+scripts/dev_ops.ps1
 
 # Tauri v2 / Node build outputs & external skin packs
 dist/

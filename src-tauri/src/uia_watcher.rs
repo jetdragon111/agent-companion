@@ -39,19 +39,25 @@ struct ParserRegexes {
     time_ago: Regex,
     term_punct: Regex,
     running_focus: Regex,
+    tool_activity: Regex,
+    line_ref: Regex,
 }
 
 fn parser_regexes() -> &'static ParserRegexes {
     static RE: OnceLock<ParserRegexes> = OnceLock::new();
     RE.get_or_init(|| ParserRegexes {
         elapsed_timer: Regex::new(r"^(\d+h\s*)?(\d+m\s*)?\d+s$").unwrap(),
-        worked_or_thought: Regex::new(r"^(Worked|Thought) for (\d+h\s*)?(\d+m\s*)?\d+[smh]?$").unwrap(),
+        worked_or_thought: Regex::new(r"^(Worked|Thought) for (\d+h\s*)?(\d+m\s*)?\d+[smh]?(\s*[>›▾⌄])?$").unwrap(),
         steps_ratio: Regex::new(r"^\d+/\d+\s+steps?$").unwrap(),
         files_changed: Regex::new(r"^\d+\s+files?\s+changed$").unwrap(),
         diff_count: Regex::new(r"^[+-]\d+$").unwrap(),
         time_ago: Regex::new(r"^\d+[smhdw]\s+ago$").unwrap(),
         term_punct: Regex::new(r"[.!?。！？]$").unwrap(),
         running_focus: Regex::new(r"^(Running|Thinking|Planning|Working)\b").unwrap(),
+        tool_activity: Regex::new(
+            r"^(Analyzed|Read|Viewed|Edited|Modified|Updated|Created|Wrote|Deleted|Removed|Ran|Executed|Searched|Listed|Inspected|Checked|Found|Opened|Fetched|Relocated|Background command|Command exited|Exit code|Ran command|Ran background command)\b"
+        ).unwrap(),
+        line_ref: Regex::new(r"(#L\d+|L#\d+|\bL\d+-L?\d+)").unwrap(),
     })
 }
 
@@ -81,6 +87,9 @@ fn is_chrome_noise_line(s: &str) -> bool {
             | "Undo to this point"
             | "Show more"
             | "Show less"
+            | "Show output"
+            | "Hide output"
+            | "Always run"
             | "Expand"
             | "Collapse"
             | "Accept"
@@ -110,6 +119,9 @@ fn is_chrome_noise_line(s: &str) -> bool {
         return true;
     }
     let re = parser_regexes();
+    let is_short_tool_log = s.chars().count() < 120
+        && !re.term_punct.is_match(s)
+        && (re.tool_activity.is_match(s) || re.line_ref.is_match(s));
     re.elapsed_timer.is_match(s)
         || re.worked_or_thought.is_match(s)
         || re.steps_ratio.is_match(s)
@@ -117,6 +129,7 @@ fn is_chrome_noise_line(s: &str) -> bool {
         || re.diff_count.is_match(s)
         || re.time_ago.is_match(s)
         || re.running_focus.is_match(s)
+        || is_short_tool_log
 }
 
 fn starts_with_inline_continuation(s: &str) -> bool {
@@ -229,7 +242,19 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
         .take(80)
         .collect();
 
-    let agent_raw = &turn_slice[agent_rel + 1..];
+    let agent_raw_full = &turn_slice[agent_rel + 1..];
+
+    // If the turn contains one or more completed `Worked for ...` / `Thought for ...` blocks,
+    // anchor AFTER the latest block header so earlier mid-turn progress messages (above an older
+    // `Worked for Xm` divider) are never mixed into the final response bubbles.
+    let re = parser_regexes();
+    let latest_work_idx = agent_raw_full
+        .iter()
+        .rposition(|ln| re.worked_or_thought.is_match(ln.trim()));
+    let agent_raw = match latest_work_idx {
+        Some(idx) => &agent_raw_full[idx + 1..],
+        None => agent_raw_full,
+    };
 
     // Detect active permission-approval or multiple-choice prompts waiting for user input
     let mut waiting_kind: Option<WaitingKind> = None;
@@ -267,7 +292,6 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
 
     let merged = normalize_inline_chips(agent_raw);
 
-    let re = parser_regexes();
     let mut body_lines: Vec<String> = Vec::new();
     let mut i = 0;
     while i < merged.len() {
@@ -635,6 +659,7 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
             let mut sent_responding_signal = false;
             let mut last_waiting_kind: Option<WaitingKind> = None;
             let mut last_sent_bubbles: Vec<String> = Vec::new();
+            let mut turn_completed_seen = false;
             let mut was_active = false;
 
             loop {
@@ -648,6 +673,7 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                         last_waiting_kind = None;
                         last_sent_bubbles.clear();
                         baseline_text.clear();
+                        turn_completed_seen = false;
                         reader.clear_cache();
                     }
                     std::thread::sleep(Duration::from_millis(260));
@@ -665,6 +691,7 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                     last_waiting_kind = None;
                     last_sent_bubbles.clear();
                     baseline_text.clear();
+                    turn_completed_seen = false;
                 }
 
                 // Snapshot current text as baseline after a mid-turn tool step so final streaming text isolates cleanly
@@ -680,6 +707,14 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                             sent_responding_signal = false;
                             last_waiting_kind = None;
                             last_sent_bubbles.clear();
+                            turn_completed_seen = false;
+                        }
+
+                        // Once this turn has already finished ("Agent said"), ignore subsequent DOM
+                        // expansions (such as clicking "Worked for 7m") so tool logs never trigger responding.
+                        if turn_completed_seen && parsed.is_agent_said {
+                            std::thread::sleep(Duration::from_millis(380));
+                            continue;
                         }
 
                         if need_baseline_refresh {
@@ -690,6 +725,7 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                             sent_responding_signal = false;
                             last_waiting_kind = None;
                             last_sent_bubbles.clear();
+                            turn_completed_seen = false;
                         } else if parsed.waiting_kind.is_some() && !stream_triggered {
                             if parsed.waiting_kind != last_waiting_kind {
                                 last_waiting_kind = parsed.waiting_kind;
@@ -737,6 +773,11 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                                 }
                             }
                             prev_delta_len = delta_len;
+
+                            if parsed.is_agent_said {
+                                turn_completed_seen = true;
+                                hub.mark_turn_ended();
+                            }
                         }
                     }
                 }
@@ -842,5 +883,31 @@ Message input";
             .contains("어떤 방식을 선택할까요?"));
         assert!(extract_waiting_question("Run build command", WaitingKind::Permission)
             .contains("진행할까요?"));
+    }
+
+    #[test]
+    fn excludes_earlier_mid_turn_text_and_expanded_tool_logs() {
+        let multi_block = "\
+You said
+수정하고 커밋해줘
+2m ago
+Agent said
+Worked for 7m >
+주요 코드 수정을 완료했고 백그라운드 테스트를 실행 중입니다.
+Worked for 8m >
+6/6 steps
+Analyzed example.md#L1-500
+Edited viewer/rig.js
+Ran command cargo test
+Show output
+요청하신 5가지 개선 사항을 모두 완료했습니다.
+Message input";
+
+        let parsed = parse_active_agent_turn(multi_block).unwrap();
+        assert!(parsed.is_agent_said);
+        assert!(parsed.clean_text.contains("요청하신 5가지 개선 사항을 모두 완료했습니다."));
+        assert!(!parsed.clean_text.contains("백그라운드 테스트"), "old mid-turn leaked: {:?}", parsed.clean_text);
+        assert!(!parsed.clean_text.contains("Analyzed example.md"), "tool log leaked: {:?}", parsed.clean_text);
+        assert!(!parsed.clean_text.contains("Edited viewer/rig.js"), "tool log leaked: {:?}", parsed.clean_text);
     }
 }

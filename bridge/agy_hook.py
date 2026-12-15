@@ -160,7 +160,7 @@ def map_event(event: dict) -> tuple[dict | None, dict]:
             "transcriptPath": transcript_path,
             "onlyIfNewReply": True,
             "fallbackState": "working",
-            "ttl": 180.0,
+            "ttl": 3.5,
             "nextState": "idle",
         }
         if inline_reply:
@@ -192,12 +192,12 @@ def map_event(event: dict) -> tuple[dict | None, dict]:
                 "sequence": [
                     {
                         "state": "responding",
-                        "duration": 6.5,
-                        "minDuration": 6.5,
+                        "duration": 2.0,
+                        "minDuration": 1.4,
                         "detail": "replying",
                         "extractBubble": True,
                     },
-                    {"state": "done", "duration": 5.0, "detail": "done"},
+                    {"state": "done", "duration": 3.8, "detail": "done"},
                     {"state": "idle", "detail": ""},
                 ],
             }

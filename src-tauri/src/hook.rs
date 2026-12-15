@@ -271,7 +271,7 @@ fn map_event(event: &Value) -> (Option<Value>, Value) {
                 "transcriptPath": transcript_path,
                 "onlyIfNewReply": true,
                 "fallbackState": "working",
-                "ttl": 180.0,
+                "ttl": 3.5,
                 "nextState": "idle"
             });
             if !inline_reply.is_empty() {
@@ -312,12 +312,12 @@ fn map_event(event: &Value) -> (Option<Value>, Value) {
                     "sequence": [
                         {
                             "state": "responding",
-                            "duration": 6.5,
-                            "minDuration": 6.5,
+                            "duration": 2.0,
+                            "minDuration": 1.4,
                             "detail": "replying",
                             "extractBubble": true
                         },
-                        { "state": "done", "duration": 5.0, "detail": "done" },
+                        { "state": "done", "duration": 3.8, "detail": "done" },
                         { "state": "idle", "detail": "" }
                     ]
                 });

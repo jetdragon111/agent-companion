@@ -229,6 +229,7 @@ class StateHub:
         self._uia_stream_active = False
         self._uia_stream_started_at = 0.0
         self._uia_stream_bubbles: list[str] = []
+        self._announced_heads: list[tuple[float, str]] = []
         self._current = {
             "state": "idle",
             "source": "init",
@@ -385,6 +386,29 @@ class StateHub:
         with self._lock:
             self._turn_active = False
 
+    @staticmethod
+    def _norm_head(s: str) -> str:
+        return "".join(s.split())[:22]
+
+    def _filter_announced_locked(self, bubbles: list[str]) -> list[str]:
+        now = time.time()
+        self._announced_heads = [(ts, h) for (ts, h) in self._announced_heads if (now - ts) <= 90.0]
+        seen = {h for _, h in self._announced_heads}
+        out: list[str] = []
+        for b in bubbles:
+            h = self._norm_head(b)
+            if len(h) >= 8 and h in seen:
+                continue
+            if len(h) >= 8:
+                self._announced_heads.append((now, h))
+                seen.add(h)
+            out.append(b)
+        return out
+
+    def filter_new_bubbles(self, bubbles: list[str]) -> list[str]:
+        with self._lock:
+            return self._filter_announced_locked(bubbles)
+
     def on_uia_stream_update(self, bubbles: list[str], is_final: bool = False):
         clean = [str(b).strip()[:140] for b in (bubbles or []) if str(b).strip()][:3]
         with self._lock:
@@ -394,7 +418,10 @@ class StateHub:
             self._turn_started_at = now
             already_resp = self._current.get("state") == "responding"
             cur_b = self._current.get("bubbles") or []
-            if already_resp and (clean == cur_b or not clean):
+            if already_resp and (clean == cur_b or not clean) and not is_final:
+                return
+            newly = self._filter_announced_locked(clean)
+            if already_resp and not newly and not is_final:
                 return
             if not self._uia_stream_active:
                 self._uia_stream_active = True
@@ -402,15 +429,39 @@ class StateHub:
             if clean:
                 self._uia_stream_bubbles = list(clean)
             self._timer_gen += 1
+            gen = self._timer_gen
+        emit_list = newly if newly else clean
         detail = "replying" if is_final else "streaming"
         self._apply_and_broadcast(
             "responding",
             "uia-stream",
             detail,
             None,
-            bubble=clean[0] if clean else "",
-            bubbles=clean,
+            bubble=emit_list[0] if emit_list else "",
+            bubbles=emit_list,
         )
+
+        decay_sec = 1.4 if is_final else 4.8
+
+        def _uia_decay():
+            with self._lock:
+                if self._timer_gen != gen or self._current.get("state") != "responding":
+                    return
+            if is_final:
+                self.set_sequence(
+                    [
+                        {"state": "done", "duration": 3.8, "detail": "done"},
+                        {"state": "idle", "detail": ""},
+                    ],
+                    source="uia-finish",
+                    detail="done",
+                )
+            else:
+                self._apply_and_broadcast("working", "auto-decay", "", None, bubble="", bubbles=[])
+
+        t = threading.Timer(decay_sec, _uia_decay)
+        t.daemon = True
+        t.start()
 
     def on_uia_waiting_state(self, waiting: bool, detail: str = "", bubble: str = ""):
         action = None
@@ -454,7 +505,7 @@ class StateHub:
             if key == self._last_reply_key:
                 return []
             self._last_reply_key = key
-        return sents
+            return self._filter_announced_locked(sents)
 
     def mark_reply_announced(
         self, transcript_path: str | None = None, require_new_this_turn: bool = False
@@ -546,7 +597,7 @@ class StateHub:
             bubbles=first_bubbles,
         )
 
-        stop_fast_finish = source == "hook:Stop" and uia_was_streamed and uia_elapsed >= 1.5
+        stop_fast_finish = source == "hook:Stop" and uia_was_streamed and uia_elapsed >= 0.4
 
         if len(steps) > 1 or (first_need_extract and not first_bubbles):
             def _runner():
@@ -567,21 +618,21 @@ class StateHub:
                             bubbles=step_bubbles,
                         )
 
-                    # Stretch responding duration naturally when 2-3 bubbles stack so user can read them
+                    # Keep post-stream responding hold short (bubbles stay readable independently)
                     if step["state"] == "responding" and dur > 0:
                         if idx == 0 and stop_fast_finish:
-                            dur = 3.6 if len(step_bubbles) > len(uia_cached_bubbles) else 2.0
+                            dur = 1.2 if len(step_bubbles) > len(uia_cached_bubbles) else 0.7
                         else:
                             min_dur = float(step.get("minDuration", dur))
                             if len(step_bubbles) >= 2:
-                                dur = max(dur, min_dur + 1.3 * (len(step_bubbles) - 1))
+                                dur = max(dur, min_dur + 0.35 * (len(step_bubbles) - 1))
                             else:
                                 dur = max(dur, min_dur)
 
                     if idx < len(steps) - 1 and dur > 0:
                         start_t = time.time()
                         end = start_t + dur
-                        retry_deadline = start_t + 2.6
+                        retry_deadline = start_t + 1.4
                         next_retry = start_t + 0.16
                         waiting_for_bubble = idx == 0 and first_need_extract and not first_bubbles
                         while time.time() < end:
@@ -599,9 +650,7 @@ class StateHub:
                                     first_bubbles = fresh
                                     waiting_for_bubble = False
                                     self.enrich_active_responding(fresh)
-                                    # Extend end time if multiple sentences appeared late
-                                    if len(fresh) >= 2:
-                                        end = max(end, now_t + 5.2 + 1.2 * (len(fresh) - 1))
+                                    end = max(end, now_t + 1.5)
                                 elif now_t >= retry_deadline:
                                     waiting_for_bubble = False
                             time.sleep(min(0.1, max(0.0, end - time.time())))
@@ -764,18 +813,20 @@ class TranscriptWatcher(threading.Thread):
                     )
                     continue
                 tool_bubble = TOOL_BUBBLES.get(tool_name, f"{tool_name} 실행 중...")
+                fresh_mid = []
                 if sentences:
-                    # Mid-turn explanation + tool call: play `responding` long enough to read, then `working`!
                     self.hub.mark_reply_announced(transcript_path=path)
-                    mid_dur = max(3.8, 2.4 + 1.3 * len(sentences))
+                    fresh_mid = self.hub.filter_new_bubbles(sentences)
+                if fresh_mid:
+                    mid_dur = max(1.4, 1.1 + 0.3 * len(fresh_mid))
                     self.hub.set_sequence(
                         [
                             {
                                 "state": "responding",
                                 "duration": mid_dur,
-                                "minDuration": 3.8,
+                                "minDuration": 1.4,
                                 "detail": "summary",
-                                "bubbles": sentences,
+                                "bubbles": fresh_mid,
                             },
                             {
                                 "state": "working",
@@ -798,15 +849,16 @@ class TranscriptWatcher(threading.Thread):
                     )
             elif sentences:
                 # Pure text reply (no tool calls): enrich Stop's active responding if already running,
-                # otherwise enter `responding` directly with extracted sentences.
+                # otherwise enter `responding` briefly with unannounced sentences.
                 self.hub.mark_reply_announced(transcript_path=path)
-                if not self.hub.enrich_active_responding(sentences):
+                fresh_final = self.hub.filter_new_bubbles(sentences)
+                if fresh_final and not self.hub.enrich_active_responding(fresh_final):
                     self.hub.set_state(
                         "responding",
                         source="watcher",
                         detail="replying",
-                        bubbles=sentences,
-                        ttl=14.0,
+                        bubbles=fresh_final,
+                        ttl=3.0,
                         next_state="idle",
                     )
         self._initial_seeded = True
@@ -826,6 +878,7 @@ _UIA_CHROME_EXACT = {
     "Agent working", "Agent said", "Working", "Thinking", "Thinking...", "Action required",
     "Scroll to Top", "Scroll to Bottom", "Review", "Copy", "Fork Conversation",
     "Good response", "Bad response", "Undo to this point", "Show more", "Show less",
+    "Show output", "Hide output", "Always run",
     "Expand", "Collapse", "Accept", "Reject", "Allow", "Allow Once",
     "Allow for this conversation", "Always Allow", "Approve", "Deny",
     "Ask", "Proceed", "Submit", "Skip", "Other", "Select an option",
@@ -833,11 +886,16 @@ _UIA_CHROME_EXACT = {
     "Cancel", "Cancel (Ctrl+D)", "Just now", "View", "Open", "Message input",
 }
 _UIA_ELAPSED_RE = re.compile(r"^(\d+h\s*)?(\d+m\s*)?\d+s$")
+_UIA_WORKED_RE = re.compile(r"^(Worked|Thought) for (\d+h\s*)?(\d+m\s*)?\d+[smh]?(\s*[>›▾⌄])?$")
 _UIA_NOISE_RE = re.compile(
-    r"^(Worked|Thought) for (\d+h\s*)?(\d+m\s*)?\d+[smh]?$"
+    r"^(Worked|Thought) for (\d+h\s*)?(\d+m\s*)?\d+[smh]?(\s*[>›▾⌄])?$"
     r"|^\d+/\d+\s+steps?$|^\d+\s+files?\s+changed$|^[+-]\d+$|^\d+[smhdw]\s+ago$"
     r"|^(Running|Thinking|Planning|Working)\b"
 )
+_UIA_TOOL_LOG_RE = re.compile(
+    r"^(Analyzed|Read|Viewed|Edited|Modified|Updated|Created|Wrote|Deleted|Removed|Ran|Executed|Searched|Listed|Inspected|Checked|Found|Opened|Fetched|Relocated|Background command|Command exited|Exit code|Ran command|Ran background command)\b"
+)
+_UIA_LINE_REF_RE = re.compile(r"(#L\d+|L#\d+|\bL\d+-L?\d+)")
 _UIA_TERM_RE = re.compile(r"[.!?。！？]$")
 _UIA_CONTINUATION_PREFIXES = (
     ")", "]", "}", ",", ".", ":", ";", "!", "?",
@@ -937,7 +995,13 @@ def _uia_parse_active_turn(doc_text: str) -> tuple[str, bool, str | None, str] |
         if s.strip() and s.strip() not in _UIA_CHROME_EXACT and not _UIA_NOISE_RE.match(s.strip())
     )[:80]
 
-    agent_raw = turn[agent_rel + 1 :]
+    agent_raw_full = turn[agent_rel + 1 :]
+    latest_work_idx = -1
+    for idx in range(len(agent_raw_full) - 1, -1, -1):
+        if _UIA_WORKED_RE.match(agent_raw_full[idx].strip()):
+            latest_work_idx = idx
+            break
+    agent_raw = agent_raw_full[latest_work_idx + 1 :] if latest_work_idx >= 0 else agent_raw_full
     waiting_kind: str | None = None
     if not is_agent_said:
         stripped = {ln.strip() for ln in agent_raw}
@@ -995,6 +1059,11 @@ def _uia_parse_active_turn(doc_text: str) -> tuple[str, bool, str | None, str] |
             or line in _UIA_CHROME_EXACT
             or _UIA_ELAPSED_RE.match(line)
             or _UIA_NOISE_RE.match(line)
+            or (
+                len(line) < 120
+                and not _UIA_TERM_RE.search(line)
+                and (_UIA_TOOL_LOG_RE.match(line) or _UIA_LINE_REF_RE.search(line))
+            )
         ):
             i += 1
             continue
@@ -1091,6 +1160,7 @@ class UiaStreamWatcher(threading.Thread):
         sent_responding = False
         last_waiting_kind: str | None = None
         last_sent_bubbles: list[str] = []
+        turn_completed_seen = False
         was_active = False
 
         while not self._stop.is_set():
@@ -1104,6 +1174,7 @@ class UiaStreamWatcher(threading.Thread):
                     last_waiting_kind = None
                     last_sent_bubbles = []
                     baseline_text = ""
+                    turn_completed_seen = False
                     if self._proc is not None:
                         self._poll_doc_text("CLEAR")
                 self._stop.wait(0.28)
@@ -1119,6 +1190,7 @@ class UiaStreamWatcher(threading.Thread):
                 last_waiting_kind = None
                 last_sent_bubbles = []
                 baseline_text = ""
+                turn_completed_seen = False
 
             need_baseline = baseline_epoch != last_baseline_epoch
             doc_text = self._poll_doc_text("POLL")
@@ -1134,6 +1206,10 @@ class UiaStreamWatcher(threading.Thread):
                         sent_responding = False
                         last_waiting_kind = None
                         last_sent_bubbles = []
+                        turn_completed_seen = False
+                    if turn_completed_seen and is_agent_said:
+                        self._stop.wait(self.poll_interval)
+                        continue
                     if need_baseline:
                         last_baseline_epoch = baseline_epoch
                         baseline_text = clean_text
@@ -1142,6 +1218,7 @@ class UiaStreamWatcher(threading.Thread):
                         sent_responding = False
                         last_waiting_kind = None
                         last_sent_bubbles = []
+                        turn_completed_seen = False
                     elif waiting_kind and not stream_triggered:
                         if waiting_kind != last_waiting_kind:
                             last_waiting_kind = waiting_kind
@@ -1203,6 +1280,9 @@ class UiaStreamWatcher(threading.Thread):
                                         last_sent_bubbles = list(ready)
                                     self.hub.on_uia_stream_update(ready, is_final=is_agent_said)
                         prev_delta_len = dlen
+                        if is_agent_said:
+                            turn_completed_seen = True
+                            self.hub.mark_turn_ended()
 
             self._stop.wait(self.poll_interval)
 

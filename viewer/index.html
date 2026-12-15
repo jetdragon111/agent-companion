@@ -271,34 +271,47 @@
       let lastReplyBatchSig = "";
       let lastReplyBatchList = [];
       let lastReplyBatchTime = 0;
+      const recentSentHeads = new Map(); // normHead -> timestamp (ms)
 
       function cancelPendingSequence() {
         for (const t of pendingSeqTimers) clearTimeout(t);
         pendingSeqTimers = [];
       }
 
-      function removeBubbleEntry(entry) {
+      function removeBubbleEntry(entry, immediate = false) {
         if (!entry || entry.removed) return;
         entry.removed = true;
         if (entry.hideTimer) clearTimeout(entry.hideTimer);
         if (entry.typeTimer) clearInterval(entry.typeTimer);
+        if (entry.rmTimer) clearTimeout(entry.rmTimer);
         entry.el.classList.remove("visible");
         const idx = activeBubbles.indexOf(entry);
         if (idx >= 0) activeBubbles.splice(idx, 1);
-        setTimeout(() => {
+        if (immediate) {
           if (entry.el.parentNode) entry.el.parentNode.removeChild(entry.el);
-        }, 230);
+        } else {
+          entry.rmTimer = setTimeout(() => {
+            if (entry.el.parentNode) entry.el.parentNode.removeChild(entry.el);
+          }, 230);
+        }
+      }
+
+      function purgeDyingStatusNodes() {
+        for (const node of Array.from(bubbleStackEl.querySelectorAll(".speech-bubble.status-style:not(.visible)"))) {
+          if (node.parentNode) node.parentNode.removeChild(node);
+        }
       }
 
       function hideBubble() {
         cancelPendingSequence();
-        for (const entry of [...activeBubbles]) removeBubbleEntry(entry);
+        for (const entry of [...activeBubbles]) removeBubbleEntry(entry, false);
       }
 
-      function clearStatusBubbles() {
+      function clearStatusBubbles(immediate = false) {
         for (const entry of [...activeBubbles]) {
-          if (entry.isStatus || entry.isWaiting) removeBubbleEntry(entry);
+          if (entry.isStatus || entry.isWaiting) removeBubbleEntry(entry, immediate);
         }
+        if (immediate) purgeDyingStatusNodes();
       }
 
       function pushBubble(text, opts = {}) {
@@ -309,13 +322,33 @@
         const isWaiting = !!opts.waitingStyle;
         const durationMs = opts.durationMs ?? (isStatus ? 3200 : isWaiting ? 8200 : 7400);
 
-        if (isStatus || isWaiting) {
-          // Keep working/waiting prompt bubbles concise by replacing any prior transient prompt
-          clearStatusBubbles();
+        if (isStatus) {
+          // Reuse existing active status pill in-place to eliminate rapid-tool vertical jump/flicker
+          const existing = activeBubbles.find((e) => !e.removed && e.isStatus);
+          if (existing) {
+            if (existing.el.textContent !== clean) existing.el.textContent = clean;
+            if (opts.accentColor) existing.el.style.borderLeftColor = opts.accentColor;
+            if (existing.hideTimer) clearTimeout(existing.hideTimer);
+            if (durationMs > 0) {
+              existing.hideTimer = setTimeout(() => removeBubbleEntry(existing), durationMs);
+            }
+            return;
+          }
+          clearStatusBubbles(true);
+        } else if (isWaiting) {
+          const existing = activeBubbles.find((e) => !e.removed && e.isWaiting && e.fullText === clean);
+          if (existing) {
+            if (existing.hideTimer) clearTimeout(existing.hideTimer);
+            if (durationMs > 0) {
+              existing.hideTimer = setTimeout(() => removeBubbleEntry(existing), durationMs);
+            }
+            return;
+          }
+          clearStatusBubbles(true);
         } else {
-          clearStatusBubbles();
+          clearStatusBubbles(true);
           while (activeBubbles.length >= MAX_STACK_BUBBLES) {
-            removeBubbleEntry(activeBubbles[0]);
+            removeBubbleEntry(activeBubbles[0], true);
           }
         }
 
@@ -326,7 +359,16 @@
         el.textContent = isStatus ? clean : "";
         bubbleStackEl.appendChild(el);
 
-        const entry = { el, isStatus, isWaiting, hideTimer: null, typeTimer: null, removed: false };
+        const entry = {
+          el,
+          fullText: clean,
+          isStatus,
+          isWaiting,
+          hideTimer: null,
+          typeTimer: null,
+          rmTimer: null,
+          removed: false,
+        };
         activeBubbles.push(entry);
         el.addEventListener("click", () => removeBubbleEntry(entry));
 
@@ -374,53 +416,52 @@
 
         const isStatus = !!opts.statusStyle;
         const normHead = (s) => s.replace(/\s+/g, "").slice(0, 22);
-        let startIdx = 0;
+        let newItems = list;
 
         if (!isStatus) {
           const sig = list.join("\n");
           const now = performance.now();
-          const recent = now - lastReplyBatchTime < 18000;
+          const recent = now - lastReplyBatchTime < 60000;
           if (sig === lastReplyBatchSig && recent) {
             return;
           }
-          // Streaming incremental append: if previous reply bubbles match the leading prefix,
-          // only stack the newly arrived sentence(s) without duplicating or resetting earlier ones.
-          if (recent && lastReplyBatchList.length > 0 && list.length >= lastReplyBatchList.length) {
-            let shared = 0;
-            while (
-              shared < lastReplyBatchList.length &&
-              (list[shared] === lastReplyBatchList[shared] ||
-                (normHead(list[shared]).length >= 8 &&
-                  normHead(list[shared]) === normHead(lastReplyBatchList[shared])))
-            ) {
-              shared++;
-            }
-            if (shared === lastReplyBatchList.length) {
-              startIdx = shared;
-            }
+          // Prune expired heads (> 90s)
+          for (const [k, ts] of recentSentHeads) {
+            if (now - ts > 90000) recentSentHeads.delete(k);
           }
+
+          // Filter out any sentences already displayed recently (prevents mid-turn & final-turn duplication)
+          const filtered = list.filter((s) => {
+            const h = normHead(s);
+            return h.length < 8 || !recentSentHeads.has(h);
+          });
+
           lastReplyBatchSig = sig;
           lastReplyBatchList = list.slice();
           lastReplyBatchTime = now;
-          if (startIdx >= list.length) {
+          if (filtered.length === 0) {
             return;
           }
+          for (const s of filtered) {
+            const h = normHead(s);
+            if (h.length >= 8) recentSentHeads.set(h, now);
+          }
+          newItems = filtered;
         }
 
-        if (startIdx === 0) {
+        if (newItems.length === list.length) {
           cancelPendingSequence();
         }
-        clearStatusBubbles();
+        clearStatusBubbles(true);
 
         if (isStatus) {
           pushBubble(list[0], opts);
           return;
         }
 
-        // Display up to 3 sentences from the start of the response, staggered cleanly
-        const staggerMs = opts.staggerMs ?? 1400;
-        const baseDur = opts.durationMs ?? 7800;
-        const newItems = list.slice(startIdx);
+        // Display up to 3 newly arrived sentences, staggered cleanly
+        const staggerMs = opts.staggerMs ?? 1200;
+        const baseDur = opts.durationMs ?? 7000;
         newItems.forEach((sentence, idx) => {
           const delay = idx * staggerMs;
           const dur = baseDur + (newItems.length - 1 - idx) * 900;
@@ -831,6 +872,7 @@
         const prevState = rig.stateName === "responding" ? "idle" : rig.stateName;
         lastReplyBatchSig = "";
         lastReplyBatchList = [];
+        recentSentHeads.clear();
         applyState(
           "responding",
           "intro",
