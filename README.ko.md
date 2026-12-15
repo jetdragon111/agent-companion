@@ -10,9 +10,8 @@ Windows용 인터랙티브 2.5D 데스크톱 컴패니언 오버레이입니다.
 
 [Releases](../../releases)에서 최신 Windows 빌드를 받을 수 있습니다.
 
-- **Native `wgpu` Portable (`.zip`)**: WebView2 없이 단일 프로세스로 실행되는 순수 Rust 빌드 (메모리 사용량 최소).
-- **Installer (`.exe` / `.msi`)**: 사용자 단위 Tauri v2 설치 파일 (관리자 권한 불필요).
-- **Tauri Portable (`.zip`)**: 압축을 풀고 `Mecha-Shark-Companion.exe` 실행.
+- **`Mecha-Shark-Companion-windows-x64-recommended.zip` (권장)**: 순수 Rust (`wgpu` / DirectX 12) 단일 프로세스 빌드. 메모리 사용량이 가장 낮고 WebView2가 필요 없습니다. 압축을 풀고 `Mecha-Shark-Companion.exe`를 실행하세요.
+- **`Mecha-Shark-Companion-windows-x64-webview2-fallback.zip` (대체용 / 무거움)**: Tauri v2 + Edge WebView2 빌드. GPU나 가상 머신에서 DirectX 12를 쓸 수 없는 경우에만 사용하세요.
 
 > 코드 서명이 없는 오픈소스 빌드입니다. 첫 실행 시 Windows SmartScreen 경고가 뜨면 **추가 정보 > 실행**을 누르거나 아래 안내대로 직접 빌드할 수 있습니다.
 

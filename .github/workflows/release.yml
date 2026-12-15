@@ -37,13 +37,13 @@ jobs:
       - name: Stage runtime frontend & assets
         run: node scripts/stage_frontend.mjs
 
-      - name: Build Tauri v2 Windows installers (NSIS & MSI)
-        run: npm run build
-
-      - name: Build Pure-Rust wgpu native overlay
+      - name: Build Pure-Rust wgpu native overlay (Recommended)
         run: cargo build --release --manifest-path native/Cargo.toml
 
-      - name: Package Portable ZIPs
+      - name: Build Tauri v2 WebView2 fallback binary
+        run: npx tauri build --no-bundle
+
+      - name: Package Release ZIPs
         shell: pwsh
         run: |
           $readmeLines = @(
@@ -51,18 +51,9 @@ jobs:
             "================================",
             "1. Extract this folder anywhere.",
             "2. Run Mecha-Shark-Companion.exe.",
-            "3. Right-click the system tray icon for skins, camera, SFX, window move, or Antigravity hooks.",
+            "3. Right-click the system tray icon for language, skins, camera, SFX, window move, or Antigravity hooks.",
             "4. Hold Shift + Drag (or Alt + Drag) on the character to move the window."
           )
-
-          $stage = "release_portable"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "src-tauri\target\release\mecha-shark-companion.exe" "$stage\Mecha-Shark-Companion.exe"
-          Copy-Item "LICENSE" "$stage\LICENSE.txt"
-          Copy-Item "LICENSE-ASSETS" "$stage\LICENSE-ASSETS.txt"
-          Copy-Item "CREDITS.md" "$stage\CREDITS.md"
-          ($readmeLines -join "`r`n") | Set-Content -Encoding UTF8 "$stage\README-PORTABLE.txt"
-          Compress-Archive -Path "$stage\*" -DestinationPath "Mecha-Shark-Companion-windows-x64-portable.zip" -Force
 
           $stageNative = "release_portable_native"
           New-Item -ItemType Directory -Force -Path $stageNative | Out-Null
@@ -71,17 +62,44 @@ jobs:
           Copy-Item "LICENSE-ASSETS" "$stageNative\LICENSE-ASSETS.txt"
           Copy-Item "CREDITS.md" "$stageNative\CREDITS.md"
           ($readmeLines -join "`r`n") | Set-Content -Encoding UTF8 "$stageNative\README-PORTABLE.txt"
-          Compress-Archive -Path "$stageNative\*" -DestinationPath "Mecha-Shark-Companion-native-wgpu-windows-x64-portable.zip" -Force
+          Compress-Archive -Path "$stageNative\*" -DestinationPath "Mecha-Shark-Companion-windows-x64-recommended.zip" -Force
+
+          $stageFallback = "release_portable_fallback"
+          New-Item -ItemType Directory -Force -Path $stageFallback | Out-Null
+          Copy-Item "src-tauri\target\release\mecha-shark-companion.exe" "$stageFallback\Mecha-Shark-Companion.exe"
+          Copy-Item "LICENSE" "$stageFallback\LICENSE.txt"
+          Copy-Item "LICENSE-ASSETS" "$stageFallback\LICENSE-ASSETS.txt"
+          Copy-Item "CREDITS.md" "$stageFallback\CREDITS.md"
+          ($readmeLines -join "`r`n") | Set-Content -Encoding UTF8 "$stageFallback\README-PORTABLE.txt"
+          Compress-Archive -Path "$stageFallback\*" -DestinationPath "Mecha-Shark-Companion-windows-x64-webview2-fallback.zip" -Force
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: mecha-shark-windows-x64
           path: |
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/msi/*.msi
-            Mecha-Shark-Companion-windows-x64-portable.zip
-            Mecha-Shark-Companion-native-wgpu-windows-x64-portable.zip
+            Mecha-Shark-Companion-windows-x64-recommended.zip
+            Mecha-Shark-Companion-windows-x64-webview2-fallback.zip
+
+      - name: Remove stale release assets if re-publishing tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $keep = @(
+            "Mecha-Shark-Companion-windows-x64-recommended.zip",
+            "Mecha-Shark-Companion-windows-x64-webview2-fallback.zip"
+          )
+          $existing = gh release view "${{ github.ref_name }}" --json assets --jq ".assets[].name" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $existing) {
+            foreach ($asset in @($existing)) {
+              $name = $asset.Trim()
+              if ($name -and ($keep -notcontains $name)) {
+                gh release delete-asset "${{ github.ref_name }}" "$name" --yes
+              }
+            }
+          }
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -94,13 +112,12 @@ jobs:
             ## Mecha-Shark Companion
 
             ### Downloads
-            - **Native `wgpu` Portable (`.zip`)**: Single-process zero-WebView2 Windows build (lowest memory footprint).
-            - **Installer (`.exe` / `.msi`)**: Per-user Tauri v2 Windows installer (no admin required).
-            - **Tauri Portable (`.zip`)**: Extract anywhere and run `Mecha-Shark-Companion.exe`.
+            - **`Mecha-Shark-Companion-windows-x64-recommended.zip` (Recommended)**: Native Rust (`wgpu` / DirectX 12) single-process build. Lowest memory usage and no WebView2 required.
+            - **`Mecha-Shark-Companion-windows-x64-webview2-fallback.zip` (Fallback / Heavier)**: Tauri v2 + Edge WebView2 build. Use only if DirectX 12 is unavailable on your GPU or VM.
 
             ### Quick Start
-            1. Launch `Mecha-Shark-Companion.exe` (Windows 10/11 with WebView2).
-            2. Right-click the system tray icon to switch skins, camera framing, SFX, or toggle **Unlock Move & Resize**.
+            1. Extract the ZIP and run `Mecha-Shark-Companion.exe` (Windows 10/11).
+            2. Right-click the system tray icon (or open the HUD with `⚙` / `H`) to switch language (`EN` / `한국어`), skins, camera framing, SFX, or toggle **Unlock Move & Resize**.
             3. *(Optional)* Enable **Antigravity Global Hook** in the tray menu if you use Antigravity IDE.
             4. Drag the character to poke/pet, or hold `Shift + Drag` / `Alt + Drag` to move the window.
 
@@ -110,7 +127,5 @@ jobs:
             - Code: MIT (`LICENSE`)
             - Artwork & icons: CC BY-NC-SA 4.0 (`LICENSE-ASSETS`)
           files: |
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/msi/*.msi
-            Mecha-Shark-Companion-windows-x64-portable.zip
-            Mecha-Shark-Companion-native-wgpu-windows-x64-portable.zip
+            Mecha-Shark-Companion-windows-x64-recommended.zip
+            Mecha-Shark-Companion-windows-x64-webview2-fallback.zip

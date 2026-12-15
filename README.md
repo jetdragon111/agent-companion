@@ -10,9 +10,8 @@ Interactive 2.5D desktop companion overlay for Windows. Runs standalone with tra
 
 Get the latest Windows build from [Releases](../../releases):
 
-- **Native `wgpu` Portable (`.zip`)**: Single-process Rust build with no WebView2 dependency (lowest memory usage).
-- **Installer (`.exe` / `.msi`)**: Per-user Tauri v2 installer (no admin required).
-- **Tauri Portable (`.zip`)**: Extract and run `Mecha-Shark-Companion.exe`.
+- **`Mecha-Shark-Companion-windows-x64-recommended.zip` (Recommended)**: Native Rust (`wgpu` / DirectX 12) single-process build. Lowest memory usage and no WebView2 required. Extract and run `Mecha-Shark-Companion.exe`.
+- **`Mecha-Shark-Companion-windows-x64-webview2-fallback.zip` (Fallback / Heavier)**: Tauri v2 + Edge WebView2 build. Only needed if your GPU or VM does not support DirectX 12.
 
 > Unsigned open-source build. If Windows SmartScreen appears on first launch, click **More info > Run anyway**, or build from source below.
 
