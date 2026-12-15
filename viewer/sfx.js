@@ -24,6 +24,7 @@ export class MechaSharkSFX {
     this.masterGain = null;
     this.noiseBuffer = null;
     this.customBuffers = new Map();
+    this._patStep = 0;
 
     // Load persisted user preferences safely
     let savedMode = "alerts";
@@ -149,7 +150,7 @@ export class MechaSharkSFX {
         this._playArmorTap(now);
         break;
       case "touch_muscle":
-        this._playMuscleBounce(now);
+        this._playMuscleBounce(now, meta);
         break;
       case "touch_tail":
         this._playTailWhoosh(now);
@@ -179,7 +180,7 @@ export class MechaSharkSFX {
     osc.stop(t0 + dur + 0.02);
   }
 
-  _noise(t0, dur, filterType, freqStart, freqEnd, q, peakGain) {
+  _noise(t0, dur, filterType, freqStart, freqEnd, q, peakGain, attack = 0.008) {
     if (!this.noiseBuffer) return;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -192,7 +193,7 @@ export class MechaSharkSFX {
     }
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(peakGain, t0 + 0.008);
+    g.gain.linearRampToValueAtTime(peakGain, t0 + Math.min(attack, dur * 0.45));
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     src.connect(filt);
     filt.connect(g);
@@ -240,34 +241,20 @@ export class MechaSharkSFX {
   }
 
   _playPatPurr(now, happy) {
-    // Soft low robotic motor purr hum (warmer pitch when happy)
-    const base = 96 + happy * 32;
-    const osc = this.ctx.createOscillator();
-    const lfo = this.ctx.createOscillator();
-    const lfoGain = this.ctx.createGain();
-    const g = this.ctx.createGain();
+    // Soothing affectionate companion chime + silky stroke whisper (replaces harsh buzzing LFO)
+    const motif = happy > 0.55
+      ? [587.33, 659.25, 783.99, 880.0]   // D5, E5, G5, A5 (warmer & brighter when happy)
+      : [523.25, 587.33, 659.25, 783.99]; // C5, D5, E5, G5 (calm & cozy)
+    const freq = motif[this._patStep % motif.length];
+    this._patStep = (this._patStep + 1) % motif.length;
 
-    osc.type = "triangle";
-    osc.frequency.setValueAtTime(base, now);
-    osc.frequency.linearRampToValueAtTime(base * 1.12, now + 0.28);
+    // Gentle silky petting brush whisper
+    this._noise(now, 0.15, "bandpass", 1300, 1950, 1.0, 0.042, 0.038);
 
-    lfo.type = "sine";
-    lfo.frequency.value = 24;
-    lfoGain.gain.value = 0.06;
-
-    g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(0.18, now + 0.04);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
-
-    lfo.connect(lfoGain);
-    lfoGain.connect(g.gain);
-    osc.connect(g);
-    g.connect(this.masterGain);
-
-    osc.start(now);
-    lfo.start(now);
-    osc.stop(now + 0.36);
-    lfo.stop(now + 0.36);
+    // Warm soft bell-pad primary tone + delicate harmonic shimmer + cozy lower octave hum
+    this._tone(now + 0.01, 0.34, freq * 0.995, freq * 1.004, "sine", 0.088, 0.026);
+    this._tone(now + 0.038, 0.27, freq * 1.5, freq * 1.505, "sine", 0.028, 0.032);
+    this._tone(now + 0.012, 0.30, freq * 0.5, freq * 0.502, "sine", 0.036, 0.042);
   }
 
   _playArmorTap(now) {
@@ -277,21 +264,35 @@ export class MechaSharkSFX {
     this._noise(now, 0.035, "bandpass", 1800, 1200, 2.5, 0.12);
   }
 
-  _playMuscleBounce(now) {
-    // Elastic rubbery synthetic-muscle low bounce ("boomp-bloop")
+  _playMuscleBounce(now, meta = {}) {
+    // Tactile matte nanosuit / neoprene polymer contact (no boomy drum pitch-drop)
+    const jitter = 0.93 + Math.random() * 0.14;
+    if (meta && meta.gesture === "rub") {
+      // Smooth synthetic fabric glide stroke
+      this._noise(now, 0.13, "bandpass", 880 * jitter, 1280 * jitter, 1.5, 0.105, 0.026);
+      this._noise(now, 0.11, "bandpass", 340 * jitter, 430 * jitter, 1.2, 0.060, 0.024);
+      return;
+    }
+    // Soft damped polymer-suit press: subtle fabric contact + gentle upward cushioned give
+    this._noise(now, 0.075, "bandpass", 720 * jitter, 440 * jitter, 1.5, 0.135, 0.011);
+    this._noise(now, 0.045, "bandpass", 1900 * jitter, 1220 * jitter, 1.3, 0.048, 0.007);
+
     const osc = this.ctx.createOscillator();
+    const lp = this.ctx.createBiquadFilter();
     const g = this.ctx.createGain();
     osc.type = "sine";
-    osc.frequency.setValueAtTime(145, now);
-    osc.frequency.exponentialRampToValueAtTime(92, now + 0.055);
-    osc.frequency.exponentialRampToValueAtTime(178, now + 0.16);
+    osc.frequency.setValueAtTime(195 * jitter, now);
+    osc.frequency.exponentialRampToValueAtTime(232 * jitter, now + 0.075);
+    lp.type = "lowpass";
+    lp.frequency.value = 340;
     g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(0.28, now + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.20);
-    osc.connect(g);
+    g.gain.linearRampToValueAtTime(0.062, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.088);
+    osc.connect(lp);
+    lp.connect(g);
     g.connect(this.masterGain);
     osc.start(now);
-    osc.stop(now + 0.22);
+    osc.stop(now + 0.105);
   }
 
   _playTailWhoosh(now) {

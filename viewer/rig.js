@@ -726,9 +726,12 @@ export class MechaSharkRig {
     if (this._rubSfxCooldown <= 0) {
       this._rubSfxCooldown = 0.44;
       if (zone === "pelvis" && material === "muscle") {
-        this.onSfx("touch_startle", { happiness: this._happiness });
+        this.onSfx("touch_startle", { happiness: this._happiness, gesture: "rub" });
       } else {
-        this.onSfx(material === "muscle" ? "touch_muscle" : "touch_armor", { happiness: this._happiness });
+        this.onSfx(material === "muscle" ? "touch_muscle" : "touch_armor", {
+          happiness: this._happiness,
+          gesture: "rub",
+        });
       }
     }
   }

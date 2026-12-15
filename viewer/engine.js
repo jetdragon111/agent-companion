@@ -186,10 +186,145 @@ uniform vec2  uBlushCenterR;
 uniform vec2  uBlushCenterL;
 uniform vec2  uBlushRadius;
 uniform vec2  uBlushMouthFadeY;
+uniform vec2  uTexelSize;
+uniform float uSuitSmooth;
+uniform float uSuitPattern;
 
 out vec4 outColor;
 
+// 1.0 on dark charcoal synthetic muscle, 0.0 on cool-steel metallic armor
+float muscleToneWeight(vec3 c) {
+  float l = dot(c, vec3(0.299, 0.587, 0.114));
+  float cool = c.b - c.r;
+  float notBright = 1.0 - smoothstep(0.34, 0.47, l);
+  float notSteel = 1.0 - smoothstep(0.032, 0.056, cool);
+  return notBright * notSteel;
+}
+
+// Anti-aliased procedural hexagonal tactical-suit micro-mesh in undeformed canvas pixel space
+float hexWeavePattern(vec2 p, float cellPx, float pxFootprint) {
+  float aaFade = smoothstep(cellPx * 0.58, cellPx * 0.22, pxFootprint);
+  if (aaFade <= 0.001) return 0.0;
+
+  vec2 q = p / cellPx;
+  const vec2 s = vec2(1.0, 1.7320508);
+  vec2 a = mod(q, s) - s * 0.5;
+  vec2 b = mod(q - s * 0.5, s) - s * 0.5;
+  vec2 gv = dot(a, a) < dot(b, b) ? a : b;
+  vec2 ag = abs(gv);
+  float hexDist = max(dot(ag, normalize(s)), ag.x);
+  float edgeDist = 0.5 - hexDist;
+
+  float fw = max(0.038, (pxFootprint / cellPx) * 1.15);
+  float seam = 1.0 - smoothstep(0.028, 0.028 + fw, edgeDist);
+  float bevel = smoothstep(0.11, 0.36, edgeDist) * 0.42;
+  return (bevel - seam * 0.85) * aaFade;
+}
+
+vec3 applyTorsoSuitFinish(vec3 baseRgb, vec4 rawTex, vec2 uv, vec2 localPos, float pxFootprint) {
+  float ySmooth = smoothstep(488.0, 540.0, localPos.y) * smoothstep(1405.0, 1295.0, localPos.y);
+  float yPattern = smoothstep(488.0, 540.0, localPos.y) * smoothstep(1560.0, 1430.0, localPos.y);
+  float xZone = smoothstep(420.0, 495.0, localPos.x) * smoothstep(1332.0, 1257.0, localPos.x);
+  float zoneMax = max(ySmooth * uSuitSmooth, yPattern * uSuitPattern) * xZone;
+  if (zoneMax <= 0.002) return baseRgb;
+
+  float selfMuscle = muscleToneWeight(rawTex.rgb);
+  if (selfMuscle <= 0.01) return baseRgb;
+
+  // Explicit mip level avoids implicit derivative artifacts in non-uniform branches (ANGLE/D3D11)
+  float tapLod = clamp(log2(max(pxFootprint, 1.0)), 0.0, 3.0);
+
+  // Guard immediate armor-plate borders & silhouette ink outlines so they stay razor-sharp
+  const vec2 guardDirs[4] = vec2[4](
+    vec2(0.7071, 0.7071), vec2(-0.7071, 0.7071),
+    vec2(0.7071, -0.7071), vec2(-0.7071, -0.7071)
+  );
+  float borderSafe = 1.0;
+  for (int i = 0; i < 4; i++) {
+    vec4 gTap = textureLod(uTex, uv + guardDirs[i] * 5.5 * uTexelSize, tapLod);
+    float gOk = smoothstep(0.70, 0.95, gTap.a) * smoothstep(0.25, 0.65, muscleToneWeight(gTap.rgb));
+    borderSafe = min(borderSafe, mix(0.22, 1.0, gOk));
+  }
+
+  vec3 rgb = baseRgb;
+  float smoothMask = selfMuscle * borderSafe * ySmooth * xZone * uSuitSmooth;
+
+  if (smoothMask > 0.002) {
+    // Two-ring muscle-only neighborhood kernel to bridge deep chest cleavage & abs crevices
+    const vec2 dirsA[8] = vec2[8](
+      vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0),
+      vec2( 0.7071,  0.7071), vec2(-0.7071,  0.7071), vec2( 0.7071, -0.7071), vec2(-0.7071, -0.7071)
+    );
+    const vec2 dirsB[8] = vec2[8](
+      vec2( 0.9239,  0.3827), vec2(-0.9239,  0.3827), vec2( 0.9239, -0.3827), vec2(-0.9239, -0.3827),
+      vec2( 0.3827,  0.9239), vec2(-0.3827,  0.9239), vec2( 0.3827, -0.9239), vec2(-0.3827, -0.9239)
+    );
+
+    vec3 sumAvg = vec3(0.0);
+    float wAvg = 0.0;
+    vec3 sumFill = vec3(0.0);
+    float wFill = 0.0;
+
+    for (int i = 0; i < 8; i++) {
+      vec4 t1 = textureLod(uTex, uv + dirsA[i] * 11.0 * uTexelSize, tapLod);
+      float m1 = smoothstep(0.65, 0.95, t1.a) * muscleToneWeight(t1.rgb);
+      float l1 = dot(t1.rgb, vec3(0.299, 0.587, 0.114));
+      float f1 = m1 * smoothstep(0.07, 0.21, l1);
+      sumAvg += t1.rgb * m1;
+      wAvg += m1;
+      sumFill += t1.rgb * f1;
+      wFill += f1;
+
+      vec4 t2 = textureLod(uTex, uv + dirsB[i] * 24.0 * uTexelSize, tapLod);
+      float m2 = smoothstep(0.65, 0.95, t2.a) * muscleToneWeight(t2.rgb) * 0.85;
+      float l2 = dot(t2.rgb, vec3(0.299, 0.587, 0.114));
+      float f2 = m2 * smoothstep(0.07, 0.21, l2);
+      sumAvg += t2.rgb * m2;
+      wAvg += m2;
+      sumFill += t2.rgb * f2;
+      wFill += f2;
+    }
+
+    if (wAvg > 0.05) {
+      vec3 neighAvg = sumAvg / wAvg;
+      vec3 neighFill = wFill > 0.05 ? (sumFill / wFill) : neighAvg;
+      vec3 fillTarget = mix(neighAvg, neighFill, 0.62);
+
+      float curLum = dot(rgb, vec3(0.299, 0.587, 0.114));
+      float targetLum = dot(fillTarget, vec3(0.299, 0.587, 0.114));
+
+      // 1) Crevice Lift: raise deep dark chest/abs furrows toward surrounding matte charcoal tone
+      float creviceDepth = clamp((targetLum - curLum) / max(targetLum, 0.08), 0.0, 1.0);
+      float liftAmt = smoothstep(0.06, 0.62, creviceDepth) * 0.80 * smoothMask;
+      rgb = mix(rgb, fillTarget, liftAmt);
+
+      // 2) Matte Tone Compression: damp overly glossy/bulbous highlights & deep contrast troughs
+      float postLum = dot(rgb, vec3(0.299, 0.587, 0.114));
+      float specExcess = clamp((postLum - 0.245) / 0.17, 0.0, 1.0);
+      vec3 matteCap = mix(neighAvg, vec3(0.235, 0.240, 0.255), 0.45);
+      rgb = mix(rgb, matteCap, specExcess * 0.56 * smoothMask);
+
+      // Gentle overall shadow-floor compression toward suit midtone for calm tactical read
+      float floorGap = clamp((0.175 - postLum) / 0.175, 0.0, 1.0);
+      rgb = mix(rgb, max(rgb, vec3(0.165, 0.168, 0.178)), floorGap * 0.42 * smoothMask);
+    }
+  }
+
+  // 3) Subtle Techwear Hexagonal Micro-Mesh Pattern Overlay (locked to undeformed mesh coords)
+  float patMask = selfMuscle * borderSafe * yPattern * xZone * uSuitPattern;
+  if (patMask > 0.002) {
+    float hex = hexWeavePattern(localPos, 17.5, pxFootprint);
+    vec3 weaveTint = hex >= 0.0 ? vec3(0.95, 0.98, 1.05) : vec3(0.92, 0.94, 0.98);
+    rgb = clamp(rgb + weaveTint * (hex * 0.036 * patMask), 0.0, 1.0);
+  }
+
+  return rgb;
+}
+
 void main() {
+  // Evaluate screen-space footprint in uniform control flow before any conditional discard/branch
+  float pxFootprint = max(fwidth(vLocalPos.x), fwidth(vLocalPos.y));
+
   vec4 tex = texture(uTex, vTexCoord);
   if (tex.a < 0.004) discard;
 
@@ -205,6 +340,10 @@ void main() {
 
   vec3 rgb = tex.rgb * uTint * uIntensity;
   float alpha = tex.a * maskA * uOpacity;
+
+  if ((uSuitSmooth > 0.001 || uSuitPattern > 0.001) && uIsBloom == 0) {
+    rgb = applyTorsoSuitFinish(rgb, tex, vTexCoord, vLocalPos, pxFootprint);
+  }
 
   if (uBlush > 0.001 && uIsBloom == 0) {
     // Subtle rosy cheek blush anchored to head_base cheek plates right below the eyes
@@ -344,6 +483,8 @@ export class WebGL2RigEngine {
     this.camera = { centerX: 0.5, centerY: 0.505, zoom: 1.0 };
     this.cameraTarget = { centerX: 0.5, centerY: 0.505, zoom: 1.0 };
     this.transparentBg = false;
+    this.suitSmooth = 0.78;
+    this.suitPattern = 0.65;
     this.vfx = new WebGL2ParticleVFX(this.gl);
     this._identityMat = mat3Identity();
     this._lastViewProj = mat3Identity();
@@ -410,6 +551,9 @@ export class WebGL2RigEngine {
       blushCenterL: gl.getUniformLocation(prog, "uBlushCenterL"),
       blushRadius: gl.getUniformLocation(prog, "uBlushRadius"),
       blushMouthFadeY: gl.getUniformLocation(prog, "uBlushMouthFadeY"),
+      texelSize: gl.getUniformLocation(prog, "uTexelSize"),
+      suitSmooth: gl.getUniformLocation(prog, "uSuitSmooth"),
+      suitPattern: gl.getUniformLocation(prog, "uSuitPattern"),
     };
   }
 
@@ -1103,6 +1247,7 @@ export class WebGL2RigEngine {
     gl.uniform2f(this.uniforms.blushCenterL, this.blushCfg.leftCenter[0], this.blushCfg.leftCenter[1]);
     gl.uniform2f(this.uniforms.blushRadius, this.blushCfg.radius[0], this.blushCfg.radius[1]);
     gl.uniform2f(this.uniforms.blushMouthFadeY, this.blushCfg.mouthFadeY[0], this.blushCfg.mouthFadeY[1]);
+    gl.uniform2f(this.uniforms.texelSize, 1.0 / this.canvasWidth, 1.0 / this.canvasHeight);
     gl.uniform1i(this.uniforms.tex, 0);
     gl.uniform1i(this.uniforms.maskTex, 1);
 
@@ -1165,6 +1310,9 @@ export class WebGL2RigEngine {
       gl.uniform1f(this.uniforms.opacity, p.opacity);
       gl.uniform1i(this.uniforms.isBloom, 0);
       gl.uniform1f(this.uniforms.blush, p.blush || 0);
+      const isTorso = layer.id === "torso_base";
+      gl.uniform1f(this.uniforms.suitSmooth, isTorso ? this.suitSmooth : 0.0);
+      gl.uniform1f(this.uniforms.suitPattern, isTorso ? this.suitPattern : 0.0);
       gl.drawElements(gl.TRIANGLES, layer.mesh.count, gl.UNSIGNED_SHORT, 0);
 
       // Additive emissive bloom pass for glowing cyan/state eyes
@@ -1189,6 +1337,8 @@ export class WebGL2RigEngine {
         gl.uniform1f(this.uniforms.intensity, p.intensity * 0.95);
         gl.uniform1f(this.uniforms.opacity, p.opacity * p.bloom);
         gl.uniform1i(this.uniforms.isBloom, 1);
+        gl.uniform1f(this.uniforms.suitSmooth, 0.0);
+        gl.uniform1f(this.uniforms.suitPattern, 0.0);
         gl.drawElements(gl.TRIANGLES, layer.mesh.count, gl.UNSIGNED_SHORT, 0);
       }
     }

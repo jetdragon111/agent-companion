@@ -135,6 +135,16 @@
         <div class="slider-head"><span>Eye Glow</span><span id="valGlow">1.00</span></div>
         <input type="range" id="slGlow" min="0.4" max="2.0" step="0.05" value="1" />
       </div>
+
+      <div class="slider-group">
+        <div class="slider-head"><span>Suit Soften</span><span id="valSuitSmooth">78%</span></div>
+        <input type="range" id="slSuitSmooth" min="0" max="1" step="0.02" value="0.78" />
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-head"><span>Suit Pattern</span><span id="valSuitPattern">65%</span></div>
+        <input type="range" id="slSuitPattern" min="0" max="1" step="0.02" value="0.65" />
+      </div>
     </div>
 
     <div class="hint">
@@ -556,6 +566,50 @@
       bindOverride("slPhys", "valPhys", "physicsStrength");
       bindOverride("slGlow", "valGlow", "eyeGlow");
 
+      // Torso suit crevice softening & techwear micro-mesh pattern sliders (persisted locally)
+      const DEFAULT_SUIT_SMOOTH = 0.78;
+      const DEFAULT_SUIT_PATTERN = 0.65;
+      const slSuitSmooth = document.getElementById("slSuitSmooth");
+      const valSuitSmooth = document.getElementById("valSuitSmooth");
+      const slSuitPattern = document.getElementById("slSuitPattern");
+      const valSuitPattern = document.getElementById("valSuitPattern");
+
+      function applySuitFinish(smoothVal, patternVal, persist = true) {
+        const sm = Math.max(0, Math.min(1, Number(smoothVal)));
+        const pt = Math.max(0, Math.min(1, Number(patternVal)));
+        engine.suitSmooth = Number.isNaN(sm) ? DEFAULT_SUIT_SMOOTH : sm;
+        engine.suitPattern = Number.isNaN(pt) ? DEFAULT_SUIT_PATTERN : pt;
+        slSuitSmooth.value = engine.suitSmooth;
+        valSuitSmooth.textContent = `${Math.round(engine.suitSmooth * 100)}%`;
+        slSuitPattern.value = engine.suitPattern;
+        valSuitPattern.textContent = `${Math.round(engine.suitPattern * 100)}%`;
+        if (persist) {
+          try {
+            localStorage.setItem("mechaShark.suitSmooth", String(engine.suitSmooth));
+            localStorage.setItem("mechaShark.suitPattern", String(engine.suitPattern));
+          } catch (_) {}
+        }
+      }
+
+      {
+        let initSm = DEFAULT_SUIT_SMOOTH;
+        let initPt = DEFAULT_SUIT_PATTERN;
+        try {
+          const savedSm = parseFloat(localStorage.getItem("mechaShark.suitSmooth"));
+          const savedPt = parseFloat(localStorage.getItem("mechaShark.suitPattern"));
+          if (!Number.isNaN(savedSm)) initSm = savedSm;
+          if (!Number.isNaN(savedPt)) initPt = savedPt;
+        } catch (_) {}
+        applySuitFinish(initSm, initPt, false);
+      }
+
+      slSuitSmooth.addEventListener("input", () => {
+        applySuitFinish(parseFloat(slSuitSmooth.value), engine.suitPattern, true);
+      });
+      slSuitPattern.addEventListener("input", () => {
+        applySuitFinish(engine.suitSmooth, parseFloat(slSuitPattern.value), true);
+      });
+
       document.getElementById("btnAutoReset").addEventListener("click", () => {
         rig.overrides.gazeX = null;
         rig.overrides.gazeY = null;
@@ -565,6 +619,7 @@
         rig.overrides.headTilt = null;
         rig.overrides.physicsStrength = 1.0;
         rig.overrides.eyeGlow = 1.0;
+        applySuitFinish(DEFAULT_SUIT_SMOOTH, DEFAULT_SUIT_PATTERN, true);
         for (const [slId, valId, defVal, label] of [
           ["slGazeX", "valGazeX", 0, "auto"],
           ["slGazeY", "valGazeY", 0, "auto"],
@@ -856,6 +911,17 @@
       if (params.get("hud") === "1") document.body.classList.remove("hud-hidden");
       if (params.get("fps")) applyFpsCap(Number(params.get("fps")));
 
+      // Resolve Bridge HTTP origin before skin discovery & SSE connection
+      const bridgeParam = params.get("bridge");
+      const bridgeOrigin =
+        bridgeParam === "0"
+          ? null
+          : bridgeParam && bridgeParam.startsWith("http")
+          ? bridgeParam.replace(/\/$/, "")
+          : isTauri
+          ? "http://127.0.0.1:8765"
+          : window.location.origin;
+
       // Restore saved, `.active`, or URL-selected character variant (for both Tauri IPC & HTTP bridge)
       const urlVariant = params.get("variant");
       let savedVariant = null;
@@ -894,15 +960,6 @@
 
       // Live Antigravity Bridge SSE connection (auto-fallback to LOCAL if static server)
       let bridgeConnected = false;
-      const bridgeParam = params.get("bridge");
-      const bridgeOrigin =
-        bridgeParam === "0"
-          ? null
-          : bridgeParam && bridgeParam.startsWith("http")
-          ? bridgeParam.replace(/\/$/, "")
-          : isTauri
-          ? "http://127.0.0.1:8765"
-          : window.location.origin;
 
       function setBridgeUi(connected) {
         bridgeConnected = connected;
@@ -1056,6 +1113,8 @@
           sfx.setVolume(v);
           syncSfxUi();
         },
+        setSuitSmooth: (v) => applySuitFinish(v, engine.suitPattern, true),
+        setSuitPattern: (v) => applySuitFinish(engine.suitSmooth, v, true),
         setGlobalPointer: (dxNorm, dyNorm, distPx = 0) => rig.setGlobalPointer(dxNorm, dyNorm, distPx),
         setAudioAmplitude: (v) => {
           rig.externalAudioAmp = v === null ? null : Number(v);
