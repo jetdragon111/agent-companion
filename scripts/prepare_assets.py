@@ -374,30 +374,10 @@ def main():
     legs.save(os.path.join(LAYERS_DIR, "legs_base.png"), optimize=True)
     print("[LAYER] legs_base.png")
 
-    # torso_base (trimming exposed lower hip mechanical cylinders outside V-pelvis with soft feather)
-    torso = Image.open(os.path.join(IMG_DIR, "torso_base.png")).convert("RGBA")
-    # Erase lower-left and lower-right exposed mechanical hip cylinders below the sleek V-armor hip line
-    torso = apply_erase_polygons(
-        torso,
-        polygons=[
-            # Left hip hydraulic tubes (viewer left, below armor trim diagonal)
-            [
-                (350, 1280), (495, 1272), (558, 1308), (620, 1345),
-                (672, 1396), (728, 1468), (762, 1528), (785, 1600),
-                (350, 1600),
-            ],
-            # Right hip hydraulic tubes (viewer right, mirror)
-            [
-                (1400, 1280), (1255, 1272), (1192, 1308), (1130, 1345),
-                (1078, 1396), (1022, 1468), (988, 1528), (965, 1600),
-                (1400, 1600),
-            ],
-        ],
-        feather=3.0,
-    )
-    torso = clean_alpha_and_optimize(torso)
+    # torso_base (source img/torso_base.png already has clean retouched V-pelvis hip edges)
+    torso = clean_alpha_and_optimize(Image.open(os.path.join(IMG_DIR, "torso_base.png")))
     torso.save(os.path.join(LAYERS_DIR, "torso_base.png"), optimize=True)
-    print("[LAYER] torso_base.png (hip socket cleanup)")
+    print("[LAYER] torso_base.png")
 
     # arm_right (viewer left — trim protruding inward gear & axle pin past pauldron inner rim)
     arm_r = Image.open(os.path.join(IMG_DIR, "arm_right.png")).convert("RGBA")

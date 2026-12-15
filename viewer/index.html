@@ -1132,7 +1132,11 @@
           if (rawSz) {
             const parsedSz = JSON.parse(rawSz);
             if (parsedSz?.w >= 180 && parsedSz?.h >= 220) {
-              tauriInvoke("set_window_size", { width: parsedSz.w, height: parsedSz.h }).catch(() => {});
+              tauriInvoke("set_window_size", {
+                width: parsedSz.w,
+                height: parsedSz.h,
+                reposition: true,
+              }).catch(() => {});
             }
           }
         } catch (_) {}

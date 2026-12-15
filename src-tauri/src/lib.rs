@@ -111,12 +111,32 @@ fn start_window_resize(window: WebviewWindow, direction: String) -> Result<(), S
 }
 
 #[tauri::command]
-fn set_window_size(window: WebviewWindow, width: f64, height: f64) -> Result<(), String> {
-    let w = width.clamp(180.0, 1600.0);
-    let h = height.clamp(220.0, 1800.0);
+fn set_window_size(
+    window: WebviewWindow,
+    width: f64,
+    height: f64,
+    reposition: Option<bool>,
+) -> Result<(), String> {
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let (max_w, max_h) = if let Ok(Some(monitor)) = window.primary_monitor() {
+        let area = monitor.work_area();
+        let aw = (area.size.width as f64 / scale - 48.0).clamp(240.0, 1600.0);
+        let ah = (area.size.height as f64 / scale - 32.0).clamp(280.0, 1800.0);
+        (aw, ah)
+    } else {
+        (1600.0, 1800.0)
+    };
+    let w = width.clamp(180.0, max_w);
+    let h = height.clamp(220.0, max_h);
     window
         .set_size(Size::Logical(LogicalSize::new(w, h)))
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if reposition.unwrap_or(true) {
+        let phys_w = (w * scale).round() as i32;
+        let phys_h = (h * scale).round() as i32;
+        position_bottom_right_for_size(&window, phys_w, phys_h);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -238,20 +258,24 @@ fn spawn_skins_watcher(app: AppHandle) {
     });
 }
 
-fn position_bottom_right(window: &WebviewWindow) {
+fn position_bottom_right_for_size(window: &WebviewWindow, phys_w: i32, phys_h: i32) {
     if let Ok(Some(monitor)) = window.primary_monitor() {
         let area = monitor.work_area();
-        if let Ok(win_size) = window.outer_size() {
-            let margin_x: i32 = 16;
-            let margin_y: i32 = 12;
-            let x = area.position.x + (area.size.width as i32) - (win_size.width as i32) - margin_x;
-            let y =
-                area.position.y + (area.size.height as i32) - (win_size.height as i32) - margin_y;
-            let _ = window.set_position(PhysicalPosition::new(
-                x.max(area.position.x),
-                y.max(area.position.y),
-            ));
-        }
+        let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+        let margin_x: i32 = (24.0 * scale).round() as i32;
+        let margin_y: i32 = (16.0 * scale).round() as i32;
+        let max_x = area.position.x + (area.size.width as i32) - phys_w - margin_x;
+        let max_y = area.position.y + (area.size.height as i32) - phys_h - margin_y;
+        let _ = window.set_position(PhysicalPosition::new(
+            max_x.max(area.position.x),
+            max_y.max(area.position.y),
+        ));
+    }
+}
+
+fn position_bottom_right(window: &WebviewWindow) {
+    if let Ok(win_size) = window.outer_size() {
+        position_bottom_right_for_size(window, win_size.width as i32, win_size.height as i32);
     }
 }
 

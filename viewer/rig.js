@@ -845,66 +845,67 @@ export class MechaSharkRig {
     }
 
     if (this.stateName === "sleeping") {
-      // On the verge of falling asleep: heavy drowsy eyelids drift gently while keeping glowing eyes visible
+      // On the verge of falling asleep: heavy drowsy eyelids (~54-64% = ~55-70% iris covered) keeping eyes clearly visible
       this.blinkPhase = -1;
       const nodCycle = Math.sin(this.time * 0.72) * 0.5 + 0.5;
-      const sleepLid = clamp(0.56 + Math.pow(nodCycle, 1.4) * 0.16 + reactSquint, 0.50, 0.76);
+      const sleepLid = clamp(0.54 + Math.pow(nodCycle, 1.4) * 0.11 + reactSquint, 0.48, 0.72);
       this.blinkValue = lerp(this.blinkValue, sleepLid, 1 - Math.exp(-4.5 * dt));
       return;
     }
+
+    // Expressive base eyelid level per state (calibrated to eyelidSlidePx = -32px linear eye opening)
+    let baseLid = 0;
+    if (this.stateName === "thinking") baseLid = 0.28;      // noticeable focused squint (~16% iris)
+    else if (this.stateName === "working") baseLid = 0.12;  // crisp attentive gaze
+    else if (this.stateName === "waiting") baseLid = 0.06;  // bright open friendly retriever eyes
+    else if (this.stateName === "error") baseLid = 0.14;
+    else if (this.stateName === "done") baseLid = 0.34;     // clearly visible satisfied smile squint (~21% iris)
+    else if (this.stateName === "drowsy") {
+      // Noticeably drooped sleepy eyelids (~30-35% iris covered), strictly below 50% closed
+      baseLid = clamp(0.40 + Math.sin(this.time * 0.9) * 0.035, 0.34, 0.45);
+    } else if (this.stateName === "idle") {
+      // Gentle warm eye softness at high hidden happiness
+      baseLid = smoothstep(60, 95, this._happiness) * 0.14;
+    }
+
+    const maxBase = this.stateName === "drowsy" ? 0.46 : 0.85;
+    const targetLid = clamp(baseLid + reactSquint, 0, maxBase);
 
     if (this.blinkPhase >= 0) {
       this.blinkPhase += dt / this.blinkDuration;
       if (this.blinkPhase >= 1.0) {
         this.blinkPhase = -1;
-        this.blinkValue = 0;
+        this.blinkValue = targetLid;
         if (this.pendingDoubleBlink) {
           this.pendingDoubleBlink = false;
           this.blinkTimer = 0.12;
         } else {
           // Slower heavy blink interval when thinking or drowsy
-          const slowBias = this.stateName === "thinking" || this.sleepyFactor > 0.3 ? 1.4 : 1.0;
+          const slowBias = this.stateName === "thinking" || this.sleepyFactor > 0.3 ? 1.45 : 1.0;
           this.blinkTimer = (2.4 + Math.random() * 3.4) * slowBias;
         }
       } else {
         const p = this.blinkPhase;
         if (p < 0.38) {
           const t = p / 0.38;
-          this.blinkValue = t * t * (3 - 2 * t);
+          this.blinkValue = lerp(targetLid, 1.0, t * t * (3 - 2 * t));
         } else if (p < 0.52) {
           this.blinkValue = 1.0;
         } else {
           const t = (p - 0.52) / 0.48;
-          this.blinkValue = 1.0 - t * t * (3 - 2 * t);
+          this.blinkValue = lerp(1.0, targetLid, t * t * (3 - 2 * t));
         }
       }
     } else {
       this.blinkTimer -= dt;
       if (this.blinkTimer <= 0) {
         this.blinkPhase = 0;
-        const sleepySlow = this.sleepyFactor > 0.3 ? 0.18 : this.stateName === "thinking" ? 0.08 : 0.0;
+        const sleepySlow = this.sleepyFactor > 0.3 ? 0.20 : this.stateName === "thinking" ? 0.08 : 0.0;
         this.blinkDuration = 0.15 + Math.random() * 0.05 + sleepySlow;
         this.pendingDoubleBlink = this.sleepyFactor < 0.3 && Math.random() < 0.18;
       }
 
-      // Expressive base eyelid level per state + drowsiness + happy warmth + touch reaction
-      let baseLid = 0;
-      if (this.stateName === "thinking") baseLid = 0.34;     // noticeable strained focus squint
-      else if (this.stateName === "working") baseLid = 0.14;
-      else if (this.stateName === "waiting") baseLid = 0.12; // warm bright attentive eyes (friendly, not staring)
-      else if (this.stateName === "error") baseLid = 0.16;
-      else if (this.stateName === "done") baseLid = 0.36;    // clearly visible warm satisfied smile squint
-      else if (this.stateName === "drowsy") {
-        // Slightly drooped sleepy eyelids, strictly staying below half-closed (< 0.50)
-        baseLid = clamp(0.34 + Math.sin(this.time * 0.9) * 0.05, 0.26, 0.44);
-      } else if (this.stateName === "idle") {
-        // Gentle warm eye softness at high hidden happiness
-        baseLid = smoothstep(60, 95, this._happiness) * 0.12;
-      }
-
-      const maxBase = this.stateName === "drowsy" ? 0.47 : 0.88;
-      baseLid = clamp(baseLid + reactSquint, 0, maxBase);
-      this.blinkValue = lerp(this.blinkValue, baseLid, 1 - Math.exp(-10 * dt));
+      this.blinkValue = lerp(this.blinkValue, targetLid, 1 - Math.exp(-10 * dt));
     }
   }
 
@@ -1443,7 +1444,7 @@ export class MechaSharkRig {
     }
 
     // Armored Eyelid shutters (clipped to eye_sclera_*; slide down from eyelidSlidePx to 0px!)
-    const eyelidSlidePx = this.rigConfig.eyelidSlidePx ?? -54.0;
+    const eyelidSlidePx = this.rigConfig.eyelidSlidePx ?? -32.0;
     const lidSlideY = (1.0 - clamp(this.blinkValue, 0, 1)) * eyelidSlidePx;
     const lidOpacity = this.blinkValue > 0.015 ? 1.0 : 0.0;
     for (const id of ["eyelid_l", "eyelid_r"]) {
