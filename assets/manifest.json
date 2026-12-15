@@ -190,6 +190,36 @@
       "tailWagSpeed": 0.16,
       "tailWagAmp": 0.32,
       "headTiltBias": 0.035
+    },
+    "waiting": {
+      "label": "Waiting",
+      "eyeColor": [1.0, 0.44, 0.78],
+      "eyeIntensity": 1.48,
+      "eyePulseSpeed": 1.9,
+      "eyePulseAmp": 0.22,
+      "breathSpeed": 0.38,
+      "breathAmp": 0.96,
+      "browAngle": -0.34,
+      "browOffsetY": -0.0032,
+      "jawTarget": 0.05,
+      "tailWagSpeed": 0.42,
+      "tailWagAmp": 0.88,
+      "headTiltBias": -0.105
+    },
+    "sleeping": {
+      "label": "Sleeping",
+      "eyeColor": [0.16, 0.36, 0.68],
+      "eyeIntensity": 0.30,
+      "eyePulseSpeed": 0.45,
+      "eyePulseAmp": 0.14,
+      "breathSpeed": 0.21,
+      "breathAmp": 1.28,
+      "browAngle": -0.18,
+      "browOffsetY": 0.0020,
+      "jawTarget": 0.03,
+      "tailWagSpeed": 0.08,
+      "tailWagAmp": 0.18,
+      "headTiltBias": 0.075
     }
   },
   "hitboxes": [

@@ -12,7 +12,16 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 
-const VALID_STATES: &[&str] = &["idle", "thinking", "working", "responding", "done", "error"];
+const VALID_STATES: &[&str] = &[
+    "idle",
+    "thinking",
+    "working",
+    "responding",
+    "done",
+    "error",
+    "waiting",
+    "sleeping",
+];
 
 fn now_secs() -> f64 {
     SystemTime::now()
@@ -311,6 +320,13 @@ pub struct SeqStep {
     pub extract_bubble: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct UiaWatchStatus {
+    pub active: bool,
+    pub turn_epoch: u64,
+    pub baseline_epoch: u64,
+}
+
 struct InnerState {
     seq: u64,
     timer_gen: u64,
@@ -319,6 +335,13 @@ struct InnerState {
     work_last_ts: f64,
     last_reply_key: Option<String>,
     turn_start_reply_key: Option<String>,
+    turn_active: bool,
+    turn_started_at: f64,
+    turn_epoch: u64,
+    baseline_epoch: u64,
+    uia_stream_active_this_turn: bool,
+    uia_stream_started_at: f64,
+    uia_stream_bubbles: Vec<String>,
     current: WidgetStateSnapshot,
 }
 
@@ -343,6 +366,13 @@ impl StateHub {
                 work_last_ts: now,
                 last_reply_key: init_key.clone(),
                 turn_start_reply_key: init_key,
+                turn_active: false,
+                turn_started_at: 0.0,
+                turn_epoch: 0,
+                baseline_epoch: 0,
+                uia_stream_active_this_turn: false,
+                uia_stream_started_at: 0.0,
+                uia_stream_bubbles: Vec::new(),
                 current: WidgetStateSnapshot {
                     state: "idle".to_string(),
                     source: "init".to_string(),
@@ -522,6 +552,108 @@ impl StateHub {
         Ok(payload)
     }
 
+    pub fn uia_watch_status(&self) -> UiaWatchStatus {
+        let mut g = self.inner.lock().unwrap();
+        if g.turn_active && (now_secs() - g.turn_started_at) > 240.0 {
+            g.turn_active = false;
+        }
+        UiaWatchStatus {
+            active: g.turn_active,
+            turn_epoch: g.turn_epoch,
+            baseline_epoch: g.baseline_epoch,
+        }
+    }
+
+    pub fn mark_turn_activity(&self, new_turn: bool, bump_baseline: bool) {
+        let mut g = self.inner.lock().unwrap();
+        g.turn_active = true;
+        g.turn_started_at = now_secs();
+        if new_turn {
+            g.turn_epoch = g.turn_epoch.wrapping_add(1);
+            g.uia_stream_active_this_turn = false;
+            g.uia_stream_started_at = 0.0;
+            g.uia_stream_bubbles.clear();
+        } else if bump_baseline {
+            g.baseline_epoch = g.baseline_epoch.wrapping_add(1);
+            g.uia_stream_active_this_turn = false;
+            g.uia_stream_bubbles.clear();
+        }
+    }
+
+    pub fn mark_turn_ended(&self) {
+        let mut g = self.inner.lock().unwrap();
+        g.turn_active = false;
+    }
+
+    /// Push a real-time streaming response update detected via Windows UI Automation.
+    pub fn on_uia_stream_update(&self, bubbles: Vec<String>, is_final: bool) {
+        let clean: Vec<String> = bubbles
+            .into_iter()
+            .map(|b| truncate_chars(b.trim(), 140))
+            .filter(|b| !b.is_empty())
+            .take(3)
+            .collect();
+
+        let should_broadcast = {
+            let mut g = self.inner.lock().unwrap();
+            if !g.turn_active {
+                return;
+            }
+            let now = now_secs();
+            g.turn_started_at = now;
+            let already_resp = g.current.state == "responding";
+            let same_bubbles = clean == g.current.bubbles || (clean.is_empty() && already_resp);
+            if already_resp && same_bubbles {
+                false
+            } else {
+                if !g.uia_stream_active_this_turn {
+                    g.uia_stream_active_this_turn = true;
+                    g.uia_stream_started_at = now;
+                }
+                if !clean.is_empty() {
+                    g.uia_stream_bubbles = clean.clone();
+                }
+                g.timer_gen = g.timer_gen.wrapping_add(1);
+                true
+            }
+        };
+
+        if !should_broadcast {
+            return;
+        }
+        let first = clean.first().cloned().unwrap_or_default();
+        let detail = if is_final { "replying" } else { "streaming" };
+        self.apply_and_broadcast("responding", "uia-stream", detail, None, &first, clean);
+    }
+
+    /// Transition cleanly into/out of `waiting` when Antigravity pauses for permission or choice input.
+    pub fn on_uia_waiting_state(&self, waiting: bool, detail: &str, bubble: &str) {
+        let action = {
+            let mut g = self.inner.lock().unwrap();
+            if !g.turn_active {
+                return;
+            }
+            g.turn_started_at = now_secs();
+            if waiting {
+                if g.current.state == "waiting" && g.current.detail == detail {
+                    None
+                } else {
+                    g.timer_gen = g.timer_gen.wrapping_add(1);
+                    Some(("waiting", detail.to_string(), bubble.to_string()))
+                }
+            } else if g.current.state == "waiting" {
+                g.timer_gen = g.timer_gen.wrapping_add(1);
+                Some(("working", "resumed".to_string(), String::new()))
+            } else {
+                None
+            }
+        };
+        if let Some((st, det, bub)) = action {
+            let list = if bub.is_empty() { Vec::new() } else { vec![bub.clone()] };
+            self.apply_and_broadcast(st, "uia-wait", &det, None, &bub, list);
+        }
+    }
+
     pub fn sync_turn_cursor(&self, transcript_path: Option<&str>) {
         if let Some((key, _)) = extract_latest_reply_info(transcript_path, 3, 96, 240.0) {
             let mut g = self.inner.lock().unwrap();
@@ -625,17 +757,32 @@ impl StateHub {
             }
         }
 
-        let gen = {
+        let (gen, uia_already_streamed, uia_elapsed, uia_cached_bubbles) = {
             let mut g = self.inner.lock().unwrap();
             g.timer_gen += 1;
-            g.timer_gen
+            let elapsed = if g.uia_stream_active_this_turn && g.uia_stream_started_at > 0.0 {
+                (now_secs() - g.uia_stream_started_at).max(0.0)
+            } else {
+                0.0
+            };
+            let was_streamed = g.uia_stream_active_this_turn;
+            let cached = g.uia_stream_bubbles.clone();
+            if source == "hook:Stop" {
+                g.uia_stream_active_this_turn = false;
+                g.uia_stream_started_at = 0.0;
+                g.uia_stream_bubbles.clear();
+            }
+            (g.timer_gen, was_streamed, elapsed, cached)
         };
 
         let first = &steps[0];
         let first_need_extract =
             first.extract_bubble && first.bubble.is_empty() && first.bubbles.is_empty();
-        let first_bubbles =
+        let mut first_bubbles =
             self.resolve_step_bubbles(first, transcript_path.as_deref(), first_need_extract);
+        if first_bubbles.is_empty() && first_need_extract && !uia_cached_bubbles.is_empty() {
+            first_bubbles = uia_cached_bubbles.clone();
+        }
         let first_b = first_bubbles.first().cloned().unwrap_or_default();
         let first_detail = if first.detail.is_empty() {
             detail
@@ -654,6 +801,8 @@ impl StateHub {
         if steps.len() > 1 || (first_need_extract && first_bubbles.is_empty()) {
             let hub = Arc::clone(self);
             let src = source.to_string();
+            let stop_fast_finish =
+                source == "hook:Stop" && uia_already_streamed && uia_elapsed >= 1.5;
             tokio::spawn(async move {
                 let mut cur_first_bubbles = first_bubbles;
                 for (idx, step) in steps.iter().enumerate() {
@@ -684,11 +833,21 @@ impl StateHub {
                     }
 
                     if step.state == "responding" && dur > 0.0 {
-                        let min_dur = step.min_duration.max(dur);
-                        if step_bubbles.len() >= 2 {
-                            dur = dur.max(min_dur + 1.3 * (step_bubbles.len() - 1) as f64);
+                        if idx == 0 && stop_fast_finish {
+                            // Live UIA streaming already played `responding` & bubbles in real time;
+                            // hold only briefly so the tail bubble settles before celebrating `done`.
+                            dur = if step_bubbles.len() > uia_cached_bubbles.len() {
+                                3.6
+                            } else {
+                                2.0
+                            };
                         } else {
-                            dur = dur.max(min_dur);
+                            let min_dur = step.min_duration.max(dur);
+                            if step_bubbles.len() >= 2 {
+                                dur = dur.max(min_dur + 1.3 * (step_bubbles.len() - 1) as f64);
+                            } else {
+                                dur = dur.max(min_dur);
+                            }
                         }
                     }
 
@@ -747,8 +906,21 @@ impl StateHub {
             .map(|s| s.to_string())
             .filter(|s| !s.is_empty());
 
-        if data.get("syncReplyCursor").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let sync_cursor = data
+            .get("syncReplyCursor")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if sync_cursor {
             self.sync_turn_cursor(transcript_path.as_deref());
+        }
+
+        // Scope the Windows UIA stream watcher strictly to active Antigravity turns
+        if source == "hook:PreInvocation" {
+            self.mark_turn_activity(sync_cursor, !sync_cursor);
+        } else if source == "hook:PostToolUse" {
+            self.mark_turn_activity(false, true);
+        } else if source == "hook:Stop" || source == "hook:SessionStart" {
+            self.mark_turn_ended();
         }
 
         let inline_reply = data
@@ -988,7 +1160,21 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                         let path_str = path.to_string_lossy().to_string();
 
                         if has_tools {
+                            hub.mark_turn_activity(false, true);
                             let tool_name = pick_tool_name(tool_calls.unwrap());
+                            if tool_name == "ask_question" || tool_name == "request_review" {
+                                let _ = hub.set_state(
+                                    "waiting",
+                                    "watcher",
+                                    &tool_name,
+                                    None,
+                                    Some(300.0),
+                                    "idle",
+                                    "선택/입력을 기다리는 중...",
+                                    Vec::new(),
+                                );
+                                continue;
+                            }
                             let tool_bub = watcher_tool_bubble(&tool_name);
                             if !sentences.is_empty() {
                                 hub.mark_reply_announced(Some(&path_str), false);

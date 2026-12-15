@@ -11,6 +11,7 @@
 const ALERT_EVENTS = new Set([
   "state_done",
   "state_error",
+  "state_waiting",
   "touch_pat",
   "touch_armor",
   "touch_muscle",
@@ -143,6 +144,9 @@ export class MechaSharkSFX {
       case "state_error":
         this._playError(now);
         break;
+      case "state_waiting":
+        this._playWaiting(now);
+        break;
       case "touch_pat":
         this._playPatPurr(now, happy);
         break;
@@ -240,21 +244,25 @@ export class MechaSharkSFX {
     this._tone(now + 0.19, 0.18, 150, 108, "sawtooth", 0.18, 0.008);
   }
 
+  _playWaiting(now) {
+    // Polite, attentive 2-note notification ping for user input / permission prompt
+    this._tone(now, 0.13, 554.37, 560.0, "sine", 0.14, 0.012);
+    this._tone(now + 0.11, 0.22, 739.99, 744.0, "triangle", 0.12, 0.012);
+    this._tone(now + 0.11, 0.18, 1479.98, 1479.98, "sine", 0.035, 0.010);
+  }
+
   _playPatPurr(now, happy) {
-    // Soothing affectionate companion chime + silky stroke whisper (replaces harsh buzzing LFO)
-    const motif = happy > 0.55
-      ? [587.33, 659.25, 783.99, 880.0]   // D5, E5, G5, A5 (warmer & brighter when happy)
-      : [523.25, 587.33, 659.25, 783.99]; // C5, D5, E5, G5 (calm & cozy)
-    const freq = motif[this._patStep % motif.length];
-    this._patStep = (this._patStep + 1) % motif.length;
-
-    // Gentle silky petting brush whisper
-    this._noise(now, 0.15, "bandpass", 1300, 1950, 1.0, 0.042, 0.038);
-
-    // Warm soft bell-pad primary tone + delicate harmonic shimmer + cozy lower octave hum
-    this._tone(now + 0.01, 0.34, freq * 0.995, freq * 1.004, "sine", 0.088, 0.026);
-    this._tone(now + 0.038, 0.27, freq * 1.5, freq * 1.505, "sine", 0.028, 0.032);
-    this._tone(now + 0.012, 0.30, freq * 0.5, freq * 0.502, "sine", 0.036, 0.042);
+    // Tactile brushed-titanium armor stroke + subtle hollow alloy resonance (calm, non-musical)
+    const j = 0.94 + Math.random() * 0.12;
+    // Silky brushed-metal surface glide
+    this._noise(now, 0.155, "bandpass", 1950 * j, 2900 * j, 2.3, 0.078, 0.028);
+    this._noise(now + 0.01, 0.135, "bandpass", 960 * j, 1420 * j, 1.9, 0.056, 0.026);
+    // Faint sympathetic metallic hull ring (inharmonic alloy partials, very quiet)
+    this._tone(now + 0.014, 0.19, 555 * j, 528 * j, "sine", 0.024, 0.022);
+    this._tone(now + 0.018, 0.15, 1285 * j, 1230 * j, "sine", 0.013, 0.018);
+    // Whisper-soft contented low standby warmth (warmer when happy, no buzzing LFO)
+    const baseWarm = 146 + happy * 26;
+    this._tone(now + 0.016, 0.24, baseWarm, baseWarm * 1.03, "sine", 0.026, 0.036);
   }
 
   _playArmorTap(now) {

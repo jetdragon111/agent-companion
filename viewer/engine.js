@@ -189,6 +189,8 @@ uniform vec2  uBlushMouthFadeY;
 uniform vec2  uTexelSize;
 uniform float uSuitSmooth;
 uniform float uSuitPattern;
+uniform vec4  uPatternBounds;     // (minX, minY, maxX, maxY) in master canvas px for suit pattern
+uniform float uGroinPatternScale; // 1.0 for standard, lower (~0.42) for non-standard variations on groin
 
 out vec4 outColor;
 
@@ -223,9 +225,13 @@ float hexWeavePattern(vec2 p, float cellPx, float pxFootprint) {
 
 vec3 applyTorsoSuitFinish(vec3 baseRgb, vec4 rawTex, vec2 uv, vec2 localPos, float pxFootprint) {
   float ySmooth = smoothstep(488.0, 540.0, localPos.y) * smoothstep(1405.0, 1295.0, localPos.y);
-  float yPattern = smoothstep(488.0, 540.0, localPos.y) * smoothstep(1560.0, 1430.0, localPos.y);
-  float xZone = smoothstep(420.0, 495.0, localPos.x) * smoothstep(1332.0, 1257.0, localPos.x);
-  float zoneMax = max(ySmooth * uSuitSmooth, yPattern * uSuitPattern) * xZone;
+  float xSmooth = smoothstep(420.0, 495.0, localPos.x) * smoothstep(1332.0, 1257.0, localPos.x);
+  float patX = smoothstep(uPatternBounds.x, uPatternBounds.x + 36.0, localPos.x)
+             * smoothstep(uPatternBounds.z, uPatternBounds.z - 36.0, localPos.x);
+  float patY = smoothstep(uPatternBounds.y, uPatternBounds.y + 36.0, localPos.y)
+             * smoothstep(uPatternBounds.w, uPatternBounds.w - 36.0, localPos.y);
+  float patBoundsMask = patX * patY;
+  float zoneMax = max(ySmooth * xSmooth * uSuitSmooth, patBoundsMask * uSuitPattern);
   if (zoneMax <= 0.002) return baseRgb;
 
   float selfMuscle = muscleToneWeight(rawTex.rgb);
@@ -247,7 +253,7 @@ vec3 applyTorsoSuitFinish(vec3 baseRgb, vec4 rawTex, vec2 uv, vec2 localPos, flo
   }
 
   vec3 rgb = baseRgb;
-  float smoothMask = selfMuscle * borderSafe * ySmooth * xZone * uSuitSmooth;
+  float smoothMask = selfMuscle * borderSafe * ySmooth * xSmooth * uSuitSmooth;
 
   if (smoothMask > 0.002) {
     // Two-ring muscle-only neighborhood kernel to bridge deep chest cleavage & abs crevices
@@ -310,12 +316,17 @@ vec3 applyTorsoSuitFinish(vec3 baseRgb, vec4 rawTex, vec2 uv, vec2 localPos, flo
     }
   }
 
-  // 3) Subtle Techwear Hexagonal Micro-Mesh Pattern Overlay (locked to undeformed mesh coords)
-  float patMask = selfMuscle * borderSafe * yPattern * xZone * uSuitPattern;
+  // 3) Subtle Techwear Hexagonal Micro-Mesh Pattern across full synthetic suit (neck, torso, arms, thighs)
+  // Slightly gentler amplitude overall; further softened in center groin when a non-standard variation is active.
+  float groinX = smoothstep(615.0, 725.0, localPos.x) * smoothstep(1137.0, 1027.0, localPos.x);
+  float groinY = smoothstep(1275.0, 1365.0, localPos.y) * smoothstep(1615.0, 1520.0, localPos.y);
+  float groinMult = mix(1.0, uGroinPatternScale, groinX * groinY);
+
+  float patMask = selfMuscle * borderSafe * patBoundsMask * uSuitPattern * groinMult;
   if (patMask > 0.002) {
     float hex = hexWeavePattern(localPos, 17.5, pxFootprint);
     vec3 weaveTint = hex >= 0.0 ? vec3(0.95, 0.98, 1.05) : vec3(0.92, 0.94, 0.98);
-    rgb = clamp(rgb + weaveTint * (hex * 0.036 * patMask), 0.0, 1.0);
+    rgb = clamp(rgb + weaveTint * (hex * 0.025 * patMask), 0.0, 1.0);
   }
 
   return rgb;
@@ -554,6 +565,8 @@ export class WebGL2RigEngine {
       texelSize: gl.getUniformLocation(prog, "uTexelSize"),
       suitSmooth: gl.getUniformLocation(prog, "uSuitSmooth"),
       suitPattern: gl.getUniformLocation(prog, "uSuitPattern"),
+      patternBounds: gl.getUniformLocation(prog, "uPatternBounds"),
+      groinPatternScale: gl.getUniformLocation(prog, "uGroinPatternScale"),
     };
   }
 
@@ -838,6 +851,30 @@ export class WebGL2RigEngine {
     ctx.drawImage(img, 0, 0, sw, sh);
     const data = ctx.getImageData(0, 0, sw, sh).data;
     return { width: sw, height: sh, scale, data };
+  }
+
+  _getLayerPatternBounds(layer) {
+    const bb = layer.def.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
+    let minX = bb[0];
+    let minY = bb[1];
+    let maxX = bb[2];
+    let maxY = bb[3];
+    const bounds = this.manifest?.rigConfig?.softMuscle?.bounds?.[layer.id];
+    if (bounds) {
+      if (typeof bounds.minNormX === "number") minX = Math.max(minX, bounds.minNormX * this.canvasWidth);
+      if (typeof bounds.maxNormX === "number") maxX = Math.min(maxX, bounds.maxNormX * this.canvasWidth);
+      if (typeof bounds.minNormY === "number") minY = Math.max(minY, bounds.minNormY * this.canvasHeight);
+      if (typeof bounds.maxNormY === "number") maxY = Math.min(maxY, bounds.maxNormY * this.canvasHeight);
+      if (typeof bounds.minPxX === "number") minX = Math.max(minX, bounds.minPxX);
+      if (typeof bounds.maxPxX === "number") maxX = Math.min(maxX, bounds.maxPxX);
+    }
+    if (layer.id === "torso_base") {
+      minX = Math.max(minX, 420);
+      minY = Math.max(minY, 488);
+      maxX = Math.min(maxX, 1332);
+      maxY = Math.min(maxY, 1560);
+    }
+    return [minX, minY, maxX, maxY];
   }
 
   /**
@@ -1145,13 +1182,27 @@ export class WebGL2RigEngine {
     }
   }
 
+  setCameraView(centerX, centerY, zoom, immediate = false) {
+    const cx = Math.max(0.04, Math.min(0.96, Number(centerX) || 0.5));
+    const cy = Math.max(0.02, Math.min(0.98, Number(centerY) || 0.5));
+    const z = Math.max(0.5, Math.min(6.0, Number(zoom) || 1.0));
+    this.cameraTarget = { centerX: cx, centerY: cy, zoom: z };
+    if (immediate) {
+      this.camera = { ...this.cameraTarget };
+    }
+  }
+
+  getCameraView() {
+    return { ...this.cameraTarget };
+  }
+
   panCamera(dxNorm, dyNorm) {
-    this.cameraTarget.centerX = Math.max(0.15, Math.min(0.85, this.cameraTarget.centerX - dxNorm / this.cameraTarget.zoom));
-    this.cameraTarget.centerY = Math.max(0.05, Math.min(0.95, this.cameraTarget.centerY - dyNorm / this.cameraTarget.zoom));
+    this.cameraTarget.centerX = Math.max(0.04, Math.min(0.96, this.cameraTarget.centerX - dxNorm / this.cameraTarget.zoom));
+    this.cameraTarget.centerY = Math.max(0.02, Math.min(0.98, this.cameraTarget.centerY - dyNorm / this.cameraTarget.zoom));
   }
 
   zoomCamera(factor) {
-    this.cameraTarget.zoom = Math.max(0.65, Math.min(5.2, this.cameraTarget.zoom * factor));
+    this.cameraTarget.zoom = Math.max(0.5, Math.min(6.0, this.cameraTarget.zoom * factor));
   }
 
   resize() {
@@ -1311,8 +1362,18 @@ export class WebGL2RigEngine {
       gl.uniform1i(this.uniforms.isBloom, 0);
       gl.uniform1f(this.uniforms.blush, p.blush || 0);
       const isTorso = layer.id === "torso_base";
+      const hasSuitPattern = Boolean(layer.def.mesh?.softMuscle);
       gl.uniform1f(this.uniforms.suitSmooth, isTorso ? this.suitSmooth : 0.0);
-      gl.uniform1f(this.uniforms.suitPattern, isTorso ? this.suitPattern : 0.0);
+      gl.uniform1f(this.uniforms.suitPattern, hasSuitPattern ? this.suitPattern : 0.0);
+      if (hasSuitPattern) {
+        const bounds = this._getLayerPatternBounds(layer);
+        gl.uniform4f(this.uniforms.patternBounds, bounds[0], bounds[1], bounds[2], bounds[3]);
+        const isVariation = this.currentVariant !== "standard";
+        gl.uniform1f(this.uniforms.groinPatternScale, isVariation ? 0.42 : 1.0);
+      } else {
+        gl.uniform4f(this.uniforms.patternBounds, 0, 0, 0, 0);
+        gl.uniform1f(this.uniforms.groinPatternScale, 1.0);
+      }
       gl.drawElements(gl.TRIANGLES, layer.mesh.count, gl.UNSIGNED_SHORT, 0);
 
       // Additive emissive bloom pass for glowing cyan/state eyes

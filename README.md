@@ -1,6 +1,6 @@
 # Mecha-Shark Companion
 
-Desktop companion overlay for Windows built with WebGL2 and Tauri v2. Works standalone as an interactive desktop widget, and optionally reacts to Antigravity agent states (`idle`, `thinking`, `working`, `responding`, `done`, `error`).
+Desktop companion overlay for Windows built with WebGL2 and Tauri v2. Works standalone as an interactive desktop widget, and optionally reacts to Antigravity agent states (`idle`, `thinking`, `working`, `waiting`, `responding`, `done`, `error`, `sleeping`).
 
 ## Download
 
@@ -15,10 +15,11 @@ Requires Windows 10/11 with WebView2 (already included on most systems).
 ## Controls
 
 - **Click / drag on character**: Poke, rub, or pet.
-- **Move window**: `Shift + Drag` or `Alt + Drag` on the character, or toggle **Unlock Window Move** in the system tray.
+- **Pan & zoom viewpoint**: `Right-Drag`, `Middle-Drag`, `Ctrl + Drag`, or HUD **Pan View** to pan inside the window; `Scroll` to zoom (`Reset` snaps back to the active preset; custom view is remembered).
+- **Move & resize window**: `Shift + Drag` or `Alt + Drag` to move; toggle **Unlock Move & Resize** (system tray or HUD) to drag window edges/corners, or use the bottom-right corner grip while the HUD is open.
 - **Transparent background**: Clicks pass through to windows underneath.
-- **HUD**: Press `H` (or use the system tray) to open/close controls. Keys `1`–`6` preview states.
-- **System Tray**: Switch skins/variants, camera framing (`Full` / `Upper` / `Face`), SFX (`Mute` / `Alerts` / `All`), FPS (`30` / `60`), **Start with Windows**, and **Antigravity Global Hook**.
+- **HUD**: Press `H` (or use the system tray) to open/close controls, including **Suit Soften** / **Suit Pattern** shader sliders. Keys `1`-`8` preview states (`idle` auto-transitions to `sleeping` after 10 minutes).
+- **System Tray**: Switch skins/variants, camera framing (`Full` / `Upper` / `Face`), SFX (`Mute` / `Alerts` / `All`), FPS (`30` / `60`), **Unlock Move & Resize**, **Reset Position & Size**, **Start with Windows**, and **Antigravity Global Hook**.
 
 ## Custom Skins
 
@@ -33,6 +34,8 @@ For one-click skin packs, [scripts/Install-Skin.bat](scripts/Install-Skin.bat) a
 ## Antigravity Integration (Optional)
 
 Right-click the tray icon and enable **Antigravity Global Hook**. This adds an entry to `~/.gemini/config/hooks.json` (backing up the existing file to `hooks.json.bak`) that invokes `Mecha-Shark-Companion.exe --hook` with no Python dependency.
+
+While an Antigravity turn is active, a read-only Windows UI Automation watcher detects live response streaming (`responding` with incremental speech bubbles) and permission/choice prompts (`waiting`), remaining completely dormant during `idle`.
 
 A local HTTP/SSE API is also exposed on `http://127.0.0.1:8765` (`/api/health`, `/api/state`, `/api/events`).
 

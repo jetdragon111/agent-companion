@@ -16,11 +16,13 @@ Usage:
 """
 
 import argparse
+import base64
 import glob
 import json
 import os
 import queue
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -29,7 +31,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VALID_STATES = ("idle", "thinking", "working", "responding", "done", "error")
+VALID_STATES = ("idle", "thinking", "working", "responding", "done", "error", "waiting", "sleeping")
 
 
 def _extract_reply_sentences(text: str, max_sentences: int = 3, max_chars: int = 96) -> list[str]:
@@ -220,6 +222,13 @@ class StateHub:
         init_key, _ = extract_latest_reply_info()
         self._last_reply_key: str | None = init_key
         self._turn_start_reply_key: str | None = init_key
+        self._turn_active = False
+        self._turn_started_at = 0.0
+        self._turn_epoch = 0
+        self._baseline_epoch = 0
+        self._uia_stream_active = False
+        self._uia_stream_started_at = 0.0
+        self._uia_stream_bubbles: list[str] = []
         self._current = {
             "state": "idle",
             "source": "init",
@@ -352,6 +361,82 @@ class StateHub:
 
         return payload
 
+    def uia_watch_status(self) -> tuple[bool, int, int]:
+        with self._lock:
+            if self._turn_active and (time.time() - self._turn_started_at) > 240.0:
+                self._turn_active = False
+            return self._turn_active, self._turn_epoch, self._baseline_epoch
+
+    def mark_turn_activity(self, new_turn: bool = False, bump_baseline: bool = False):
+        with self._lock:
+            self._turn_active = True
+            self._turn_started_at = time.time()
+            if new_turn:
+                self._turn_epoch += 1
+                self._uia_stream_active = False
+                self._uia_stream_started_at = 0.0
+                self._uia_stream_bubbles = []
+            elif bump_baseline:
+                self._baseline_epoch += 1
+                self._uia_stream_active = False
+                self._uia_stream_bubbles = []
+
+    def mark_turn_ended(self):
+        with self._lock:
+            self._turn_active = False
+
+    def on_uia_stream_update(self, bubbles: list[str], is_final: bool = False):
+        clean = [str(b).strip()[:140] for b in (bubbles or []) if str(b).strip()][:3]
+        with self._lock:
+            if not self._turn_active:
+                return
+            now = time.time()
+            self._turn_started_at = now
+            already_resp = self._current.get("state") == "responding"
+            cur_b = self._current.get("bubbles") or []
+            if already_resp and (clean == cur_b or not clean):
+                return
+            if not self._uia_stream_active:
+                self._uia_stream_active = True
+                self._uia_stream_started_at = now
+            if clean:
+                self._uia_stream_bubbles = list(clean)
+            self._timer_gen += 1
+        detail = "replying" if is_final else "streaming"
+        self._apply_and_broadcast(
+            "responding",
+            "uia-stream",
+            detail,
+            None,
+            bubble=clean[0] if clean else "",
+            bubbles=clean,
+        )
+
+    def on_uia_waiting_state(self, waiting: bool, detail: str = "", bubble: str = ""):
+        action = None
+        with self._lock:
+            if not self._turn_active:
+                return
+            self._turn_started_at = time.time()
+            if waiting:
+                if self._current.get("state") == "waiting" and self._current.get("detail") == detail:
+                    return
+                self._timer_gen += 1
+                action = ("waiting", detail, bubble)
+            elif self._current.get("state") == "waiting":
+                self._timer_gen += 1
+                action = ("working", "resumed", "")
+        if action:
+            st, det, bub = action
+            self._apply_and_broadcast(
+                st,
+                "uia-wait",
+                det,
+                None,
+                bubble=bub,
+                bubbles=[bub] if bub else [],
+            )
+
     def sync_turn_cursor(self, transcript_path: str | None = None):
         """Record the last reply key at turn start so we recognize brand-new replies cleanly."""
         key, _ = extract_latest_reply_info(transcript_path=transcript_path)
@@ -425,6 +510,13 @@ class StateHub:
         with self._lock:
             self._timer_gen += 1
             gen = self._timer_gen
+            uia_was_streamed = self._uia_stream_active
+            uia_elapsed = max(0.0, time.time() - self._uia_stream_started_at) if uia_was_streamed else 0.0
+            uia_cached_bubbles = list(self._uia_stream_bubbles)
+            if source == "hook:Stop":
+                self._uia_stream_active = False
+                self._uia_stream_started_at = 0.0
+                self._uia_stream_bubbles = []
 
         def _resolve_bubbles(step_dict: dict, require_fresh: bool = False) -> list[str]:
             raw_list = step_dict.get("bubbles")
@@ -443,6 +535,8 @@ class StateHub:
         first = steps[0]
         first_need_extract = bool(first.get("extractBubble")) and not first.get("bubble") and not first.get("bubbles")
         first_bubbles = _resolve_bubbles(first, require_fresh=True) if first_need_extract else _resolve_bubbles(first)
+        if not first_bubbles and first_need_extract and uia_cached_bubbles:
+            first_bubbles = list(uia_cached_bubbles)
         first_payload = self._apply_and_broadcast(
             first["state"],
             source,
@@ -451,6 +545,8 @@ class StateHub:
             bubble=first_bubbles[0] if first_bubbles else "",
             bubbles=first_bubbles,
         )
+
+        stop_fast_finish = source == "hook:Stop" and uia_was_streamed and uia_elapsed >= 1.5
 
         if len(steps) > 1 or (first_need_extract and not first_bubbles):
             def _runner():
@@ -473,11 +569,14 @@ class StateHub:
 
                     # Stretch responding duration naturally when 2-3 bubbles stack so user can read them
                     if step["state"] == "responding" and dur > 0:
-                        min_dur = float(step.get("minDuration", dur))
-                        if len(step_bubbles) >= 2:
-                            dur = max(dur, min_dur + 1.3 * (len(step_bubbles) - 1))
+                        if idx == 0 and stop_fast_finish:
+                            dur = 3.6 if len(step_bubbles) > len(uia_cached_bubbles) else 2.0
                         else:
-                            dur = max(dur, min_dur)
+                            min_dur = float(step.get("minDuration", dur))
+                            if len(step_bubbles) >= 2:
+                                dur = max(dur, min_dur + 1.3 * (len(step_bubbles) - 1))
+                            else:
+                                dur = max(dur, min_dur)
 
                     if idx < len(steps) - 1 and dur > 0:
                         start_t = time.time()
@@ -637,7 +736,18 @@ class TranscriptWatcher(threading.Thread):
                 sentences = _extract_reply_sentences(raw_content, max_sentences=3, max_chars=96)
 
             if has_tools:
+                self.hub.mark_turn_activity(new_turn=False, bump_baseline=True)
                 tool_name = self._pick_tool_name(tool_calls)
+                if tool_name in ("ask_question", "request_review"):
+                    self.hub.set_state(
+                        "waiting",
+                        source="watcher",
+                        detail=tool_name,
+                        bubble="선택/입력을 기다리는 중...",
+                        ttl=300.0,
+                        next_state="idle",
+                    )
+                    continue
                 tool_bubble = TOOL_BUBBLES.get(tool_name, f"{tool_name} 실행 중...")
                 if sentences:
                     # Mid-turn explanation + tool call: play `responding` long enough to read, then `working`!
@@ -693,6 +803,374 @@ class TranscriptWatcher(threading.Thread):
                     self._scan_transcripts()
             except Exception:
                 pass
+            self._stop.wait(self.poll_interval)
+
+
+_UIA_STEP_STATUS = {"Done", "In progress", "Not started", "Skipped", "Failed", "Pending"}
+_UIA_CHROME_EXACT = {
+    "Agent working", "Agent said", "Working", "Thinking", "Thinking...", "Action required",
+    "Scroll to Top", "Scroll to Bottom", "Review", "Copy", "Fork Conversation",
+    "Good response", "Bad response", "Undo to this point", "Show more", "Show less",
+    "Expand", "Collapse", "Accept", "Reject", "Allow", "Allow Once",
+    "Allow for this conversation", "Always Allow", "Approve", "Deny",
+    "Ask", "Proceed", "Submit", "Skip", "Other", "Select an option",
+    "Needs approval", "Waiting for approval", "Waiting for input",
+    "Cancel", "Cancel (Ctrl+D)", "Just now", "View", "Open", "Message input",
+}
+_UIA_ELAPSED_RE = re.compile(r"^(\d+h\s*)?(\d+m\s*)?\d+s$")
+_UIA_NOISE_RE = re.compile(
+    r"^(Worked|Thought) for (\d+h\s*)?(\d+m\s*)?\d+[smh]?$"
+    r"|^\d+/\d+\s+steps?$|^\d+\s+files?\s+changed$|^[+-]\d+$|^\d+[smhdw]\s+ago$"
+    r"|^(Running|Thinking|Planning|Working)\b"
+)
+_UIA_TERM_RE = re.compile(r"[.!?。！？]$")
+_UIA_CONTINUATION_PREFIXES = (
+    ")", "]", "}", ",", ".", ":", ";", "!", "?",
+    "에서", "으로", "에는", "에도", "까지", "부터", "처럼",
+    "의", "은", "는", "이", "가", "을", "를", "에", "로", "와", "과", "도", "만",
+)
+
+_PS_UIA_WORKER = r"""
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win32UiaHelper { [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h); }'
+$docCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
+$cachedHwnd = [IntPtr]::Zero
+$cachedTp = $null
+function Resolve-DocTp($hwnd) {
+  try {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+    $docs = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $docCond)
+    $fb = $null
+    for ($i = 0; $i -lt $docs.Count; $i++) {
+      $d = $docs[$i]
+      $tp = $null
+      if (-not $d.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tp)) { continue }
+      try {
+        $s = $tp.DocumentRange.GetText(64)
+        if ([string]::IsNullOrWhiteSpace($s)) { continue }
+      } catch { continue }
+      if (-not [string]::IsNullOrWhiteSpace($d.Current.Name)) { return $tp }
+      if ($null -eq $fb) { $fb = $tp }
+    }
+    return $fb
+  } catch { return $null }
+}
+while ($null -ne ($cmd = [Console]::In.ReadLine())) {
+  if ($cmd -eq "QUIT") { break }
+  if ($cmd -eq "CLEAR") { $cachedHwnd = [IntPtr]::Zero; $cachedTp = $null; [Console]::Out.WriteLine(""); continue }
+  $outText = ""
+  try {
+    $p = Get-Process -Name "Antigravity" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    if ($p) {
+      $h = $p.MainWindowHandle
+      if ([Win32UiaHelper]::IsWindowVisible($h) -and -not [Win32UiaHelper]::IsIconic($h)) {
+        if ($h -ne $cachedHwnd -or $null -eq $cachedTp) { $cachedHwnd = $h; $cachedTp = Resolve-DocTp $h }
+        if ($null -ne $cachedTp) {
+          try { $outText = $cachedTp.DocumentRange.GetText(-1) } catch {
+            $cachedTp = Resolve-DocTp $h
+            if ($null -ne $cachedTp) { try { $outText = $cachedTp.DocumentRange.GetText(-1) } catch {} }
+          }
+        }
+      }
+    }
+  } catch {}
+  $b64 = if ($outText) { [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($outText)) } else { "" }
+  [Console]::Out.WriteLine($b64)
+  [Console]::Out.Flush()
+}
+"""
+
+
+def _uia_parse_active_turn(doc_text: str) -> tuple[str, bool, str | None, str] | None:
+    raw_lines = doc_text.replace("\r\n", "\n").split("\n")
+    end_idx = len(raw_lines)
+    for idx in range(len(raw_lines) - 1, -1, -1):
+        if raw_lines[idx].strip() == "Message input":
+            end_idx = idx
+            break
+    else:
+        for idx in range(len(raw_lines) - 1, -1, -1):
+            if raw_lines[idx].strip().startswith("Ask anything,"):
+                end_idx = idx
+                break
+    chat = raw_lines[:end_idx]
+
+    you_idx = -1
+    for idx in range(len(chat) - 1, -1, -1):
+        if chat[idx].strip() == "You said":
+            you_idx = idx
+            break
+    if you_idx < 0:
+        return None
+    turn = chat[you_idx + 1 :]
+
+    agent_rel = -1
+    for idx in range(len(turn) - 1, -1, -1):
+        if turn[idx].strip() in ("Agent working", "Agent said"):
+            agent_rel = idx
+            break
+    if agent_rel < 0:
+        return None
+    is_agent_said = turn[agent_rel].strip() == "Agent said"
+
+    prompt_sig = " ".join(
+        s.strip()
+        for s in turn[:agent_rel]
+        if s.strip() and s.strip() not in _UIA_CHROME_EXACT and not _UIA_NOISE_RE.match(s.strip())
+    )[:80]
+
+    agent_raw = turn[agent_rel + 1 :]
+    waiting_kind: str | None = None
+    if not is_agent_said:
+        stripped = {ln.strip() for ln in agent_raw}
+        has_allow = bool(stripped & {"Allow", "Always Allow", "Allow Once", "Allow for this conversation", "Approve", "Accept", "Proceed"})
+        has_deny = bool(stripped & {"Deny", "Reject"})
+        has_submit = "Submit" in stripped
+        has_choice_aux = bool(stripped & {"Skip", "Other", "Select an option"})
+        explicit_perm = bool(stripped & {"Action required", "Needs approval", "Waiting for approval"})
+        explicit_choice = bool(stripped & {"Waiting for input", "Waiting for your response"})
+        sidebar_action_req = any(ln.strip() == "Action required" for ln in raw_lines[end_idx:])
+        if explicit_choice or (has_submit and has_choice_aux):
+            waiting_kind = "choice"
+        elif explicit_perm or (has_allow and has_deny) or sidebar_action_req:
+            waiting_kind = "permission"
+
+    # Merge inline file-link chip lines (\uFFFC)
+    merged: list[str] = []
+    i = 0
+    while i < len(agent_raw):
+        cur = agent_raw[i].strip()
+        if cur == "\ufffc":
+            if i + 1 < len(agent_raw):
+                chip = agent_raw[i + 1].replace("\ufffc", "").strip()
+                nxt = agent_raw[i + 2].replace("\ufffc", "").strip() if i + 2 < len(agent_raw) else ""
+                prev_open = bool(
+                    merged
+                    and (
+                        merged[-1].endswith("(")
+                        or merged[-1].endswith("[")
+                        or merged[-1].endswith(" ")
+                        or any(nxt.startswith(p) for p in _UIA_CONTINUATION_PREFIXES)
+                    )
+                )
+                if prev_open and chip and len(chip) <= 48 and chip not in _UIA_CHROME_EXACT:
+                    merged[-1] += chip
+                    i += 2
+                    if nxt and any(nxt.startswith(p) for p in _UIA_CONTINUATION_PREFIXES):
+                        merged[-1] += nxt
+                        i += 1
+                    continue
+            i += 1
+            continue
+        cleaned = cur.replace("\ufffc", "").strip()
+        if cleaned:
+            merged.append(cleaned)
+        i += 1
+
+    body: list[str] = []
+    i = 0
+    while i < len(merged):
+        line = merged[i]
+        if (
+            not line
+            or line in _UIA_STEP_STATUS
+            or line in _UIA_CHROME_EXACT
+            or _UIA_ELAPSED_RE.match(line)
+            or _UIA_NOISE_RE.match(line)
+        ):
+            i += 1
+            continue
+        if i + 1 < len(merged):
+            nxt = merged[i + 1]
+            if nxt in _UIA_STEP_STATUS:
+                i += 2
+                continue
+            if _UIA_ELAPSED_RE.match(nxt) and len(line) < 95 and not _UIA_TERM_RE.search(line):
+                i += 2
+                continue
+        body.append(line)
+        i += 1
+
+    return prompt_sig, is_agent_said, waiting_kind, "\n".join(body).strip()
+
+
+class UiaStreamWatcher(threading.Thread):
+    """Scoped lightweight Windows UI Automation streaming detector for bridge/server.py."""
+
+    def __init__(self, hub: StateHub, poll_interval: float = 0.40):
+        super().__init__(daemon=True)
+        self.hub = hub
+        self.poll_interval = poll_interval
+        self._stop = threading.Event()
+        self._proc: subprocess.Popen | None = None
+
+    def stop(self):
+        self._stop.set()
+        self._close_worker()
+
+    def _close_worker(self):
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            try:
+                if proc.stdin:
+                    proc.stdin.write("QUIT\n")
+                    proc.stdin.flush()
+            except Exception:
+                pass
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    def _ensure_worker(self) -> subprocess.Popen | None:
+        if os.name != "nt":
+            return None
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        try:
+            encoded = base64.b64encode(_PS_UIA_WORKER.encode("utf-16le")).decode("ascii")
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            self._proc = subprocess.Popen(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                bufsize=1,
+                creationflags=flags,
+            )
+            return self._proc
+        except Exception:
+            self._proc = None
+            return None
+
+    def _poll_doc_text(self, cmd: str = "POLL") -> str:
+        proc = self._ensure_worker()
+        if proc is None or proc.stdin is None or proc.stdout is None:
+            return ""
+        try:
+            proc.stdin.write(cmd + "\n")
+            proc.stdin.flush()
+            line = proc.stdout.readline().strip()
+            if not line:
+                return ""
+            return base64.b64decode(line).decode("utf-8", errors="ignore")
+        except Exception:
+            self._close_worker()
+            return ""
+
+    def run(self):
+        if os.name != "nt":
+            return
+        last_turn_epoch = 0
+        last_baseline_epoch = 0
+        last_prompt_sig = ""
+        baseline_text = ""
+        prev_delta_len = 0
+        stream_triggered = False
+        sent_responding = False
+        last_waiting_kind: str | None = None
+        last_sent_bubbles: list[str] = []
+        was_active = False
+
+        while not self._stop.is_set():
+            active, turn_epoch, baseline_epoch = self.hub.uia_watch_status()
+            if not active:
+                if was_active:
+                    was_active = False
+                    prev_delta_len = 0
+                    stream_triggered = False
+                    sent_responding = False
+                    last_waiting_kind = None
+                    last_sent_bubbles = []
+                    baseline_text = ""
+                    if self._proc is not None:
+                        self._poll_doc_text("CLEAR")
+                self._stop.wait(0.28)
+                continue
+
+            if not was_active or turn_epoch != last_turn_epoch:
+                was_active = True
+                last_turn_epoch = turn_epoch
+                last_baseline_epoch = baseline_epoch
+                prev_delta_len = 0
+                stream_triggered = False
+                sent_responding = False
+                last_waiting_kind = None
+                last_sent_bubbles = []
+                baseline_text = ""
+
+            need_baseline = baseline_epoch != last_baseline_epoch
+            doc_text = self._poll_doc_text("POLL")
+            if doc_text:
+                parsed = _uia_parse_active_turn(doc_text)
+                if parsed:
+                    prompt_sig, is_agent_said, waiting_kind, clean_text = parsed
+                    if prompt_sig and prompt_sig != last_prompt_sig:
+                        last_prompt_sig = prompt_sig
+                        baseline_text = ""
+                        prev_delta_len = 0
+                        stream_triggered = False
+                        sent_responding = False
+                        last_waiting_kind = None
+                        last_sent_bubbles = []
+                    if need_baseline:
+                        last_baseline_epoch = baseline_epoch
+                        baseline_text = clean_text
+                        prev_delta_len = 0
+                        stream_triggered = False
+                        sent_responding = False
+                        last_waiting_kind = None
+                        last_sent_bubbles = []
+                    elif waiting_kind and not stream_triggered:
+                        if waiting_kind != last_waiting_kind:
+                            last_waiting_kind = waiting_kind
+                            bub = "선택/입력을 기다리는 중..." if waiting_kind == "choice" else "권한 승인을 기다리는 중..."
+                            self.hub.on_uia_waiting_state(True, waiting_kind, bub)
+                    else:
+                        if last_waiting_kind is not None:
+                            last_waiting_kind = None
+                            self.hub.on_uia_waiting_state(False)
+                        if baseline_text and clean_text.startswith(baseline_text):
+                            delta = clean_text[len(baseline_text) :].lstrip()
+                        elif baseline_text and baseline_text[-40:] in clean_text:
+                            idx = clean_text.rfind(baseline_text[-40:])
+                            delta = clean_text[idx + len(baseline_text[-40:]) :].lstrip()
+                        else:
+                            delta = clean_text
+
+                        dlen = len(delta)
+                        if dlen > 0:
+                            grew = prev_delta_len > 0 and dlen > prev_delta_len and dlen >= 10
+                            substantial = dlen >= 24 and (is_agent_said or bool(_UIA_TERM_RE.search(delta)))
+                            if not stream_triggered and (grew or substantial):
+                                stream_triggered = True
+                            if stream_triggered:
+                                all_s = _extract_reply_sentences(delta, max_sentences=3, max_chars=96)
+                                if is_agent_said:
+                                    ready = all_s
+                                else:
+                                    ready = [
+                                        s
+                                        for idx, s in enumerate(all_s)
+                                        if idx + 1 < len(all_s)
+                                        or _UIA_TERM_RE.search(s)
+                                        or s.endswith("…")
+                                        or len(s) >= 76
+                                    ]
+                                bubbles_changed = bool(ready) and ready != last_sent_bubbles
+                                if not sent_responding or bubbles_changed:
+                                    sent_responding = True
+                                    if bubbles_changed:
+                                        last_sent_bubbles = list(ready)
+                                    self.hub.on_uia_stream_update(ready, is_final=is_agent_said)
+                        prev_delta_len = dlen
+
             self._stop.wait(self.poll_interval)
 
 
@@ -949,8 +1427,15 @@ def make_handler(hub: StateHub, directory: str):
             if not bubbles and raw_reply_text:
                 bubbles = _extract_reply_sentences(raw_reply_text, max_sentences=3, max_chars=96)
             transcript_path = str(body.get("transcriptPath", "") or "") or None
-            if body.get("syncReplyCursor"):
+            sync_cursor = bool(body.get("syncReplyCursor"))
+            if sync_cursor:
                 hub.sync_turn_cursor(transcript_path=transcript_path)
+            if source == "hook:PreInvocation":
+                hub.mark_turn_activity(new_turn=sync_cursor, bump_baseline=not sync_cursor)
+            elif source == "hook:PostToolUse":
+                hub.mark_turn_activity(new_turn=False, bump_baseline=True)
+            elif source in ("hook:Stop", "hook:SessionStart"):
+                hub.mark_turn_ended()
             if not bubbles and not bubble and body.get("extractBubble"):
                 bubbles = hub.mark_reply_announced(transcript_path=transcript_path)
             if bubbles and not bubble:
@@ -1069,6 +1554,11 @@ def main():
         action="store_true",
         help="Disable passive transcript.jsonl watching",
     )
+    parser.add_argument(
+        "--no-watch-uia",
+        action="store_true",
+        help="Disable scoped Windows UI Automation response-streaming detection",
+    )
     args = parser.parse_args()
 
     hub = StateHub()
@@ -1077,6 +1567,12 @@ def main():
         watcher = TranscriptWatcher(hub)
         watcher.start()
         print(f"[bridge] Passive transcript watcher enabled ({watcher.brain_root})")
+
+    uia_watcher = None
+    if os.name == "nt" and not args.no_watch_uia:
+        uia_watcher = UiaStreamWatcher(hub)
+        uia_watcher.start()
+        print("[bridge] Scoped Windows UIA stream watcher enabled (active-turn only)")
 
     handler = make_handler(hub, ROOT_DIR)
     ThreadingHTTPServer.allow_reuse_address = True
@@ -1089,6 +1585,8 @@ def main():
     except KeyboardInterrupt:
         print("\n[bridge] Shutting down...")
     finally:
+        if uia_watcher:
+            uia_watcher.stop()
         if watcher:
             watcher.stop()
         server.server_close()

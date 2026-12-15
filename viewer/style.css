@@ -456,6 +456,69 @@ body.move-unlocked #stage {
   cursor: move !important;
 }
 
+body.pan-view-mode #stage,
+body.pan-view-mode #stage.hover-character {
+  cursor: grab !important;
+}
+
+body.pan-view-mode #stage:active {
+  cursor: grabbing !important;
+}
+
+/* Frameless overlay resize handles (active in Move & Resize mode + bottom-right when HUD is open) */
+.resize-handle {
+  position: fixed;
+  z-index: 45;
+  display: none;
+  pointer-events: none;
+}
+
+body.move-unlocked .resize-handle {
+  display: block;
+  pointer-events: auto;
+}
+
+.resize-handle[data-dir="North"]     { top: 0; left: 14px; right: 14px; height: 8px; cursor: ns-resize; }
+.resize-handle[data-dir="South"]     { bottom: 0; left: 14px; right: 14px; height: 8px; cursor: ns-resize; }
+.resize-handle[data-dir="West"]      { left: 0; top: 14px; bottom: 14px; width: 8px; cursor: ew-resize; }
+.resize-handle[data-dir="East"]      { right: 0; top: 14px; bottom: 14px; width: 8px; cursor: ew-resize; }
+.resize-handle[data-dir="NorthWest"] { top: 0; left: 0; width: 16px; height: 16px; cursor: nwse-resize; }
+.resize-handle[data-dir="NorthEast"] { top: 0; right: 0; width: 16px; height: 16px; cursor: nesw-resize; }
+.resize-handle[data-dir="SouthWest"] { bottom: 0; left: 0; width: 16px; height: 16px; cursor: nesw-resize; }
+.resize-handle[data-dir="SouthEast"] { bottom: 0; right: 0; width: 18px; height: 18px; cursor: nwse-resize; }
+
+body.move-unlocked .resize-handle[data-dir="NorthWest"]::after,
+body.move-unlocked .resize-handle[data-dir="NorthEast"]::after,
+body.move-unlocked .resize-handle[data-dir="SouthWest"]::after,
+body.move-unlocked .resize-handle[data-dir="SouthEast"]::after {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-color: var(--accent);
+  border-style: solid;
+}
+body.move-unlocked .resize-handle[data-dir="NorthWest"]::after { top: 3px; left: 3px; border-width: 2.5px 0 0 2.5px; }
+body.move-unlocked .resize-handle[data-dir="NorthEast"]::after { top: 3px; right: 3px; border-width: 2.5px 2.5px 0 0; }
+body.move-unlocked .resize-handle[data-dir="SouthWest"]::after { bottom: 3px; left: 3px; border-width: 0 0 2.5px 2.5px; }
+body.move-unlocked .resize-handle[data-dir="SouthEast"]::after { bottom: 3px; right: 3px; border-width: 0 2.5px 2.5px 0; }
+
+/* Subtle corner resize grip also accessible in Tauri mode whenever HUD is open */
+body.tauri-overlay:not(.hud-hidden) .resize-handle[data-dir="SouthEast"] {
+  display: block;
+  pointer-events: auto;
+}
+body.tauri-overlay:not(.hud-hidden) .resize-handle[data-dir="SouthEast"]::after {
+  content: "";
+  position: absolute;
+  bottom: 4px;
+  right: 4px;
+  width: 10px;
+  height: 10px;
+  border-right: 2px solid rgba(44, 230, 255, 0.78);
+  border-bottom: 2px solid rgba(44, 230, 255, 0.78);
+}
+
 /* Error overlay */
 .error-banner {
   position: fixed;

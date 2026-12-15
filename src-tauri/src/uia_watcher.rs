@@ -1,0 +1,808 @@
+//! Scoped, lightweight Windows UI Automation (UIA) response-streaming watcher.
+//!
+//! Why: Antigravity's lifecycle hooks (`PreInvocation`, `PostToolUse`, `PostInvocation`, `Stop`)
+//! and `transcript.jsonl` only emit complete steps after streaming finishes. Meanwhile, the
+//! Antigravity desktop window (Electron/Chromium) exposes the live chat text through the
+//! OS-standard read-only `IUIAutomationTextPattern::DocumentRange` (~2-11 ms per read).
+//!
+//! Safety & Performance Guarantees:
+//! - Strictly read-only Windows UI Automation API (zero injection, zero network interception).
+//! - Dormant (0 UIA calls, 0% CPU) whenever no Antigravity turn is active (`idle` / `done` / `error`).
+//! - Skips minimized / hidden windows and throttles polling to ~400 ms during an active turn.
+//! - Caches the target HWND + `IUIAutomationTextPattern` so repeated reads avoid DOM tree walks.
+
+use crate::bridge::{extract_reply_sentences, StateHub};
+use regex::Regex;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitingKind {
+    Permission,
+    Choice,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedAgentTurn {
+    pub prompt_sig: String,
+    pub is_agent_said: bool,
+    pub waiting_kind: Option<WaitingKind>,
+    pub clean_text: String,
+}
+
+struct ParserRegexes {
+    elapsed_timer: Regex,
+    worked_or_thought: Regex,
+    steps_ratio: Regex,
+    files_changed: Regex,
+    diff_count: Regex,
+    time_ago: Regex,
+    term_punct: Regex,
+    running_focus: Regex,
+}
+
+fn parser_regexes() -> &'static ParserRegexes {
+    static RE: OnceLock<ParserRegexes> = OnceLock::new();
+    RE.get_or_init(|| ParserRegexes {
+        elapsed_timer: Regex::new(r"^(\d+h\s*)?(\d+m\s*)?\d+s$").unwrap(),
+        worked_or_thought: Regex::new(r"^(Worked|Thought) for (\d+h\s*)?(\d+m\s*)?\d+[smh]?$").unwrap(),
+        steps_ratio: Regex::new(r"^\d+/\d+\s+steps?$").unwrap(),
+        files_changed: Regex::new(r"^\d+\s+files?\s+changed$").unwrap(),
+        diff_count: Regex::new(r"^[+-]\d+$").unwrap(),
+        time_ago: Regex::new(r"^\d+[smhdw]\s+ago$").unwrap(),
+        term_punct: Regex::new(r"[.!?。！？]$").unwrap(),
+        running_focus: Regex::new(r"^(Running|Thinking|Planning|Working)\b").unwrap(),
+    })
+}
+
+fn is_step_status_line(s: &str) -> bool {
+    matches!(
+        s,
+        "Done" | "In progress" | "Not started" | "Skipped" | "Failed" | "Pending"
+    )
+}
+
+fn is_chrome_noise_line(s: &str) -> bool {
+    if matches!(
+        s,
+        "Agent working"
+            | "Agent said"
+            | "Working"
+            | "Thinking"
+            | "Thinking..."
+            | "Action required"
+            | "Scroll to Top"
+            | "Scroll to Bottom"
+            | "Review"
+            | "Copy"
+            | "Fork Conversation"
+            | "Good response"
+            | "Bad response"
+            | "Undo to this point"
+            | "Show more"
+            | "Show less"
+            | "Expand"
+            | "Collapse"
+            | "Accept"
+            | "Reject"
+            | "Allow"
+            | "Allow Once"
+            | "Allow for this conversation"
+            | "Always Allow"
+            | "Approve"
+            | "Deny"
+            | "Ask"
+            | "Proceed"
+            | "Submit"
+            | "Skip"
+            | "Other"
+            | "Select an option"
+            | "Needs approval"
+            | "Waiting for approval"
+            | "Waiting for input"
+            | "Cancel"
+            | "Cancel (Ctrl+D)"
+            | "Just now"
+            | "Message input"
+            | "View"
+            | "Open"
+    ) {
+        return true;
+    }
+    let re = parser_regexes();
+    re.elapsed_timer.is_match(s)
+        || re.worked_or_thought.is_match(s)
+        || re.steps_ratio.is_match(s)
+        || re.files_changed.is_match(s)
+        || re.diff_count.is_match(s)
+        || re.time_ago.is_match(s)
+        || re.running_focus.is_match(s)
+}
+
+fn starts_with_inline_continuation(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    let first = s.chars().next().unwrap_or(' ');
+    if matches!(first, ')' | ']' | '}' | ',' | '.' | ':' | ';' | '!' | '?') {
+        return true;
+    }
+    // Common Korean particles immediately following an inline file-link chip (e.g. `engine.js의 ...`)
+    for p in ["에서", "으로", "에는", "에도", "까지", "부터", "처럼", "의", "은", "는", "이", "가", "을", "를", "에", "로", "와", "과", "도", "만"] {
+        if s.starts_with(p) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Merge Antigravity's inline chip lines (`\u{FFFC}` followed by chip label and continuation)
+/// back onto their surrounding sentence line.
+fn normalize_inline_chips(raw_lines: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(raw_lines.len());
+    let mut i = 0;
+    while i < raw_lines.len() {
+        let cur = raw_lines[i].trim();
+        if cur == "\u{FFFC}" {
+            // Inline chip: attach next non-empty label onto previous line if it looks like mid-sentence
+            if let Some(next_raw) = raw_lines.get(i + 1) {
+                let chip = next_raw.replace('\u{FFFC}', "").trim().to_string();
+                let next_after = raw_lines
+                    .get(i + 2)
+                    .map(|s| s.replace('\u{FFFC}', "").trim().to_string())
+                    .unwrap_or_default();
+                let prev_open = out
+                    .last()
+                    .map(|p| {
+                        p.ends_with('(')
+                            || p.ends_with('[')
+                            || p.ends_with(' ')
+                            || starts_with_inline_continuation(&next_after)
+                    })
+                    .unwrap_or(false);
+                if prev_open && !chip.is_empty() && chip.chars().count() <= 48 && !is_chrome_noise_line(&chip) {
+                    if let Some(last) = out.last_mut() {
+                        last.push_str(&chip);
+                    }
+                    i += 2;
+                    if starts_with_inline_continuation(&next_after) {
+                        if let Some(last) = out.last_mut() {
+                            last.push_str(&next_after);
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        }
+
+        let cleaned = cur.replace('\u{FFFC}', "");
+        let cleaned = cleaned.trim();
+        if !cleaned.is_empty() {
+            out.push(cleaned.to_string());
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Parse the raw `DocumentRange.GetText(-1)` dump from Antigravity's chat document
+/// and extract the active turn's clean assistant response text.
+pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
+    let normalized = doc_text.replace("\r\n", "\n");
+    let raw_lines: Vec<&str> = normalized.split('\n').collect();
+
+    // 1. Cut off everything from the message composer footer onward
+    let end_idx = raw_lines
+        .iter()
+        .rposition(|ln| ln.trim() == "Message input")
+        .or_else(|| {
+            raw_lines
+                .iter()
+                .rposition(|ln| ln.trim().starts_with("Ask anything,"))
+        })
+        .unwrap_or(raw_lines.len());
+    let chat_lines = &raw_lines[..end_idx];
+
+    // 2. Locate the most recent user prompt boundary ("You said")
+    let you_idx = chat_lines.iter().rposition(|ln| ln.trim() == "You said")?;
+    let turn_slice = &chat_lines[you_idx + 1..];
+
+    // 3. Locate the agent section header ("Agent working" or "Agent said")
+    let agent_rel = turn_slice.iter().rposition(|ln| {
+        let t = ln.trim();
+        t == "Agent working" || t == "Agent said"
+    })?;
+    let is_agent_said = turn_slice[agent_rel].trim() == "Agent said";
+
+    // Build a compact signature for the user prompt so we know when a new turn began
+    let prompt_sig: String = turn_slice[..agent_rel]
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !is_chrome_noise_line(s))
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(80)
+        .collect();
+
+    let agent_raw = &turn_slice[agent_rel + 1..];
+
+    // Detect active permission-approval or multiple-choice prompts waiting for user input
+    let mut waiting_kind: Option<WaitingKind> = None;
+    if !is_agent_said {
+        let mut has_allow = false;
+        let mut has_deny = false;
+        let mut has_submit = false;
+        let mut has_choice_aux = false;
+        let mut explicit_perm = false;
+        let mut explicit_choice = false;
+        for raw_ln in agent_raw {
+            let t = raw_ln.trim();
+            match t {
+                "Allow" | "Always Allow" | "Allow Once" | "Allow for this conversation"
+                | "Approve" | "Accept" | "Proceed" => has_allow = true,
+                "Deny" | "Reject" => has_deny = true,
+                "Action required" | "Needs approval" | "Waiting for approval" => explicit_perm = true,
+                "Submit" => has_submit = true,
+                "Skip" | "Other" | "Select an option" => has_choice_aux = true,
+                "Waiting for input" | "Waiting for your response" => explicit_choice = true,
+                _ => {}
+            }
+        }
+        // Also check Antigravity's sidebar status badge below `Message input` for active "Action required"
+        let has_sidebar_action_req = raw_lines[end_idx..]
+            .iter()
+            .any(|ln| ln.trim() == "Action required");
+
+        if explicit_choice || (has_submit && has_choice_aux) {
+            waiting_kind = Some(WaitingKind::Choice);
+        } else if explicit_perm || (has_allow && has_deny) || has_sidebar_action_req {
+            waiting_kind = Some(WaitingKind::Permission);
+        }
+    }
+
+    let merged = normalize_inline_chips(agent_raw);
+
+    let re = parser_regexes();
+    let mut body_lines: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < merged.len() {
+        let line = merged[i].trim();
+        if line.is_empty() || is_step_status_line(line) || is_chrome_noise_line(line) {
+            i += 1;
+            continue;
+        }
+        // Skip checklist step titles immediately followed by Done / In progress / Not started / ...
+        if let Some(next) = merged.get(i + 1) {
+            let nt = next.trim();
+            if is_step_status_line(nt) {
+                i += 2;
+                continue;
+            }
+            // Skip live focus banner immediately followed by an elapsed timer (e.g. `2m 41s`)
+            if re.elapsed_timer.is_match(nt)
+                && line.chars().count() < 95
+                && !re.term_punct.is_match(line)
+            {
+                i += 2;
+                continue;
+            }
+        }
+        body_lines.push(line.to_string());
+        i += 1;
+    }
+
+    let clean_text = body_lines.join("\n").trim().to_string();
+    Some(ParsedAgentTurn {
+        prompt_sig,
+        is_agent_said,
+        waiting_kind,
+        clean_text,
+    })
+}
+
+/// Extract only sentences that are ready to display cleanly in a live streaming bubble
+/// (either completed with terminal punctuation / paragraph break, or final when `is_complete`).
+pub fn extract_streaming_ready_sentences(
+    text: &str,
+    is_complete: bool,
+    max_sentences: usize,
+    max_chars: usize,
+) -> Vec<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let all = extract_reply_sentences(trimmed, max_sentences, max_chars);
+    if all.is_empty() || is_complete {
+        return all;
+    }
+    let re = parser_regexes();
+    let mut ready = Vec::new();
+    for (idx, sent) in all.iter().enumerate() {
+        let has_following = idx + 1 < all.len();
+        let looks_complete =
+            has_following || re.term_punct.is_match(sent) || sent.ends_with('…') || sent.chars().count() >= 76;
+        if looks_complete {
+            ready.push(sent.clone());
+        }
+    }
+    ready
+}
+
+/// Compute the newly streamed text delta after a mid-turn baseline snapshot
+/// (so tool-step turns with mid-turn text still detect the final response cleanly).
+fn extract_delta_after_baseline<'a>(full: &'a str, baseline: &str) -> &'a str {
+    if baseline.is_empty() {
+        return full;
+    }
+    if let Some(rest) = full.strip_prefix(baseline) {
+        return rest.trim_start();
+    }
+    // Fallback: match the tail chunk of baseline in case earlier chrome lines shifted slightly
+    let tail_anchor: String = baseline
+        .chars()
+        .rev()
+        .take(40)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if !tail_anchor.is_empty() {
+        if let Some(pos) = full.rfind(&tail_anchor) {
+            return full[pos + tail_anchor.len()..].trim_start();
+        }
+    }
+    full
+}
+
+#[cfg(windows)]
+mod win_uia {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows::core::{Interface, BOOL, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, MAX_PATH};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
+        TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
+        UIA_TextPatternId,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
+        IsWindow, IsWindowVisible,
+    };
+
+    struct ComGuard;
+    impl ComGuard {
+        fn init() -> Option<Self> {
+            unsafe {
+                let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+                if hr.is_ok() {
+                    Some(Self)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    fn process_exe_name(pid: u32) -> Option<String> {
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut buf = [0u16; MAX_PATH as usize];
+            let mut size = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(handle, Default::default(), PWSTR(buf.as_mut_ptr()), &mut size);
+            let _ = CloseHandle(handle);
+            ok.ok()?;
+            let full = OsString::from_wide(&buf[..size as usize])
+                .to_string_lossy()
+                .to_lowercase();
+            let base = full.rsplit(['\\', '/']).next().unwrap_or(&full).to_string();
+            Some(base)
+        }
+    }
+
+    fn window_class_name(hwnd: HWND) -> String {
+        unsafe {
+            let mut buf = [0u16; 128];
+            let n = GetClassNameW(hwnd, &mut buf);
+            if n <= 0 {
+                return String::new();
+            }
+            OsString::from_wide(&buf[..n as usize])
+                .to_string_lossy()
+                .into_owned()
+        }
+    }
+
+    fn find_antigravity_hwnd() -> Option<HWND> {
+        unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let cls = window_class_name(hwnd);
+            if cls != "Chrome_WidgetWin_1" {
+                return BOOL(1);
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == 0 || pid == std::process::id() {
+                return BOOL(1);
+            }
+            if let Some(exe) = process_exe_name(pid) {
+                if exe.contains("antigravity") {
+                    let list = &mut *(lparam.0 as *mut Vec<HWND>);
+                    list.push(hwnd);
+                }
+            }
+            BOOL(1)
+        }
+
+        let mut candidates: Vec<HWND> = Vec::new();
+        unsafe {
+            let _ = EnumWindows(
+                Some(enum_cb),
+                LPARAM(&mut candidates as *mut Vec<HWND> as isize),
+            );
+        }
+        if candidates.is_empty() {
+            return None;
+        }
+        let fg = unsafe { GetForegroundWindow() };
+        if let Some(&h) = candidates.iter().find(|&&h| h == fg) {
+            return Some(h);
+        }
+        Some(candidates[0])
+    }
+
+    pub struct UiaReader {
+        _com: ComGuard,
+        uia: IUIAutomation,
+        cached_hwnd: Option<HWND>,
+        cached_tp: Option<IUIAutomationTextPattern>,
+    }
+
+    impl UiaReader {
+        pub fn new() -> Option<Self> {
+            let com = ComGuard::init()?;
+            let uia: IUIAutomation =
+                unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()? };
+            Some(Self {
+                _com: com,
+                uia,
+                cached_hwnd: None,
+                cached_tp: None,
+            })
+        }
+
+        pub fn clear_cache(&mut self) {
+            self.cached_hwnd = None;
+            self.cached_tp = None;
+        }
+
+        fn resolve_text_pattern(&mut self, hwnd: HWND) -> Option<IUIAutomationTextPattern> {
+            let root = unsafe { self.uia.ElementFromHandle(hwnd).ok()? };
+            let cond = unsafe {
+                self.uia
+                    .CreatePropertyCondition(
+                        UIA_ControlTypePropertyId,
+                        &VARIANT::from(UIA_DocumentControlTypeId.0),
+                    )
+                    .ok()?
+            };
+            let docs = unsafe { root.FindAll(TreeScope_Descendants, &cond).ok()? };
+            let len = unsafe { docs.Length().unwrap_or(0) };
+
+            let mut fallback: Option<IUIAutomationTextPattern> = None;
+            for idx in 0..len {
+                let Ok(doc): Result<IUIAutomationElement, _> = (unsafe { docs.GetElement(idx) }) else {
+                    continue;
+                };
+                let Ok(pat_unk) = (unsafe { doc.GetCurrentPattern(UIA_TextPatternId) }) else {
+                    continue;
+                };
+                let Ok(tp) = pat_unk.cast::<IUIAutomationTextPattern>() else {
+                    continue;
+                };
+                let name = unsafe { doc.CurrentName().map(|b| b.to_string()).unwrap_or_default() };
+                // Quick sanity read to skip empty shell Document[0]
+                let sample_ok = unsafe {
+                    tp.DocumentRange()
+                        .and_then(|r| r.GetText(64))
+                        .map(|s| !s.to_string().trim().is_empty())
+                        .unwrap_or(false)
+                };
+                if !sample_ok {
+                    continue;
+                }
+                if !name.trim().is_empty() {
+                    return Some(tp);
+                }
+                if fallback.is_none() {
+                    fallback = Some(tp);
+                }
+            }
+            fallback
+        }
+
+        /// Read the active Antigravity chat document text via cached `IUIAutomationTextPattern`.
+        pub fn read_chat_document_text(&mut self) -> Option<String> {
+            let hwnd = find_antigravity_hwnd()?;
+
+            // Invalidate cache if target window changed or closed
+            if self.cached_hwnd != Some(hwnd)
+                || !unsafe { IsWindow(Some(hwnd)).as_bool() }
+                || unsafe { IsIconic(hwnd).as_bool() }
+            {
+                self.cached_hwnd = Some(hwnd);
+                self.cached_tp = None;
+            }
+
+            if self.cached_tp.is_none() {
+                self.cached_tp = self.resolve_text_pattern(hwnd);
+            }
+
+            let tp = self.cached_tp.as_ref()?;
+            let read_res = unsafe {
+                tp.DocumentRange()
+                    .and_then(|r| r.GetText(-1))
+                    .map(|b| b.to_string())
+            };
+            match read_res {
+                Ok(text) if !text.is_empty() => Some(text),
+                _ => {
+                    // Retry once with fresh Document lookup (e.g. after switching conversation)
+                    self.cached_tp = self.resolve_text_pattern(hwnd);
+                    let tp2 = self.cached_tp.as_ref()?;
+                    unsafe {
+                        tp2.DocumentRange()
+                            .and_then(|r| r.GetText(-1))
+                            .map(|b| b.to_string())
+                            .ok()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Spawn the scoped background Windows UIA streaming watcher on a dedicated OS thread.
+/// Completely dormant when no Antigravity turn is active.
+#[cfg(windows)]
+pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
+    std::thread::Builder::new()
+        .name("uia-stream-watcher".to_string())
+        .spawn(move || {
+            let Some(mut reader) = win_uia::UiaReader::new() else {
+                eprintln!("[uia] Failed to initialize Windows UI Automation; falling back to transcript watcher.");
+                return;
+            };
+
+            let mut last_turn_epoch: u64 = 0;
+            let mut last_baseline_epoch: u64 = 0;
+            let mut last_prompt_sig = String::new();
+            let mut baseline_text = String::new();
+            let mut prev_delta_len: usize = 0;
+            let mut stream_triggered = false;
+            let mut sent_responding_signal = false;
+            let mut last_waiting_kind: Option<WaitingKind> = None;
+            let mut last_sent_bubbles: Vec<String> = Vec::new();
+            let mut was_active = false;
+
+            loop {
+                let status = hub.uia_watch_status();
+                if !status.active {
+                    if was_active {
+                        was_active = false;
+                        prev_delta_len = 0;
+                        stream_triggered = false;
+                        sent_responding_signal = false;
+                        last_waiting_kind = None;
+                        last_sent_bubbles.clear();
+                        baseline_text.clear();
+                        reader.clear_cache();
+                    }
+                    std::thread::sleep(Duration::from_millis(260));
+                    continue;
+                }
+
+                // Reset per-turn tracking when a brand-new turn begins
+                if !was_active || status.turn_epoch != last_turn_epoch {
+                    was_active = true;
+                    last_turn_epoch = status.turn_epoch;
+                    last_baseline_epoch = status.baseline_epoch;
+                    prev_delta_len = 0;
+                    stream_triggered = false;
+                    sent_responding_signal = false;
+                    last_waiting_kind = None;
+                    last_sent_bubbles.clear();
+                    baseline_text.clear();
+                }
+
+                // Snapshot current text as baseline after a mid-turn tool step so final streaming text isolates cleanly
+                let need_baseline_refresh = status.baseline_epoch != last_baseline_epoch;
+
+                if let Some(doc_text) = reader.read_chat_document_text() {
+                    if let Some(parsed) = parse_active_agent_turn(&doc_text) {
+                        if !parsed.prompt_sig.is_empty() && parsed.prompt_sig != last_prompt_sig {
+                            last_prompt_sig = parsed.prompt_sig.clone();
+                            baseline_text.clear();
+                            prev_delta_len = 0;
+                            stream_triggered = false;
+                            sent_responding_signal = false;
+                            last_waiting_kind = None;
+                            last_sent_bubbles.clear();
+                        }
+
+                        if need_baseline_refresh {
+                            last_baseline_epoch = status.baseline_epoch;
+                            baseline_text = parsed.clean_text.clone();
+                            prev_delta_len = 0;
+                            stream_triggered = false;
+                            sent_responding_signal = false;
+                            last_waiting_kind = None;
+                            last_sent_bubbles.clear();
+                        } else if parsed.waiting_kind.is_some() && !stream_triggered {
+                            if parsed.waiting_kind != last_waiting_kind {
+                                last_waiting_kind = parsed.waiting_kind;
+                                let (detail, bubble) = match parsed.waiting_kind.unwrap() {
+                                    WaitingKind::Choice => ("choice", "선택/입력을 기다리는 중..."),
+                                    WaitingKind::Permission => ("permission", "권한 승인을 기다리는 중..."),
+                                };
+                                hub.on_uia_waiting_state(true, detail, bubble);
+                            }
+                        } else {
+                            if last_waiting_kind.is_some() {
+                                last_waiting_kind = None;
+                                hub.on_uia_waiting_state(false, "", "");
+                            }
+                            let delta = extract_delta_after_baseline(&parsed.clean_text, &baseline_text);
+                            let delta_len = delta.chars().count();
+
+                            if delta_len > 0 {
+                                let grew = prev_delta_len > 0 && delta_len > prev_delta_len && delta_len >= 10;
+                                let substantial = delta_len >= 24
+                                    && (parsed.is_agent_said || parser_regexes().term_punct.is_match(delta));
+
+                                if !stream_triggered && (grew || substantial) {
+                                    stream_triggered = true;
+                                }
+
+                                if stream_triggered {
+                                    let ready = extract_streaming_ready_sentences(
+                                        delta,
+                                        parsed.is_agent_said,
+                                        3,
+                                        96,
+                                    );
+                                    let bubbles_changed = !ready.is_empty() && ready != last_sent_bubbles;
+                                    if !sent_responding_signal || bubbles_changed {
+                                        sent_responding_signal = true;
+                                        if bubbles_changed {
+                                            last_sent_bubbles = ready.clone();
+                                        }
+                                        hub.on_uia_stream_update(ready, parsed.is_agent_said);
+                                    }
+                                }
+                            }
+                            prev_delta_len = delta_len;
+                        }
+                    }
+                }
+
+                std::thread::sleep(Duration::from_millis(380));
+            }
+        })
+        .ok();
+}
+
+#[cfg(not(windows))]
+pub fn spawn_uia_stream_watcher(_hub: Arc<StateHub>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_working_steps_as_empty_and_streaming_text_cleanly() {
+        let working_only = "\
+You said
+일단 커밋하고 A안을 적용해주세요.
+3m ago
+Copy
+Undo to this point
+Agent working
+Fix bridgeOrigin initialization order bug
+Done
+Inspect Antigravity window UIA accessibility tree
+In progress
+Running inspect Antigravity TextPattern and chat markers
+2m 41s
+Message input
+Ask anything, @ to mention, / for actions";
+
+        let parsed = parse_active_agent_turn(working_only).unwrap();
+        assert!(!parsed.is_agent_said);
+        assert!(parsed.clean_text.is_empty(), "got: {:?}", parsed.clean_text);
+
+        let streaming = "\
+You said
+일단 커밋하고 A안을 적용해주세요.
+3m ago
+Copy
+Undo to this point
+Agent working
+Fix bridgeOrigin initialization order bug
+Done
+네, 원본 PNG 에셋을 전혀 수정하지 않고도 현재 WebGL2 뷰어(
+\u{FFFC}
+engine.js
+)의 렌더링 파이프라인에서 충분히 완화할 수 있습니다.
+두 번째 문장도 지금 스트리밍 중
+Scroll to Top
+Message input
+Ask anything, @ to mention, / for actions";
+
+        let parsed2 = parse_active_agent_turn(streaming).unwrap();
+        assert!(!parsed2.is_agent_said);
+        assert!(parsed2.clean_text.contains("WebGL2 뷰어(engine.js)의 렌더링 파이프라인에서 충분히 완화할 수 있습니다."));
+        let ready = extract_streaming_ready_sentences(&parsed2.clean_text, false, 3, 96);
+        assert_eq!(ready.len(), 1);
+        assert!(ready[0].contains("engine.js"));
+    }
+
+    #[test]
+    fn isolates_delta_after_mid_turn_baseline() {
+        let base = "먼저 파일 상태를 확인해 보겠습니다.";
+        let full = "먼저 파일 상태를 확인해 보겠습니다.\n모든 수정이 완료되었습니다. 빌드도 통과했습니다.";
+        let delta = extract_delta_after_baseline(full, base);
+        assert_eq!(delta, "모든 수정이 완료되었습니다. 빌드도 통과했습니다.");
+    }
+
+    #[test]
+    fn detects_permission_and_choice_waiting_prompts() {
+        let perm_doc = "\
+You said
+빌드해줘
+1m ago
+Agent working
+Run build command
+Allow
+Always Allow
+Deny
+Message input
+Ask anything, @ to mention, / for actions";
+        let p = parse_active_agent_turn(perm_doc).unwrap();
+        assert_eq!(p.waiting_kind, Some(WaitingKind::Permission));
+
+        let choice_doc = "\
+You said
+어떻게 할까?
+1m ago
+Agent working
+Option A
+Other
+Skip
+Submit
+Message input";
+        let c = parse_active_agent_turn(choice_doc).unwrap();
+        assert_eq!(c.waiting_kind, Some(WaitingKind::Choice));
+    }
+}

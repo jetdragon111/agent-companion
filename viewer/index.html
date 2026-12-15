@@ -15,9 +15,17 @@
   <canvas id="stage"></canvas>
 
   <div class="bubble-stack" id="bubbleStack"></div>
-  <div class="move-banner" id="moveBanner" title="Drag to move window, press Esc to lock">
-    <span>MOVE UNLOCKED: Drag to reposition (Esc to lock)</span>
+  <div class="move-banner" id="moveBanner" title="Drag to move window, drag edges/corners to resize, press Esc to lock">
+    <span>MOVE / RESIZE: Drag body or corners (Esc to lock)</span>
   </div>
+  <div class="resize-handle" data-dir="North"></div>
+  <div class="resize-handle" data-dir="South"></div>
+  <div class="resize-handle" data-dir="East"></div>
+  <div class="resize-handle" data-dir="West"></div>
+  <div class="resize-handle" data-dir="NorthWest"></div>
+  <div class="resize-handle" data-dir="NorthEast"></div>
+  <div class="resize-handle" data-dir="SouthWest"></div>
+  <div class="resize-handle" data-dir="SouthEast" title="Drag corner to resize window"></div>
 
   <div class="status-pill" id="statusPill">
     <span class="status-dot" id="statusDot"></span>
@@ -50,8 +58,15 @@
     </div>
 
     <div class="panel-section">
-      <div class="section-title"><span>Camera Framing</span></div>
+      <div class="section-title">
+        <span>Camera Framing</span>
+        <button class="mini-btn" id="btnResetView" title="Reset camera pan and zoom">Reset</button>
+      </div>
       <div class="btn-row" id="cameraButtons"></div>
+      <div class="toggle-row">
+        <button class="chip" id="btnPanView" title="Toggle left-drag viewpoint panning (or use Right/Ctrl+Drag anytime)">Pan View</button>
+        <button class="chip" id="btnUnlockMove" title="Unlock overlay window move and resize">Move / Resize</button>
+      </div>
     </div>
 
     <div class="panel-section">
@@ -148,7 +163,7 @@
     </div>
 
     <div class="hint">
-      Click or drag the character to poke/rub/pet. Shift+drag to move/pan, scroll to zoom. Press <b>H</b> for HUD, <b>1–6</b> for states.
+      Click/drag to poke/rub/pet. <b>Right-drag</b> or <b>Ctrl+drag</b> to pan viewpoint, <b>scroll</b> to zoom. <b>Shift+drag</b> moves window. Press <b>H</b> for HUD, <b>1–8</b> for states.
     </div>
 
     <div class="panel-footer">
@@ -224,6 +239,7 @@
       const manifest = await engine.loadManifest("../assets/manifest.json", "../assets/");
       const rig = new MechaSharkRig(engine, manifest, {
         onSfx: (eventName, meta) => sfx.play(eventName, meta),
+        onAutoStateChange: (nextState) => syncStateBadgeUi(nextState),
       });
 
       // Unlock Web Audio cleanly on first user interaction
@@ -236,6 +252,7 @@
       const activeBubbles = [];
       let pendingSeqTimers = [];
       let lastReplyBatchSig = "";
+      let lastReplyBatchList = [];
       let lastReplyBatchTime = 0;
 
       function cancelPendingSequence() {
@@ -338,17 +355,43 @@
         if (list.length === 0) return;
 
         const isStatus = !!opts.statusStyle;
+        const normHead = (s) => s.replace(/\s+/g, "").slice(0, 22);
+        let startIdx = 0;
+
         if (!isStatus) {
           const sig = list.join("\n");
           const now = performance.now();
-          if (sig === lastReplyBatchSig && now - lastReplyBatchTime < 9000) {
+          const recent = now - lastReplyBatchTime < 18000;
+          if (sig === lastReplyBatchSig && recent) {
             return;
           }
+          // Streaming incremental append: if previous reply bubbles match the leading prefix,
+          // only stack the newly arrived sentence(s) without duplicating or resetting earlier ones.
+          if (recent && lastReplyBatchList.length > 0 && list.length >= lastReplyBatchList.length) {
+            let shared = 0;
+            while (
+              shared < lastReplyBatchList.length &&
+              (list[shared] === lastReplyBatchList[shared] ||
+                (normHead(list[shared]).length >= 8 &&
+                  normHead(list[shared]) === normHead(lastReplyBatchList[shared])))
+            ) {
+              shared++;
+            }
+            if (shared === lastReplyBatchList.length) {
+              startIdx = shared;
+            }
+          }
           lastReplyBatchSig = sig;
+          lastReplyBatchList = list.slice();
           lastReplyBatchTime = now;
+          if (startIdx >= list.length) {
+            return;
+          }
         }
 
-        cancelPendingSequence();
+        if (startIdx === 0) {
+          cancelPendingSequence();
+        }
         clearStatusBubbles();
 
         if (isStatus) {
@@ -357,11 +400,12 @@
         }
 
         // Display up to 3 sentences from the start of the response, staggered cleanly
-        const staggerMs = opts.staggerMs ?? 1550;
+        const staggerMs = opts.staggerMs ?? 1400;
         const baseDur = opts.durationMs ?? 7800;
-        list.forEach((sentence, idx) => {
+        const newItems = list.slice(startIdx);
+        newItems.forEach((sentence, idx) => {
           const delay = idx * staggerMs;
-          const dur = baseDur + (list.length - 1 - idx) * 900;
+          const dur = baseDur + (newItems.length - 1 - idx) * 900;
           if (delay === 0) {
             pushBubble(sentence, { ...opts, statusStyle: false, durationMs: dur });
           } else {
@@ -489,15 +533,21 @@
         camBtnMap.set(key, btn);
       }
 
-      function applyState(key, detail = "", bubble = "", forceEffects = false, bubbles = null) {
+      function syncStateBadgeUi(key, detail = "") {
         if (!manifest.states[key]) return;
-        rig.setState(key, { forceEffects });
         for (const [k, b] of stateBtnMap) b.classList.toggle("active", k === key);
         const col = rgbToCss(manifest.states[key].eyeColor);
         statusDot.style.background = col;
         statusDot.style.boxShadow = `0 0 10px ${col}`;
         statusLabel.textContent = key.toUpperCase();
         statusDetail.textContent = detail ? `· ${detail}` : "";
+      }
+
+      function applyState(key, detail = "", bubble = "", forceEffects = false, bubbles = null) {
+        if (!manifest.states[key]) return;
+        rig.setState(key, { forceEffects });
+        syncStateBadgeUi(key, detail);
+        const col = rgbToCss(manifest.states[key].eyeColor);
 
         const bubbleList =
           Array.isArray(bubbles) && bubbles.length > 0
@@ -508,23 +558,61 @@
 
         if (bubbleList.length > 0) {
           showBubbleSequence(bubbleList, {
-            statusStyle: key === "working",
+            statusStyle: key === "working" || key === "waiting",
             accentColor: col,
           });
-        } else if (key === "idle") {
-          // Let existing reply bubbles finish naturally, only clear working status pills
+        } else if (key === "idle" || key === "sleeping") {
+          // Let existing reply bubbles finish naturally, only clear working/waiting status pills
           clearStatusBubbles();
         }
       }
 
-      function applyCamera(key, immediate = false) {
+      let currentCamPreset = "full";
+      let customViewSaveTimer = null;
+      function saveCustomCameraView() {
+        if (customViewSaveTimer) clearTimeout(customViewSaveTimer);
+        customViewSaveTimer = setTimeout(() => {
+          try {
+            localStorage.setItem("mechaShark.customView", JSON.stringify(engine.getCameraView()));
+          } catch (_) {}
+        }, 160);
+      }
+
+      function clearCustomCameraView() {
+        if (customViewSaveTimer) clearTimeout(customViewSaveTimer);
+        try {
+          localStorage.removeItem("mechaShark.customView");
+        } catch (_) {}
+      }
+
+      function applyCamera(key, immediate = false, clearCustom = true) {
         if (!manifest.cameraPresets[key]) return;
+        currentCamPreset = key;
         engine.setCameraPreset(key, immediate);
+        if (clearCustom) clearCustomCameraView();
         for (const [k, b] of camBtnMap) b.classList.toggle("active", k === key);
         try {
           localStorage.setItem("mecha_shark_camera", key);
         } catch (_) {}
       }
+
+      let panViewMode = false;
+      const btnPanView = document.getElementById("btnPanView");
+      const btnResetView = document.getElementById("btnResetView");
+      const btnUnlockMove = document.getElementById("btnUnlockMove");
+      if (!isTauri) {
+        btnUnlockMove.style.display = "none";
+      }
+
+      function setPanViewMode(on) {
+        panViewMode = !!on;
+        document.body.classList.toggle("pan-view-mode", panViewMode);
+        btnPanView.classList.toggle("active", panViewMode);
+      }
+      btnPanView.addEventListener("click", () => setPanViewMode(!panViewMode));
+      btnResetView.addEventListener("click", () => {
+        applyCamera(currentCamPreset || (isTauri ? "upper" : "full"));
+      });
 
       function applyBackdrop(mode) {
         document.documentElement.classList.toggle("transparent-mode", mode === "transparent");
@@ -716,6 +804,7 @@
         if (bubbleTestReturnTimer) clearTimeout(bubbleTestReturnTimer);
         const prevState = rig.stateName === "responding" ? "idle" : rig.stateName;
         lastReplyBatchSig = "";
+        lastReplyBatchList = [];
         applyState(
           "responding",
           "intro",
@@ -740,15 +829,51 @@
       function setMoveUnlocked(on) {
         moveUnlocked = !!on;
         document.body.classList.toggle("move-unlocked", moveUnlocked);
+        btnUnlockMove.classList.toggle("active", moveUnlocked);
         if (isTauri && moveUnlocked) {
           tauriInvoke("set_click_through", { ignore: false }).catch(() => {});
         }
       }
+      btnUnlockMove.addEventListener("click", () => {
+        const next = !moveUnlocked;
+        setMoveUnlocked(next);
+        if (isTauri) tauriInvoke("sync_move_unlocked", { unlocked: next }).catch(() => {});
+      });
       moveBannerEl.addEventListener("pointerdown", (e) => {
         if (e.button === 0 && isTauri) {
           tauriInvoke("start_window_drag").catch(() => {});
         }
       });
+
+      // Bind native Tauri frameless edge/corner resize handles
+      const resizeHandles = Array.from(document.querySelectorAll(".resize-handle"));
+      for (const handle of resizeHandles) {
+        handle.addEventListener("pointerdown", (e) => {
+          if (e.button !== 0 || !isTauri) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const dir = handle.dataset.dir;
+          if (dir) tauriInvoke("start_window_resize", { direction: dir }).catch(() => {});
+        });
+      }
+
+      // Persist overlay window size across restarts in Tauri mode
+      if (isTauri) {
+        let winSizeTimer = null;
+        window.addEventListener("resize", () => {
+          if (winSizeTimer) clearTimeout(winSizeTimer);
+          winSizeTimer = setTimeout(() => {
+            if (window.innerWidth >= 180 && window.innerHeight >= 220) {
+              try {
+                localStorage.setItem(
+                  "mechaShark.windowSize",
+                  JSON.stringify({ w: window.innerWidth, h: window.innerHeight })
+                );
+              } catch (_) {}
+            }
+          }, 260);
+        });
+      }
 
       let pointerDown = false;
       let dragMode = null; // "pan" | "pet" | "rub" | "poke"
@@ -814,6 +939,7 @@
           const dx = dxPx / Math.max(1, rect.width);
           const dy = dyPx / Math.max(1, rect.height);
           engine.panCamera(dx * 0.9, dy * 0.9);
+          saveCustomCameraView();
         }
 
         lastX = e.clientX;
@@ -824,11 +950,26 @@
         rig.pointerActive = false;
       });
 
+      // Prevent default context menu on canvas so Right-drag smoothly pans viewpoint
+      canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
       canvas.addEventListener("pointerdown", (e) => {
-        if (e.button !== 0) return;
         sfx.unlock();
 
-        // Tauri native overlay window move: Shift+drag, Alt+drag, or System Tray Move-Unlocked
+        // Right-click drag, Middle-click drag, Ctrl+Left drag, or HUD Pan View mode -> pan camera viewpoint inside window
+        if (e.button === 2 || e.button === 1 || (e.button === 0 && (e.ctrlKey || panViewMode))) {
+          e.preventDefault();
+          pointerDown = true;
+          downX = lastX = e.clientX;
+          downY = lastY = e.clientY;
+          downHit = null;
+          dragMode = "pan";
+          return;
+        }
+
+        if (e.button !== 0) return;
+
+        // Tauri native overlay window move: Shift+drag, Alt+drag, or Move & Resize unlocked
         if (isTauri && (moveUnlocked || e.shiftKey || e.altKey)) {
           tauriInvoke("start_window_drag").catch(() => {});
           return;
@@ -861,18 +1002,22 @@
         (e) => {
           e.preventDefault();
           engine.zoomCamera(e.deltaY < 0 ? 1.12 : 0.89);
+          saveCustomCameraView();
         },
         { passive: false }
       );
 
-      // Keyboard shortcuts: H = HUD toggle, 1-6 = states, Esc = lock move mode
+      // Keyboard shortcuts: H = HUD toggle, 1-8 = states, Esc = lock move/pan mode
       window.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && moveUnlocked) {
-          setMoveUnlocked(false);
-          if (isTauri) tauriInvoke("sync_move_unlocked", { unlocked: false }).catch(() => {});
+        if (e.key === "Escape") {
+          if (moveUnlocked) {
+            setMoveUnlocked(false);
+            if (isTauri) tauriInvoke("sync_move_unlocked", { unlocked: false }).catch(() => {});
+          }
+          if (panViewMode) setPanViewMode(false);
         } else if (e.key === "h" || e.key === "H") {
           document.body.classList.toggle("hud-hidden");
-        } else if (e.key >= "1" && e.key <= "6") {
+        } else if (e.key >= "1" && e.key <= "9") {
           const k = stateKeys[parseInt(e.key, 10) - 1];
           if (k) applyState(k);
         }
@@ -901,11 +1046,33 @@
         try {
           savedCam = localStorage.getItem("mecha_shark_camera") || "upper";
         } catch (_) {}
-        applyCamera(manifest.cameraPresets[savedCam] ? savedCam : "upper", true);
+        applyCamera(manifest.cameraPresets[savedCam] ? savedCam : "upper", true, false);
+        // Restore saved overlay window size if user resized it previously
+        try {
+          const rawSz = localStorage.getItem("mechaShark.windowSize");
+          if (rawSz) {
+            const parsedSz = JSON.parse(rawSz);
+            if (parsedSz?.w >= 180 && parsedSz?.h >= 220) {
+              tauriInvoke("set_window_size", { width: parsedSz.w, height: parsedSz.h }).catch(() => {});
+            }
+          }
+        } catch (_) {}
       }
 
       if (params.get("state")) applyState(params.get("state"));
       if (params.get("camera")) applyCamera(params.get("camera"), true);
+      else {
+        // Restore custom panned/zoomed viewpoint if present
+        try {
+          const rawView = localStorage.getItem("mechaShark.customView");
+          if (rawView) {
+            const v = JSON.parse(rawView);
+            if (typeof v?.centerX === "number" && typeof v?.centerY === "number" && typeof v?.zoom === "number") {
+              engine.setCameraView(v.centerX, v.centerY, v.zoom, true);
+            }
+          }
+        } catch (_) {}
+      }
       if (params.get("transparent") === "1") applyBackdrop("transparent");
       if (params.get("hud") === "0") document.body.classList.add("hud-hidden");
       if (params.get("hud") === "1") document.body.classList.remove("hud-hidden");
@@ -1026,8 +1193,15 @@
         function isInteractiveAtClient(clientX, clientY) {
           if (moveUnlocked || pointerDown) return true;
           const hudVisible = !document.body.classList.contains("hud-hidden");
-          if (hudVisible && (pointInVisibleRect(controlPanelEl, clientX, clientY) || pointInVisibleRect(statusDot.parentElement, clientX, clientY))) {
-            return true;
+          if (hudVisible) {
+            if (
+              pointInVisibleRect(controlPanelEl, clientX, clientY) ||
+              pointInVisibleRect(statusDot.parentElement, clientX, clientY)
+            ) {
+              return true;
+            }
+            const seGrip = document.querySelector('.resize-handle[data-dir="SouthEast"]');
+            if (pointInVisibleRect(seGrip, clientX, clientY, 4)) return true;
           }
           if (pointInVisibleRect(hudToggleEl, clientX, clientY, 4)) return true;
           for (const entry of activeBubbles) {
@@ -1075,6 +1249,10 @@
             document.body.classList.toggle("hud-hidden");
           } else if (cmd.type === "move_unlocked") {
             setMoveUnlocked(Boolean(cmd.value));
+          } else if (cmd.type === "reset_window_size") {
+            try {
+              localStorage.removeItem("mechaShark.windowSize");
+            } catch (_) {}
           } else if (cmd.type === "blink") {
             rig.triggerBlink();
           } else if (cmd.type === "notify" && cmd.text) {

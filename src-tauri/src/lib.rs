@@ -1,6 +1,7 @@
 mod bridge;
 pub mod hook;
 mod skins;
+mod uia_watcher;
 
 use bridge::{spawn_http_bridge, spawn_transcript_watcher, StateHub, WidgetStateSnapshot};
 use serde::Serialize;
@@ -16,7 +17,7 @@ use tauri::{
     image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Size, State, WebviewWindow,
 };
 
 #[derive(Clone, Serialize)]
@@ -67,6 +68,55 @@ fn set_click_through(window: WebviewWindow, ignore: bool) -> Result<(), String> 
 #[tauri::command]
 fn start_window_drag(window: WebviewWindow) -> Result<(), String> {
     window.start_dragging().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn start_window_resize(window: WebviewWindow, direction: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SC_SIZE, WM_SYSCOMMAND};
+
+        let wmsz: usize = match direction.as_str() {
+            "West" => 1,
+            "East" => 2,
+            "North" => 3,
+            "NorthWest" => 4,
+            "NorthEast" => 5,
+            "South" => 6,
+            "SouthWest" => 7,
+            "SouthEast" => 8,
+            _ => return Err(format!("Unknown resize direction: {direction}")),
+        };
+        let raw_hwnd = window.hwnd().map_err(|e| e.to_string())?;
+        let hwnd = HWND(raw_hwnd.0 as *mut core::ffi::c_void);
+        unsafe {
+            let _ = ReleaseCapture();
+            PostMessageW(
+                Some(hwnd),
+                WM_SYSCOMMAND,
+                WPARAM((SC_SIZE as usize) + wmsz),
+                LPARAM(0),
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, direction);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn set_window_size(window: WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+    let w = width.clamp(180.0, 1600.0);
+    let h = height.clamp(220.0, 1800.0);
+    window
+        .set_size(Size::Logical(LogicalSize::new(w, h)))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -349,6 +399,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             set_click_through,
             start_window_drag,
+            start_window_resize,
+            set_window_size,
             sync_move_unlocked,
             get_bridge_state,
             list_external_skins,
@@ -384,7 +436,8 @@ pub fn run() {
                 let h = Arc::clone(&hub);
                 async move {
                     spawn_http_bridge(Arc::clone(&h), 8765);
-                    spawn_transcript_watcher(h);
+                    spawn_transcript_watcher(Arc::clone(&h));
+                    uia_watcher::spawn_uia_stream_watcher(h);
                 }
             });
 
@@ -438,12 +491,13 @@ pub fn run() {
             let move_item = CheckMenuItem::with_id(
                 app,
                 "toggle_move",
-                "Unlock Window Move",
+                "Unlock Move & Resize",
                 true,
                 false,
                 None::<&str>,
             )?;
-            let reset_pos = MenuItem::with_id(app, "reset_pos", "Reset Position", true, None::<&str>)?;
+            let reset_pos =
+                MenuItem::with_id(app, "reset_pos", "Reset Position & Size", true, None::<&str>)?;
 
             let autostart_item = CheckMenuItem::with_id(
                 app,
@@ -575,7 +629,9 @@ pub fn run() {
                         }
                         "reset_pos" => {
                             if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.set_size(Size::Logical(LogicalSize::new(420.0, 540.0)));
                                 position_bottom_right(&win);
+                                emit_tray_cmd(app, json!({"type": "reset_window_size"}));
                             }
                         }
                         "toggle_autostart" => {

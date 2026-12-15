@@ -163,6 +163,7 @@ export class WebGL2ParticleVFX {
       sparkle: 0,
       data: 0,
       sleep: 0,
+      wait: 0,
     };
 
     this._initGL();
@@ -307,6 +308,38 @@ export class WebGL2ParticleVFX {
         shape: 2,
         additive: true,
         twinkle: 9.0,
+      });
+    }
+  }
+
+  /** Subtle attentive rose-magenta sparkles when Antigravity awaits user choice / approval. */
+  burstWaitingPrompt(count = 8) {
+    const [cx, cy] = this.config.happySparkleAnchor || [876, 175];
+    for (let i = 0; i < count; i++) {
+      const isWhite = Math.random() < 0.35;
+      const col = isWhite ? [1.0, 0.94, 0.98] : [1.0, 0.46, 0.80];
+      const sz = rand(20, 36);
+      this._spawn({
+        x: cx + rand(-220, 220),
+        y: cy + rand(-65, 95),
+        vx: rand(-26, 26),
+        vy: rand(-88, -32),
+        gravity: -6,
+        drag: 0.97,
+        sizeX: sz,
+        sizeY: sz,
+        grow: 0.18,
+        angle: rand(0, Math.PI * 0.5),
+        spin: rand(-1.0, 1.0),
+        life: 0,
+        maxLife: rand(0.75, 1.35),
+        r: col[0],
+        g: col[1],
+        b: col[2],
+        a: 0.88,
+        shape: 2,
+        additive: true,
+        twinkle: 7.5,
       });
     }
   }
@@ -616,33 +649,44 @@ export class WebGL2ParticleVFX {
       }
     }
 
-    // 4. Subtle sleepy floating wisps rising above the head when dozing after 5m idle
-    if (sleepy > 0.45 && state === "idle") {
-      this.emitAccum.sleep += safeDt * 1.6;
+    // 4. Subtle sleepy floating wisps rising above the head when dozing (5m idle) or sleeping (10m+)
+    if (state === "sleeping" || (sleepy > 0.45 && state === "idle")) {
+      const wispRate = state === "sleeping" ? 1.25 : 1.6;
+      const wispStrength = state === "sleeping" ? 1.0 : sleepy;
+      this.emitAccum.sleep += safeDt * wispRate;
       while (this.emitAccum.sleep >= 1.0) {
         this.emitAccum.sleep -= 1.0;
-        const sz = rand(18, 30);
+        const sz = rand(18, 32);
         this._spawn({
           x: rand(sleepWispRect[0], sleepWispRect[1]),
           y: rand(sleepWispRect[2], sleepWispRect[3]),
-          vx: rand(14, 32),
-          vy: rand(-64, -34),
-          gravity: -6,
+          vx: rand(12, 28),
+          vy: rand(-56, -28),
+          gravity: -5,
           drag: 0.99,
           sizeX: sz,
           sizeY: sz,
-          grow: 0.45,
+          grow: 0.48,
           angle: 0,
-          spin: 0.4,
+          spin: 0.35,
           life: 0,
-          maxLife: rand(1.5, 2.3),
-          r: 0.55,
-          g: 0.84,
+          maxLife: rand(1.7, 2.6),
+          r: state === "sleeping" ? 0.46 : 0.55,
+          g: state === "sleeping" ? 0.74 : 0.84,
           b: 1.0,
-          a: 0.46 * sleepy,
+          a: (state === "sleeping" ? 0.42 : 0.46) * wispStrength,
           shape: 0,
           additive: true,
         });
+      }
+    }
+
+    // 4b. Gentle attentive beacon sparkles while waiting for user input or permission
+    if (state === "waiting") {
+      this.emitAccum.wait += safeDt * 2.2;
+      while (this.emitAccum.wait >= 1.0) {
+        this.emitAccum.wait -= 1.0;
+        this.burstWaitingPrompt(1);
       }
     }
 
