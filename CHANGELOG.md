@@ -2,7 +2,7 @@
 
 All notable changes to Mecha-Shark Companion are documented in this file.
 
-## Unreleased
+## v1.2.0
 
 ### Pure-Rust `wgpu` Native Overlay (`native/`)
 - Added a standalone, zero-WebView2 Windows desktop overlay built with `winit`, `wgpu` (DX12 DirectComposition premultiplied transparency), `egui`, `tray-icon`, `muda`, and `cpal`.

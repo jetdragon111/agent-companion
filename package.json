@@ -1,7 +1,7 @@
 {
   "name": "mecha-shark-companion",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Mecha-Shark Antigravity WebGL2 Live2D Desktop Companion (Tauri v2)",
   "scripts": {
     "stage": "node scripts/stage_frontend.mjs",
