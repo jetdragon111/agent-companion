@@ -83,7 +83,7 @@ jobs:
 
             ### Quick Start
             1. Launch `Mecha-Shark-Companion.exe` (Windows 10/11 with WebView2).
-            2. Right-click the system tray icon to switch skins, camera framing, SFX, or toggle **Unlock Window Move**.
+            2. Right-click the system tray icon to switch skins, camera framing, SFX, or toggle **Unlock Move & Resize**.
             3. *(Optional)* Enable **Antigravity Global Hook** in the tray menu if you use Antigravity IDE.
             4. Drag the character to poke/pet, or hold `Shift + Drag` / `Alt + Drag` to move the window.
 
