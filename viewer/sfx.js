@@ -25,7 +25,6 @@ export class MechaSharkSFX {
     this.masterGain = null;
     this.noiseBuffer = null;
     this.customBuffers = new Map();
-    this._patStep = 0;
 
     // Load persisted user preferences safely
     let savedMode = "alerts";

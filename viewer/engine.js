@@ -421,20 +421,27 @@ export function mat3Identity() {
   return new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
 }
 
-export function mat3Multiply(a, b) {
-  const out = new Float32Array(9);
+export function mat3MultiplyInto(a, b, out) {
+  const a0 = a[0], a1 = a[1], a2 = a[2];
+  const a3 = a[3], a4 = a[4], a5 = a[5];
+  const a6 = a[6], a7 = a[7], a8 = a[8];
   for (let col = 0; col < 3; col++) {
-    const b0 = b[col * 3 + 0];
-    const b1 = b[col * 3 + 1];
-    const b2 = b[col * 3 + 2];
-    out[col * 3 + 0] = a[0] * b0 + a[3] * b1 + a[6] * b2;
-    out[col * 3 + 1] = a[1] * b0 + a[4] * b1 + a[7] * b2;
-    out[col * 3 + 2] = a[2] * b0 + a[5] * b1 + a[8] * b2;
+    const o = col * 3;
+    const b0 = b[o + 0];
+    const b1 = b[o + 1];
+    const b2 = b[o + 2];
+    out[o + 0] = a0 * b0 + a3 * b1 + a6 * b2;
+    out[o + 1] = a1 * b0 + a4 * b1 + a7 * b2;
+    out[o + 2] = a2 * b0 + a5 * b1 + a8 * b2;
   }
   return out;
 }
 
-export function mat3Invert(m) {
+export function mat3Multiply(a, b) {
+  return mat3MultiplyInto(a, b, new Float32Array(9));
+}
+
+export function mat3InvertInto(m, out) {
   const a00 = m[0], a01 = m[1], a02 = m[2];
   const a10 = m[3], a11 = m[4], a12 = m[5];
   const a20 = m[6], a21 = m[7], a22 = m[8];
@@ -444,27 +451,35 @@ export function mat3Invert(m) {
   const b21 = a21 * a10 - a11 * a20;
 
   let det = a00 * b01 + a01 * b11 + a02 * b21;
-  if (Math.abs(det) < 1e-8) return mat3Identity();
+  if (Math.abs(det) < 1e-8) {
+    out[0] = 1; out[1] = 0; out[2] = 0;
+    out[3] = 0; out[4] = 1; out[5] = 0;
+    out[6] = 0; out[7] = 0; out[8] = 1;
+    return out;
+  }
   det = 1.0 / det;
 
-  return new Float32Array([
-    b01 * det,
-    (-a22 * a01 + a02 * a21) * det,
-    (a12 * a01 - a02 * a11) * det,
-    b11 * det,
-    (a22 * a00 - a02 * a20) * det,
-    (-a12 * a00 + a02 * a10) * det,
-    b21 * det,
-    (-a21 * a00 + a01 * a20) * det,
-    (a11 * a00 - a01 * a10) * det,
-  ]);
+  out[0] = b01 * det;
+  out[1] = (-a22 * a01 + a02 * a21) * det;
+  out[2] = (a12 * a01 - a02 * a11) * det;
+  out[3] = b11 * det;
+  out[4] = (a22 * a00 - a02 * a20) * det;
+  out[5] = (-a12 * a00 + a02 * a10) * det;
+  out[6] = b21 * det;
+  out[7] = (-a21 * a00 + a01 * a20) * det;
+  out[8] = (a11 * a00 - a01 * a10) * det;
+  return out;
+}
+
+export function mat3Invert(m) {
+  return mat3InvertInto(m, new Float32Array(9));
 }
 
 /**
  * Local transform around pivot (px, py) in pixel coordinates:
  * T(pivot + (tx, ty)) * R(rot) * S(sx, sy) * T(-pivot)
  */
-export function mat3LocalPivot(px, py, tx, ty, rot, sx, sy) {
+export function mat3LocalPivotInto(px, py, tx, ty, rot, sx, sy, out) {
   const c = Math.cos(rot);
   const s = Math.sin(rot);
   const m00 = c * sx;
@@ -473,11 +488,14 @@ export function mat3LocalPivot(px, py, tx, ty, rot, sx, sy) {
   const m11 = c * sy;
   const ox = px + tx - (m00 * px + m10 * py);
   const oy = py + ty - (m01 * px + m11 * py);
-  return new Float32Array([
-    m00, m01, 0,
-    m10, m11, 0,
-    ox,  oy,  1,
-  ]);
+  out[0] = m00; out[1] = m01; out[2] = 0;
+  out[3] = m10; out[4] = m11; out[5] = 0;
+  out[6] = ox;  out[7] = oy;  out[8] = 1;
+  return out;
+}
+
+export function mat3LocalPivot(px, py, tx, ty, rot, sx, sy) {
+  return mat3LocalPivotInto(px, py, tx, ty, rot, sx, sy, new Float32Array(9));
 }
 
 const DEFORM_MODE_MAP = {
@@ -534,6 +552,22 @@ export class WebGL2RigEngine {
     this._identityMat = mat3Identity();
     this._lastViewProj = mat3Identity();
     this._lastInvViewProj = mat3Identity();
+    this._tmpLocalMat = mat3Identity();
+    this._tmpBloomLocal = mat3Identity();
+    this._tmpBloomWorld = mat3Identity();
+    this.contextLost = false;
+    this.onContextRestored = null;
+
+    this.canvas.addEventListener("webglcontextlost", (e) => {
+      e.preventDefault();
+      this.contextLost = true;
+    });
+    this.canvas.addEventListener("webglcontextrestored", () => {
+      this.contextLost = false;
+      if (typeof this.onContextRestored === "function") {
+        this.onContextRestored();
+      }
+    });
 
     this._initProgram();
   }
@@ -629,7 +663,14 @@ export class WebGL2RigEngine {
       def.id
     );
     const asset = { file: relFile, texture, sampleMap, mesh };
+    const oldCached = this._layerAssetCache.get(cacheKey);
     this._layerAssetCache.set(cacheKey, asset);
+    if (oldCached && oldCached.texture !== texture) {
+      const stillBound = this.layers.some((l) => l.texture === oldCached.texture);
+      if (!stillBound) {
+        this._disposeAsset(oldCached);
+      }
+    }
     return asset;
   }
 
@@ -677,6 +718,7 @@ export class WebGL2RigEngine {
           emissive: !!def.emissive,
           pivotPx: [def.pivot[0] * this.canvasWidth, def.pivot[1] * this.canvasHeight],
           deformMode: DEFORM_MODE_MAP[def.mesh?.mode || "rigid"] ?? 0,
+          patternBounds: def.mesh?.softMuscle ? this._computeLayerPatternBounds(def) : null,
           activeFile: asset.file,
           texture: asset.texture,
           mesh: asset.mesh,
@@ -802,7 +844,8 @@ export class WebGL2RigEngine {
         layer.texture = asset.texture;
         layer.sampleMap = asset.sampleMap;
         layer.mesh = asset.mesh;
-        if (!this._layerAssetCache.has(prevKey) && prevTex !== asset.texture) {
+        const cachedPrev = this._layerAssetCache.get(prevKey);
+        if (prevTex !== asset.texture && cachedPrev?.texture !== prevTex) {
           this._disposeAsset({ texture: prevTex, mesh: prevMesh });
         }
       });
@@ -888,13 +931,13 @@ export class WebGL2RigEngine {
     return { width: sw, height: sh, scale, data };
   }
 
-  _getLayerPatternBounds(layer) {
-    const bb = layer.def.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
+  _computeLayerPatternBounds(def) {
+    const bb = def.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
     let minX = bb[0];
     let minY = bb[1];
     let maxX = bb[2];
     let maxY = bb[3];
-    const bounds = this.manifest?.rigConfig?.softMuscle?.bounds?.[layer.id];
+    const bounds = this.manifest?.rigConfig?.softMuscle?.bounds?.[def.id];
     if (bounds) {
       if (typeof bounds.minNormX === "number") minX = Math.max(minX, bounds.minNormX * this.canvasWidth);
       if (typeof bounds.maxNormX === "number") maxX = Math.min(maxX, bounds.maxNormX * this.canvasWidth);
@@ -903,7 +946,7 @@ export class WebGL2RigEngine {
       if (typeof bounds.minPxX === "number") minX = Math.max(minX, bounds.minPxX);
       if (typeof bounds.maxPxX === "number") maxX = Math.min(maxX, bounds.maxPxX);
     }
-    if (layer.id === "torso_base") {
+    if (def.id === "torso_base") {
       minX = Math.max(minX, 420);
       minY = Math.max(minY, 488);
       maxX = Math.min(maxX, 1332);
@@ -1097,7 +1140,6 @@ export class WebGL2RigEngine {
     let hitLayer = null;
     let localX = pt.x;
     let localY = pt.y;
-    let hitLum = 150;
 
     for (let i = this.layers.length - 1; i >= 0; i--) {
       const layer = this.layers[i];
@@ -1115,7 +1157,6 @@ export class WebGL2RigEngine {
         hitLayer = layer;
         localX = lx;
         localY = ly;
-        hitLum = 0.299 * sm.data[idx] + 0.587 * sm.data[idx + 1] + 0.114 * sm.data[idx + 2];
         break;
       }
     }
@@ -1251,7 +1292,7 @@ export class WebGL2RigEngine {
     this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
   }
 
-  _computeViewProj() {
+  _computeViewProj(out) {
     const vw = Math.max(1, this.canvas.width);
     const vh = Math.max(1, this.canvas.height);
     const viewAspect = vw / vh;
@@ -1277,36 +1318,47 @@ export class WebGL2RigEngine {
     const tx = -cx * sx;
     const ty = -cy * sy;
 
-    return new Float32Array([
-      sx, 0,  0,
-      0,  sy, 0,
-      tx, ty, 1,
-    ]);
+    out[0] = sx; out[1] = 0;  out[2] = 0;
+    out[3] = 0;  out[4] = sy; out[5] = 0;
+    out[6] = tx; out[7] = ty; out[8] = 1;
+    return out;
   }
 
   _updateHierarchy() {
+    const local = this._tmpLocalMat;
     for (const layer of this.evalOrder) {
       const p = layer.pose;
-      const local = mat3LocalPivot(
-        layer.pivotPx[0],
-        layer.pivotPx[1],
-        p.tx,
-        p.ty,
-        p.rot,
-        p.sx,
-        p.sy
-      );
-      if (layer.parentId && this.layerMap.has(layer.parentId)) {
-        layer.worldMat = mat3Multiply(this.layerMap.get(layer.parentId).worldMat, local);
+      const parent = layer.parentId ? this.layerMap.get(layer.parentId) : null;
+      if (parent) {
+        mat3LocalPivotInto(
+          layer.pivotPx[0],
+          layer.pivotPx[1],
+          p.tx,
+          p.ty,
+          p.rot,
+          p.sx,
+          p.sy,
+          local
+        );
+        mat3MultiplyInto(parent.worldMat, local, layer.worldMat);
       } else {
-        layer.worldMat = local;
+        mat3LocalPivotInto(
+          layer.pivotPx[0],
+          layer.pivotPx[1],
+          p.tx,
+          p.ty,
+          p.rot,
+          p.sx,
+          p.sy,
+          layer.worldMat
+        );
       }
-      // Precompute inverse only for layers used as masks (or cheaply for all 18)
-      layer.invWorldMat = mat3Invert(layer.worldMat);
+      mat3InvertInto(layer.worldMat, layer.invWorldMat);
     }
   }
 
   render(dt) {
+    if (this.contextLost) return;
     this.resize();
 
     // Smooth camera interpolation
@@ -1324,9 +1376,8 @@ export class WebGL2RigEngine {
     gl.useProgram(this.program);
     gl.enable(gl.BLEND);
 
-    const viewProj = this._computeViewProj();
-    this._lastViewProj = viewProj;
-    this._lastInvViewProj = mat3Invert(viewProj);
+    const viewProj = this._computeViewProj(this._lastViewProj);
+    mat3InvertInto(viewProj, this._lastInvViewProj);
     gl.uniformMatrix3fv(this.uniforms.viewProj, false, viewProj);
     gl.uniform2f(this.uniforms.canvasSize, this.canvasWidth, this.canvasHeight);
     gl.uniform2f(this.uniforms.blushCenterR, this.blushCfg.rightCenter[0], this.blushCfg.rightCenter[1]);
@@ -1401,8 +1452,8 @@ export class WebGL2RigEngine {
       gl.uniform1f(this.uniforms.suitSmooth, isTorso ? this.suitSmooth : 0.0);
       gl.uniform1f(this.uniforms.suitPattern, hasSuitPattern ? this.suitPattern : 0.0);
       gl.uniform1f(this.uniforms.hipSeamFeather, isTorso ? 1.0 : 0.0);
-      if (hasSuitPattern) {
-        const bounds = this._getLayerPatternBounds(layer);
+      if (hasSuitPattern && layer.patternBounds) {
+        const bounds = layer.patternBounds;
         gl.uniform4f(this.uniforms.patternBounds, bounds[0], bounds[1], bounds[2], bounds[3]);
         const isVariationGroin = isTorso && this.currentVariant !== "standard";
         gl.uniform1f(this.uniforms.groinPatternScale, isVariationGroin ? 0.42 : 1.0);
@@ -1414,19 +1465,20 @@ export class WebGL2RigEngine {
 
       // Additive emissive bloom pass for glowing cyan/state eyes
       if (layer.emissive && p.bloom > 0.01) {
-        const bloomLocal = mat3LocalPivot(
+        const bloomLocal = mat3LocalPivotInto(
           layer.pivotPx[0],
           layer.pivotPx[1],
           p.tx,
           p.ty,
           p.rot,
           p.sx * 1.24,
-          p.sy * 1.24
+          p.sy * 1.24,
+          this._tmpBloomLocal
         );
-        const bloomWorld =
-          layer.parentId && this.layerMap.has(layer.parentId)
-            ? mat3Multiply(this.layerMap.get(layer.parentId).worldMat, bloomLocal)
-            : bloomLocal;
+        const parent = layer.parentId ? this.layerMap.get(layer.parentId) : null;
+        const bloomWorld = parent
+          ? mat3MultiplyInto(parent.worldMat, bloomLocal, this._tmpBloomWorld)
+          : bloomLocal;
 
         gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE);
         gl.uniformMatrix3fv(this.uniforms.worldMat, false, bloomWorld);

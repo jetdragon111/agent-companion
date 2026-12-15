@@ -51,11 +51,50 @@ struct SkinsUpdatedPayload {
 struct AppState {
     hub: Arc<StateHub>,
     move_unlocked: Arc<AtomicBool>,
+    last_skins_fp: Arc<Mutex<String>>,
     move_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     autostart_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     hook_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     variant_submenu: Mutex<Option<Submenu<tauri::Wry>>>,
     variant_menu_items: Mutex<HashMap<String, MenuItem<tauri::Wry>>>,
+}
+
+fn install_panic_logger() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(skins_dir) = skins::user_skins_dir() {
+            if let Some(app_dir) = skins_dir.parent() {
+                let _ = std::fs::create_dir_all(app_dir);
+                let log_path = app_dir.join("crash.log");
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let thread = std::thread::current();
+                let tname = thread.name().unwrap_or("<unnamed>");
+                let loc = info
+                    .location()
+                    .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                    .unwrap_or_else(|| "<unknown>".to_string());
+                let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+                    (*s).to_string()
+                } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                    s.clone()
+                } else {
+                    "non-string panic payload".to_string()
+                };
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(log_path)
+                {
+                    use std::io::Write;
+                    let _ = writeln!(f, "[{ts}] PANIC on thread '{tname}' at {loc}: {msg}");
+                }
+            }
+        }
+        default_hook(info);
+    }));
 }
 
 #[tauri::command]
@@ -118,7 +157,12 @@ fn set_window_size(
     reposition: Option<bool>,
 ) -> Result<(), String> {
     let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
-    let (max_w, max_h) = if let Ok(Some(monitor)) = window.primary_monitor() {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let (max_w, max_h) = if let Some(monitor) = monitor {
         let area = monitor.work_area();
         let aw = (area.size.width as f64 / scale - 48.0).clamp(240.0, 1600.0);
         let ah = (area.size.height as f64 / scale - 32.0).clamp(280.0, 1800.0);
@@ -171,8 +215,12 @@ fn read_skin_layer(skin_id: String, filename: String) -> Result<tauri::ipc::Resp
 }
 
 #[tauri::command]
-fn set_active_skin(skin_id: String) {
+fn set_active_skin(state: State<'_, AppState>, skin_id: String) {
     skins::write_active_skin(&skin_id);
+    // Sync watcher fingerprint immediately so switching skins in HUD doesn't trigger a redundant 1.5s reload
+    if let Ok(mut fp) = state.last_skins_fp.lock() {
+        *fp = skins::skins_fingerprint();
+    }
 }
 
 #[tauri::command]
@@ -243,14 +291,25 @@ fn refresh_external_skins(app: &AppHandle, activate: Option<String>) -> Vec<Exte
 
 /// Lightweight background watcher so adding/updating/removing skin files or `.active`
 /// automatically hot-reloads in the running app with zero manual refresh.
-fn spawn_skins_watcher(app: AppHandle) {
+fn spawn_skins_watcher(app: AppHandle, last_skins_fp: Arc<Mutex<String>>) {
     std::thread::spawn(move || {
-        let mut last_fp = skins::skins_fingerprint();
+        let initial = skins::skins_fingerprint();
+        if let Ok(mut fp) = last_skins_fp.lock() {
+            *fp = initial;
+        }
         loop {
             std::thread::sleep(Duration::from_millis(1500));
             let fp = skins::skins_fingerprint();
-            if fp != last_fp {
-                last_fp = fp;
+            let changed = {
+                let mut guard = last_skins_fp.lock().unwrap_or_else(|e| e.into_inner());
+                if *guard != fp {
+                    *guard = fp;
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
                 let active = skins::read_active_skin();
                 let _ = refresh_external_skins(&app, active);
             }
@@ -259,7 +318,12 @@ fn spawn_skins_watcher(app: AppHandle) {
 }
 
 fn position_bottom_right_for_size(window: &WebviewWindow, phys_w: i32, phys_h: i32) {
-    if let Ok(Some(monitor)) = window.primary_monitor() {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    if let Some(monitor) = monitor {
         let area = monitor.work_area();
         let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
         let margin_x: i32 = (24.0 * scale).round() as i32;
@@ -362,6 +426,9 @@ fn spawn_global_cursor_poller(app: AppHandle) {
             let Some(win) = app.get_webview_window("main") else {
                 continue;
             };
+            if !win.is_visible().unwrap_or(true) {
+                continue;
+            }
             let Ok(pos) = win.inner_position() else { continue };
             let Ok(size) = win.inner_size() else { continue };
             let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
@@ -407,13 +474,17 @@ fn emit_tray_cmd(app: &AppHandle, payload: serde_json::Value) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    install_panic_logger();
     let hub = StateHub::new();
     let move_unlocked = Arc::new(AtomicBool::new(false));
+    let last_skins_fp = Arc::new(Mutex::new(String::new()));
+    let watcher_skins_fp = Arc::clone(&last_skins_fp);
 
     tauri::Builder::default()
         .manage(AppState {
             hub: Arc::clone(&hub),
             move_unlocked: Arc::clone(&move_unlocked),
+            last_skins_fp,
             move_item: Mutex::new(None),
             autostart_item: Mutex::new(None),
             hook_item: Mutex::new(None),
@@ -459,6 +530,9 @@ pub fn run() {
             tauri::async_runtime::spawn({
                 let h = Arc::clone(&hub);
                 async move {
+                    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                        h.attach_runtime(rt);
+                    }
                     spawn_http_bridge(Arc::clone(&h), 8765);
                     spawn_transcript_watcher(Arc::clone(&h));
                     uia_watcher::spawn_uia_stream_watcher(h);
@@ -701,7 +775,7 @@ pub fn run() {
 
             // 4. Start global Win32 cursor gaze & per-pixel click-through poller + skins folder watcher
             spawn_global_cursor_poller(app_handle.clone());
-            spawn_skins_watcher(app_handle);
+            spawn_skins_watcher(app_handle, watcher_skins_fp);
 
             Ok(())
         })

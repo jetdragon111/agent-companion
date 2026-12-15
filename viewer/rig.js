@@ -179,7 +179,6 @@ export class MechaSharkRig {
     this._patSfxCooldown = 0;
     this._rubSfxCooldown = 0;
     this._workTickAccum = 0;
-    this.doneFlash = 0;
 
     // Smoothly interpolated posture offsets (prevents abrupt head/body snaps on state changes)
     this._smoothNodY = 0;
@@ -503,8 +502,14 @@ export class MechaSharkRig {
       // Sync pinpoint bounce to torso_base too when hit landed on legs_base groin edge
       if (layerId === "legs_base" && this.pokeSprings.torso_base) {
         const tps = this.pokeSprings.torso_base;
-        tps.fracX = clamp((hit.x - 354) / 1044, 0.25, 0.75);
-        tps.fracY = clamp((hit.y - 243) / 1353, 0.72, 0.98);
+        const tbb = this.engine.layerMap.get("torso_base")?.def?.bbox || [370, 259, 1382, 1580];
+        const pad = 16;
+        const bx0 = Math.max(0, tbb[0] - pad);
+        const by0 = Math.max(0, tbb[1] - pad);
+        const bw = Math.max(1, Math.min(this.engine.canvasWidth, tbb[2] + pad) - bx0);
+        const bh = Math.max(1, Math.min(this.engine.canvasHeight, tbb[3] + pad) - by0);
+        tps.fracX = clamp((hit.x - bx0) / bw, 0.25, 0.75);
+        tps.fracY = clamp((hit.y - by0) / bh, 0.72, 0.98);
         tps.sx.impulse(clamp(dirX * 170 * strength, -220, 220));
         tps.sy.impulse(clamp(dirY * 170 * strength, -220, 220));
       }
@@ -931,7 +936,6 @@ export class MechaSharkRig {
     this.stateTime += realDt;
     this._patSfxCooldown = Math.max(0, this._patSfxCooldown - safeDt);
     this._rubSfxCooldown = Math.max(0, this._rubSfxCooldown - safeDt);
-    this.doneFlash = Math.max(0, this.doneFlash - safeDt * 1.45);
 
     // 1. Update wall-clock companion timers & hidden meters (immune to background/30fps throttling)
     this.advanceWallClock(realDt);
@@ -951,16 +955,17 @@ export class MechaSharkRig {
     }
 
     // Auto-transition: idle -> drowsy (5m / 300s) -> sleeping (10m / 600s)
-    if (this.stateName === "idle" && this.idleElapsed >= 300 && this.manifest.states.drowsy) {
-      this.setState("drowsy");
-      this.onAutoStateChange?.("drowsy");
-    } else if (
+    // Check >= 600s first so returning after 10+ minutes hidden transitions straight to `sleeping`.
+    if (
       (this.stateName === "idle" || this.stateName === "drowsy") &&
       this.idleElapsed >= 600 &&
       this.manifest.states.sleeping
     ) {
       this.setState("sleeping");
       this.onAutoStateChange?.("sleeping");
+    } else if (this.stateName === "idle" && this.idleElapsed >= 300 && this.manifest.states.drowsy) {
+      this.setState("drowsy");
+      this.onAutoStateChange?.("drowsy");
     }
     const targetSleepy =
       this.stateName === "sleeping" ? 1.0 : this.stateName === "drowsy" ? 0.58 : 0.0;

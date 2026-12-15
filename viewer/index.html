@@ -237,6 +237,7 @@
     async function boot() {
       const sfx = new MechaSharkSFX();
       const engine = new WebGL2RigEngine(canvas);
+      engine.onContextRestored = () => window.location.reload();
 
       // Load external `skin://<id>/<file>.png` directly via Tauri binary IPC (zero HTTP/CORS/port dependency)
       if (isTauri) {
@@ -549,12 +550,13 @@
         const current = engine.getVariant();
         const avail = engine.getVariants();
         if (activateId && avail[activateId]) {
-          await applyVariant(activateId, true, true);
+          // Only force-reload when switching to a skin whose layer URLs differ or are not yet active
+          await applyVariant(activateId, true, false);
         } else if (!avail[current]) {
           await applyVariant("standard", true, false);
         } else if (current !== "standard") {
-          // Reload active external skin in case its PNG file was updated on disk
-          await applyVariant(current, false, true);
+          // Re-apply active external skin (setVariant automatically reloads any layer whose `?v=<mtime>` changed)
+          await applyVariant(current, false, false);
         }
       }
 
@@ -1053,6 +1055,12 @@
         dragMode = downHit && !e.shiftKey ? "poke" : "pan";
       });
 
+      function resetPointerState() {
+        pointerDown = false;
+        dragMode = null;
+        downHit = null;
+      }
+
       window.addEventListener("pointerup", (e) => {
         if (pointerDown && dragMode === "poke" && downHit) {
           const moved = Math.hypot(e.clientX - downX, e.clientY - downY);
@@ -1060,10 +1068,10 @@
             rig.handlePoke(downHit, e.clientX - downX, e.clientY - downY);
           }
         }
-        pointerDown = false;
-        dragMode = null;
-        downHit = null;
+        resetPointerState();
       });
+      window.addEventListener("pointercancel", resetPointerState);
+      window.addEventListener("blur", resetPointerState);
 
       canvas.addEventListener(
         "wheel",
@@ -1075,7 +1083,7 @@
         { passive: false }
       );
 
-      // Keyboard shortcuts: H = HUD toggle, 1-8 = states, Esc = lock move/pan mode
+      // Keyboard shortcuts: H = HUD toggle, 1-9 = states, Esc = lock move/pan mode
       window.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
           if (moveUnlocked) {
@@ -1083,6 +1091,8 @@
             if (isTauri) tauriInvoke("sync_move_unlocked", { unlocked: false }).catch(() => {});
           }
           if (panViewMode) setPanViewMode(false);
+        } else if (e.ctrlKey || e.metaKey || e.altKey) {
+          return;
         } else if (e.key === "h" || e.key === "H") {
           document.body.classList.toggle("hud-hidden");
         } else if (e.key >= "1" && e.key <= "9") {
@@ -1224,6 +1234,10 @@
           if (data.seq === lastBridgeSeq) return;
           lastBridgeSeq = data.seq;
         }
+        if (bubbleTestReturnTimer) {
+          clearTimeout(bubbleTestReturnTimer);
+          bubbleTestReturnTimer = null;
+        }
         if (typeof data.workSec === "number") {
           rig.syncServerWorkTime(data.workSec);
         }
@@ -1265,6 +1279,7 @@
         let lastIgnoreCursor = null;
         const hudToggleEl = document.getElementById("hudToggle");
         const controlPanelEl = document.getElementById("controlPanel");
+        const seGripEl = document.querySelector('.resize-handle[data-dir="SouthEast"]');
 
         function pointInVisibleRect(el, x, y, pad = 2) {
           if (!el) return false;
@@ -1283,8 +1298,7 @@
             ) {
               return true;
             }
-            const seGrip = document.querySelector('.resize-handle[data-dir="SouthEast"]');
-            if (pointInVisibleRect(seGrip, clientX, clientY, 4)) return true;
+            if (pointInVisibleRect(seGripEl, clientX, clientY, 4)) return true;
           }
           if (pointInVisibleRect(hudToggleEl, clientX, clientY, 4)) return true;
           for (const entry of activeBubbles) {

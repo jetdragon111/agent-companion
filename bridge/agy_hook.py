@@ -55,6 +55,7 @@ TOOL_BUBBLES = {
     "list_dir": "폴더 확인 중...",
     "invoke_subagent": "서브에이전트 작업 중...",
     "update_steps": "진행 단계 업데이트 중...",
+    "update_focus": "작업 진행 중...",
 }
 
 

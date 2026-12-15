@@ -19,6 +19,7 @@ import argparse
 import base64
 import glob
 import json
+import math
 import os
 import queue
 import re
@@ -32,6 +33,17 @@ from urllib.parse import urlparse
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VALID_STATES = ("idle", "drowsy", "sleeping", "thinking", "working", "waiting", "responding", "done", "error")
+MAX_TTL_SEC = 86400.0
+
+
+def _sanitize_duration(val) -> float:
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(f) or f <= 0.0:
+        return 0.0
+    return min(f, MAX_TTL_SEC)
 
 
 def _extract_reply_sentences(text: str, max_sentences: int = 3, max_chars: int = 96) -> list[str]:
@@ -349,14 +361,15 @@ class StateHub:
             state, source, detail, camera, bubble=bubble, bubbles=bubbles
         )
 
-        if ttl is not None and ttl > 0:
+        safe_ttl = _sanitize_duration(ttl) if ttl is not None else 0.0
+        if safe_ttl > 0.0:
             def _decay():
                 with self._lock:
                     if self._timer_gen != gen:
                         return
                 self._apply_and_broadcast(next_state, "auto-decay", "", None, bubble="", bubbles=[])
 
-            t = threading.Timer(float(ttl), _decay)
+            t = threading.Timer(safe_ttl, _decay)
             t.daemon = True
             t.start()
 
@@ -603,7 +616,7 @@ class StateHub:
             def _runner():
                 nonlocal first_bubbles
                 for idx, step in enumerate(steps):
-                    dur = float(step.get("duration", 0))
+                    dur = _sanitize_duration(step.get("duration", 0))
                     step_bubbles = first_bubbles if idx == 0 else _resolve_bubbles(step)
                     if idx > 0:
                         with self._lock:
@@ -623,7 +636,7 @@ class StateHub:
                         if idx == 0 and stop_fast_finish:
                             dur = 1.2 if len(step_bubbles) > len(uia_cached_bubbles) else 0.7
                         else:
-                            min_dur = float(step.get("minDuration", dur))
+                            min_dur = max(dur, _sanitize_duration(step.get("minDuration", dur)))
                             if len(step_bubbles) >= 2:
                                 dur = max(dur, min_dur + 0.35 * (len(step_bubbles) - 1))
                             else:
@@ -848,8 +861,9 @@ class TranscriptWatcher(threading.Thread):
                         next_state="idle",
                     )
             elif sentences:
-                # Pure text reply (no tool calls): enrich Stop's active responding if already running,
-                # otherwise enter `responding` briefly with unannounced sentences.
+                # Pure text reply (no tool calls): end UIA active-turn polling, enrich Stop's
+                # active responding if already running, otherwise enter `responding` briefly.
+                self.hub.mark_turn_ended()
                 self.hub.mark_reply_announced(transcript_path=path)
                 fresh_final = self.hub.filter_new_bubbles(sentences)
                 if fresh_final and not self.hub.enrich_active_responding(fresh_final):
@@ -884,6 +898,8 @@ _UIA_CHROME_EXACT = {
     "Ask", "Proceed", "Submit", "Skip", "Other", "Select an option",
     "Needs approval", "Waiting for approval", "Waiting for input",
     "Cancel", "Cancel (Ctrl+D)", "Just now", "View", "Open", "Message input",
+    "Add Context", "Send", "Planning", "Fast", "Conversation mode", "Attach",
+    "Model", "Review Changes", "Files With Changes", "Accept all", "Reject all",
 }
 _UIA_ELAPSED_RE = re.compile(r"^(\d+h\s*)?(\d+m\s*)?\d+s$")
 _UIA_WORKED_RE = re.compile(r"^(Worked|Thought) for (\d+h\s*)?(\d+m\s*)?\d+[smh]?(\s*[>›▾⌄])?$")
@@ -893,6 +909,10 @@ _UIA_NOISE_RE = re.compile(
 )
 _UIA_TOOL_LOG_RE = re.compile(
     r"^(Preparing|Generating|Analyzing|Reading|Editing|Writing|Searching|Listing|Checking|Inspecting|Building|Testing|Verifying|Compiling|Loading|Saving|Updating|Running|Thinking|Planning|Working|Analyzed|Read|Viewed|Edited|Modified|Updated|Created|Wrote|Deleted|Removed|Ran|Executed|Searched|Listed|Inspected|Checked|Found|Opened|Fetched|Relocated|Background command|Command exited|Exit code|Ran command|Ran background command)\b"
+)
+_UIA_TOOLTIP_RE = re.compile(
+    r"^(Select model|Switch model|Current model|Model:|Add Context|Conversation mode|Planning mode|Fast mode|Ask anything|Type a message|Queue message|Send message)\b",
+    re.IGNORECASE,
 )
 _UIA_LINE_REF_RE = re.compile(r"(#L\d+|L#\d+|\bL\d+-L?\d+)")
 _UIA_TERM_RE = re.compile(r"[.!?。！？]$")
@@ -956,18 +976,30 @@ while ($null -ne ($cmd = [Console]::In.ReadLine())) {
 """
 
 
-def _uia_parse_active_turn(doc_text: str) -> tuple[str, bool, str | None, str] | None:
+def _uia_parse_active_turn(doc_text: str) -> tuple[str, bool, str | None, bool, str] | None:
     raw_lines = doc_text.replace("\r\n", "\n").split("\n")
-    end_idx = len(raw_lines)
+    explicit_input_idx = None
     for idx in range(len(raw_lines) - 1, -1, -1):
-        if raw_lines[idx].strip() == "Message input":
-            end_idx = idx
+        t = raw_lines[idx].strip()
+        if t == "Message input" or t.startswith(("Ask anything,", "Review Changes", "Files With Changes")):
+            explicit_input_idx = idx
             break
+    add_context_idx = None
+    for idx in range(len(raw_lines) - 1, -1, -1):
+        if raw_lines[idx].strip() in ("Add Context", "Conversation mode"):
+            add_context_idx = idx
+            break
+    if explicit_input_idx is not None and add_context_idx is not None:
+        if explicit_input_idx <= add_context_idx:
+            end_idx, composer_has_draft = explicit_input_idx, False
+        else:
+            end_idx, composer_has_draft = add_context_idx, True
+    elif explicit_input_idx is not None:
+        end_idx, composer_has_draft = explicit_input_idx, False
+    elif add_context_idx is not None:
+        end_idx, composer_has_draft = add_context_idx, True
     else:
-        for idx in range(len(raw_lines) - 1, -1, -1):
-            if raw_lines[idx].strip().startswith("Ask anything,"):
-                end_idx = idx
-                break
+        end_idx, composer_has_draft = len(raw_lines), False
     chat = raw_lines[:end_idx]
 
     you_idx = -1
@@ -1001,6 +1033,12 @@ def _uia_parse_active_turn(doc_text: str) -> tuple[str, bool, str | None, str] |
             latest_work_idx = idx
             break
     agent_raw = agent_raw_full[latest_work_idx + 1 :] if latest_work_idx >= 0 else agent_raw_full
+    if is_agent_said:
+        for idx in range(len(agent_raw) - 1, -1, -1):
+            if agent_raw[idx].strip() in ("Good response", "Bad response", "Fork Conversation"):
+                agent_raw = agent_raw[:idx]
+                composer_has_draft = False
+                break
     waiting_kind: str | None = None
     if not is_agent_said:
         stripped = {ln.strip() for ln in agent_raw}
@@ -1058,6 +1096,7 @@ def _uia_parse_active_turn(doc_text: str) -> tuple[str, bool, str | None, str] |
             or line in _UIA_CHROME_EXACT
             or _UIA_ELAPSED_RE.match(line)
             or _UIA_NOISE_RE.match(line)
+            or _UIA_TOOLTIP_RE.match(line)
             or (
                 len(line) < 120
                 and not _UIA_TERM_RE.search(line)
@@ -1077,7 +1116,7 @@ def _uia_parse_active_turn(doc_text: str) -> tuple[str, bool, str | None, str] |
         body.append(line)
         i += 1
 
-    return prompt_sig, is_agent_said, waiting_kind, "\n".join(body).strip()
+    return prompt_sig, is_agent_said, waiting_kind, composer_has_draft, "\n".join(body).strip()
 
 
 class UiaStreamWatcher(threading.Thread):
@@ -1196,7 +1235,7 @@ class UiaStreamWatcher(threading.Thread):
             if doc_text:
                 parsed = _uia_parse_active_turn(doc_text)
                 if parsed:
-                    prompt_sig, is_agent_said, waiting_kind, clean_text = parsed
+                    prompt_sig, is_agent_said, waiting_kind, composer_has_draft, clean_text = parsed
                     if prompt_sig and prompt_sig != last_prompt_sig:
                         last_prompt_sig = prompt_sig
                         baseline_text = ""
@@ -1225,7 +1264,8 @@ class UiaStreamWatcher(threading.Thread):
                                 w_delta = clean_text[len(baseline_text) :].lstrip()
                             else:
                                 w_delta = clean_text
-                            w_lines = [ln.strip() for ln in w_delta.splitlines() if len(ln.strip()) >= 4]
+                            w_src = w_delta if w_delta else clean_text
+                            w_lines = [ln.strip() for ln in w_src.splitlines() if len(ln.strip()) >= 4]
                             q_line = next((ln for ln in reversed(w_lines) if ln.endswith(("?", "？"))), None)
                             if q_line:
                                 sents = _extract_reply_sentences(q_line, max_sentences=1, max_chars=90)
@@ -1245,6 +1285,16 @@ class UiaStreamWatcher(threading.Thread):
                         if last_waiting_kind is not None:
                             last_waiting_kind = None
                             self.hub.on_uia_waiting_state(False)
+                            baseline_text = clean_text
+                            prev_delta_len = 0
+                            if is_agent_said:
+                                turn_completed_seen = True
+                                self.hub.mark_turn_ended()
+                            self._stop.wait(self.poll_interval)
+                            continue
+                        if composer_has_draft:
+                            self._stop.wait(self.poll_interval)
+                            continue
                         if baseline_text and clean_text.startswith(baseline_text):
                             delta = clean_text[len(baseline_text) :].lstrip()
                         elif baseline_text and baseline_text[-40:] in clean_text:
@@ -1316,7 +1366,8 @@ def _read_active_skin() -> str | None:
     )
     marker = os.path.join(base, ".active")
     try:
-        val = open(marker, "r", encoding="utf-8").read().strip().lower()
+        with open(marker, "r", encoding="utf-8") as f:
+            val = f.read().strip().lower()
         return val if _is_safe_skin_id(val) else None
     except OSError:
         return None
@@ -1348,9 +1399,10 @@ def discover_external_skins() -> list[dict]:
                 meta = os.path.join(full, "skin.json")
                 if os.path.isfile(meta):
                     try:
-                        obj = json.load(open(meta, "r", encoding="utf-8"))
+                        with open(meta, "r", encoding="utf-8") as mf:
+                            obj = json.load(mf)
                         if isinstance(obj.get("label"), str) and obj["label"].strip():
-                            label = obj["label"].strip()
+                            label = obj["label"].strip()[:40]
                     except Exception:
                         pass
                 found[sid] = {"id": sid, "label": label, "layers": layers}
@@ -1400,12 +1452,19 @@ def make_handler(hub: StateHub, directory: str):
             origin = (self.headers.get("Origin") or "").strip()
             if not origin:
                 return None
-            if (
-                origin in ("http://127.0.0.1", "http://localhost", "http://tauri.localhost", "tauri://localhost")
-                or origin.startswith("http://127.0.0.1:")
-                or origin.startswith("http://localhost:")
+            if origin in (
+                "http://127.0.0.1",
+                "http://localhost",
+                "http://tauri.localhost",
+                "https://tauri.localhost",
+                "tauri://localhost",
             ):
                 return origin
+            for prefix in ("http://127.0.0.1:", "http://localhost:"):
+                if origin.startswith(prefix):
+                    port = origin[len(prefix):]
+                    if 1 <= len(port) <= 5 and port.isdigit():
+                        return origin
             return None
 
         def _reject_foreign_origin(self) -> bool:
@@ -1515,7 +1574,11 @@ def make_handler(hub: StateHub, directory: str):
                 self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
                 return
 
-            length = int(self.headers.get("Content-Length", "0"))
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self._send_json({"error": "Invalid Content-Length"}, HTTPStatus.BAD_REQUEST)
+                return
             if length <= 0 or length > 65536:
                 self._send_json({"error": "Invalid Content-Length"}, HTTPStatus.BAD_REQUEST)
                 return
@@ -1612,7 +1675,7 @@ def make_handler(hub: StateHub, directory: str):
                         source=source,
                         detail=detail,
                         camera=camera,
-                        ttl=float(ttl) if ttl is not None else None,
+                        ttl=_sanitize_duration(ttl) if ttl is not None else None,
                         next_state=next_state,
                         bubble=bubble,
                         bubbles=bubbles,

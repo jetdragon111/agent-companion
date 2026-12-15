@@ -152,9 +152,9 @@ fn scan_skin_folder(id: &str, folder: &Path, url_prefix: &str) -> Option<Externa
     if let Ok(raw) = fs::read_to_string(&meta_path) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
             if let Some(l) = val.get("label").and_then(|v| v.as_str()) {
-                let t = l.trim();
+                let t: String = l.trim().chars().filter(|c| !c.is_control()).take(40).collect();
                 if !t.is_empty() {
-                    label = t.to_string();
+                    label = t;
                 }
             }
         }

@@ -166,12 +166,27 @@ export class WebGL2ParticleVFX {
       wait: 0,
     };
 
+    this._rebuildVentCaches();
     this._initGL();
+  }
+
+  _rebuildVentCaches() {
+    const { headCrownVents, neckVents, shoulderVents, serratusVents, hipJointVents } = this.config;
+    this._tier1Vents = [...headCrownVents, ...neckVents];
+    this._tier2Vents = [...headCrownVents, ...neckVents, ...serratusVents];
+    this._faultVents = [
+      ...headCrownVents,
+      ...shoulderVents,
+      ...neckVents,
+      ...serratusVents,
+      ...hipJointVents,
+    ];
   }
 
   setConfig(cfg) {
     if (!cfg || typeof cfg !== "object") return;
     this.config = { ...this.config, ...cfg };
+    this._rebuildVentCaches();
   }
 
   _compile(type, src) {
@@ -538,30 +553,19 @@ export class WebGL2ParticleVFX {
 
     // Anatomical vent arrays (from manifest.rigConfig.vfx)
     const {
-      headCrownVents,
-      neckVents,
-      shoulderVents,
-      serratusVents,
-      hipJointVents,
       mouthVents,
       doneAura,
       happySparkleAnchor,
       sleepWispRect,
     } = this.config;
 
-    // Tier-specific vent distributions:
+    // Tier-specific cached vent distributions:
     //   T1: head crown + side neck collar fins
     //   T2: head crown + side neck collar fins + serratus
     //   T3 (error): head crown + shoulders + side neck collar fins + serratus + hip joints (+ low-density mouth smoke)
-    const tier1Vents = [...headCrownVents, ...neckVents];
-    const tier2Vents = [...headCrownVents, ...neckVents, ...serratusVents];
-    const faultVents = [
-      ...headCrownVents,
-      ...shoulderVents,
-      ...neckVents,
-      ...serratusVents,
-      ...hipJointVents,
-    ];
+    const tier1Vents = this._tier1Vents;
+    const tier2Vents = this._tier2Vents;
+    const faultVents = this._faultVents;
 
     const effScale = overheatTier >= 3 ? 1.0 : Math.max(0.25, Math.min(1.0, overheatScale));
 

@@ -337,7 +337,7 @@ fn post_to_bridge(payload: &Value) {
         Ok(b) => b,
         Err(_) => return,
     };
-    let addr: SocketAddr = "127.0.0.1:8765".parse().unwrap();
+    let addr = SocketAddr::from(([127, 0, 0, 1], 8765));
     let timeout = Duration::from_millis(350);
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, timeout) else {
         return;

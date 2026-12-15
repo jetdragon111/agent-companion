@@ -24,6 +24,26 @@ const VALID_STATES: &[&str] = &[
     "error",
 ];
 
+const MAX_TTL_SEC: f64 = 86_400.0;
+
+fn sanitize_duration_sec(v: f64) -> f64 {
+    if v.is_finite() && v > 0.0 {
+        v.min(MAX_TTL_SEC)
+    } else {
+        0.0
+    }
+}
+
+fn sanitize_ttl(ttl: Option<f64>) -> Option<f64> {
+    ttl.and_then(|v| {
+        if v.is_finite() && v > 0.0 {
+            Some(v.min(MAX_TTL_SEC))
+        } else {
+            None
+        }
+    })
+}
+
 fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -467,8 +487,12 @@ impl StateHub {
         self.tx.receiver_count()
     }
 
+    fn lock_inner(&self) -> std::sync::MutexGuard<'_, InnerState> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn uptime(&self) -> f64 {
-        let g = self.inner.lock().unwrap();
+        let g = self.lock_inner();
         ((now_secs() - g.started_at) * 10.0).round() / 10.0
     }
 
@@ -487,7 +511,7 @@ impl StateHub {
     }
 
     pub fn snapshot(&self) -> WidgetStateSnapshot {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_inner();
         let now = now_secs();
         Self::advance_work_clock(&mut g, now, None);
         let mut snap = g.current.clone();
@@ -519,7 +543,7 @@ impl StateHub {
         }
 
         let snap = {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.lock_inner();
             let now = now_secs();
             Self::advance_work_clock(&mut g, now, Some(state));
             g.seq += 1;
@@ -568,34 +592,32 @@ impl StateHub {
         };
 
         let gen = {
-            let mut g = self.inner.lock().unwrap();
-            g.timer_gen += 1;
+            let mut g = self.lock_inner();
+            g.timer_gen = g.timer_gen.wrapping_add(1);
             g.timer_gen
         };
 
         let payload = self.apply_and_broadcast(state, source, detail, camera, bubble, bubbles);
 
-        if let Some(ttl_sec) = ttl {
-            if ttl_sec > 0.0 {
-                let hub = Arc::clone(self);
-                self.spawn_task(async move {
-                    tokio::time::sleep(Duration::from_secs_f64(ttl_sec)).await;
-                    let valid = {
-                        let g = hub.inner.lock().unwrap();
-                        g.timer_gen == gen
-                    };
-                    if valid {
-                        hub.apply_and_broadcast(&next, "auto-decay", "", None, "", Vec::new());
-                    }
-                });
-            }
+        if let Some(ttl_sec) = sanitize_ttl(ttl) {
+            let hub = Arc::clone(self);
+            self.spawn_task(async move {
+                tokio::time::sleep(Duration::from_secs_f64(ttl_sec)).await;
+                let valid = {
+                    let g = hub.lock_inner();
+                    g.timer_gen == gen
+                };
+                if valid {
+                    hub.apply_and_broadcast(&next, "auto-decay", "", None, "", Vec::new());
+                }
+            });
         }
 
         Ok(payload)
     }
 
     pub fn uia_watch_status(&self) -> UiaWatchStatus {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_inner();
         if g.turn_active && (now_secs() - g.turn_started_at) > 240.0 {
             g.turn_active = false;
         }
@@ -607,7 +629,7 @@ impl StateHub {
     }
 
     pub fn mark_turn_activity(&self, new_turn: bool, bump_baseline: bool) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_inner();
         g.turn_active = true;
         g.turn_started_at = now_secs();
         if new_turn {
@@ -623,7 +645,7 @@ impl StateHub {
     }
 
     pub fn mark_turn_ended(&self) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_inner();
         g.turn_active = false;
     }
 
@@ -654,7 +676,7 @@ impl StateHub {
             .collect();
 
         let (should_broadcast, gen, filtered) = {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.lock_inner();
             if !g.turn_active {
                 return;
             }
@@ -696,7 +718,7 @@ impl StateHub {
         self.spawn_task(async move {
             tokio::time::sleep(Duration::from_secs_f64(decay_sec)).await;
             let valid = {
-                let g = hub.inner.lock().unwrap();
+                let g = hub.lock_inner();
                 g.timer_gen == gen && g.current.state == "responding"
             };
             if valid {
@@ -738,7 +760,7 @@ impl StateHub {
     /// Transition cleanly into/out of `waiting` when Antigravity pauses for permission or choice input.
     pub fn on_uia_waiting_state(&self, waiting: bool, detail: &str, bubble: &str) {
         let action = {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.lock_inner();
             if !g.turn_active {
                 return;
             }
@@ -765,7 +787,7 @@ impl StateHub {
 
     pub fn sync_turn_cursor(&self, transcript_path: Option<&str>) {
         if let Some((key, _)) = extract_latest_reply_info(transcript_path, 3, 96, 240.0) {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.lock_inner();
             g.last_reply_key = Some(key.clone());
             g.turn_start_reply_key = Some(key);
         }
@@ -775,7 +797,7 @@ impl StateHub {
         let Some((key, sents)) = extract_latest_reply_info(transcript_path, 3, 96, 240.0) else {
             return Vec::new();
         };
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_inner();
         if g.last_reply_key.as_deref() == Some(key.as_str()) {
             return Vec::new();
         }
@@ -784,7 +806,7 @@ impl StateHub {
     }
 
     pub fn filter_new_bubbles(&self, bubbles: Vec<String>) -> Vec<String> {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_inner();
         Self::prune_and_filter_announced(&mut g, bubbles)
     }
 
@@ -796,7 +818,7 @@ impl StateHub {
         let Some((key, sents)) = extract_latest_reply_info(transcript_path, 3, 96, 240.0) else {
             return Vec::new();
         };
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_inner();
         if require_new_this_turn && g.turn_start_reply_key.as_deref() == Some(key.as_str()) {
             return Vec::new();
         }
@@ -815,7 +837,7 @@ impl StateHub {
             return false;
         }
         let meta = {
-            let g = self.inner.lock().unwrap();
+            let g = self.lock_inner();
             if g.current.state != "responding" || !g.current.bubbles.is_empty() {
                 return false;
             }
@@ -872,8 +894,8 @@ impl StateHub {
         }
 
         let (gen, uia_already_streamed, uia_elapsed, uia_cached_bubbles) = {
-            let mut g = self.inner.lock().unwrap();
-            g.timer_gen += 1;
+            let mut g = self.lock_inner();
+            g.timer_gen = g.timer_gen.wrapping_add(1);
             let elapsed = if g.uia_stream_active_this_turn && g.uia_stream_started_at > 0.0 {
                 (now_secs() - g.uia_stream_started_at).max(0.0)
             } else {
@@ -920,7 +942,7 @@ impl StateHub {
             self.spawn_task(async move {
                 let mut cur_first_bubbles = first_bubbles;
                 for (idx, step) in steps.iter().enumerate() {
-                    let mut dur = step.duration;
+                    let mut dur = sanitize_duration_sec(step.duration);
                     let step_bubbles = if idx == 0 {
                         cur_first_bubbles.clone()
                     } else {
@@ -929,7 +951,7 @@ impl StateHub {
 
                     if idx > 0 {
                         let still_valid = {
-                            let g = hub.inner.lock().unwrap();
+                            let g = hub.lock_inner();
                             g.timer_gen == gen
                         };
                         if !still_valid {
@@ -956,7 +978,7 @@ impl StateHub {
                                 0.7
                             };
                         } else {
-                            let min_dur = step.min_duration.max(dur);
+                            let min_dur = sanitize_duration_sec(step.min_duration).max(dur);
                             if step_bubbles.len() >= 2 {
                                 dur = dur.max(min_dur + 0.35 * (step_bubbles.len() - 1) as f64);
                             } else {
@@ -975,7 +997,7 @@ impl StateHub {
 
                         while now_secs() < end {
                             let still_valid = {
-                                let g = hub.inner.lock().unwrap();
+                                let g = hub.lock_inner();
                                 g.timer_gen == gen
                             };
                             if !still_valid {
@@ -1088,8 +1110,8 @@ impl StateHub {
         let mut state = data
             .get("state")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| "Missing 'state' or 'sequence'".to_string())?
-            .to_string();
+            .map(|s| s.trim().to_ascii_lowercase())
+            .ok_or_else(|| "Missing 'state' or 'sequence'".to_string())?;
         let mut bubble = data
             .get("bubble")
             .and_then(|v| v.as_str())
@@ -1105,8 +1127,12 @@ impl StateHub {
             })
             .unwrap_or_default();
         let camera = data.get("camera").and_then(|v| v.as_str()).map(|s| s.to_string());
-        let ttl = data.get("ttl").and_then(|v| v.as_f64());
-        let next_state = data.get("nextState").and_then(|v| v.as_str()).unwrap_or("idle");
+        let ttl = sanitize_ttl(data.get("ttl").and_then(|v| v.as_f64()));
+        let next_state = data
+            .get("nextState")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_else(|| "idle".to_string());
 
         if data.get("onlyIfNewReply").and_then(|v| v.as_bool()).unwrap_or(false) {
             let fresh = if !inline_sents.is_empty() {
@@ -1141,7 +1167,7 @@ impl StateHub {
             }
         }
 
-        self.set_state(&state, source, detail, camera, ttl, next_state, &bubble, bubbles)
+        self.set_state(&state, source, detail, camera, ttl, &next_state, &bubble, bubbles)
     }
 }
 
@@ -1365,6 +1391,7 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                                 );
                             }
                         } else if !sentences.is_empty() {
+                            hub.mark_turn_ended();
                             hub.mark_reply_announced(Some(&path_str), false);
                             let fresh_final = hub.filter_new_bubbles(sentences);
                             if !fresh_final.is_empty() && !hub.enrich_active_responding(fresh_final.clone()) {
@@ -1384,9 +1411,14 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                     initial_seeded = true;
                 }
             }
-            tokio::time::sleep(Duration::from_millis(350)).await;
+            let poll_ms = if hub.uia_watch_status().active { 350 } else { 1000 };
+            tokio::time::sleep(Duration::from_millis(poll_ms)).await;
         }
     });
+}
+
+fn is_valid_port_suffix(port: &str) -> bool {
+    !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn allowed_cors_origin(origin: Option<&str>) -> Option<&str> {
@@ -1396,13 +1428,15 @@ fn allowed_cors_origin(origin: Option<&str>) -> Option<&str> {
         || o == "tauri://localhost"
         || o == "http://127.0.0.1"
         || o == "http://localhost"
-        || o.starts_with("http://127.0.0.1:")
-        || o.starts_with("http://localhost:")
     {
-        Some(o)
-    } else {
-        None
+        return Some(o);
     }
+    if let Some(port) = o.strip_prefix("http://127.0.0.1:").or_else(|| o.strip_prefix("http://localhost:")) {
+        if is_valid_port_suffix(port) {
+            return Some(o);
+        }
+    }
+    None
 }
 
 fn cors_header_block(origin: Option<&str>) -> String {
@@ -1635,8 +1669,18 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<StateHub>) {
     }
 
     if method == "POST" && path == "/api/state" {
+        if content_len > 1_048_576 {
+            write_json_response(
+                &mut stream,
+                "413 Payload Too Large",
+                &json!({"ok": false, "error": "Payload too large"}),
+                origin_ref,
+            )
+            .await;
+            return;
+        }
         let mut body = buf[hdr_end..].to_vec();
-        let capped = content_len.min(1_048_576);
+        let capped = content_len;
         while body.len() < capped {
             let n = match tokio::time::timeout(Duration::from_secs(2), stream.read(&mut tmp)).await {
                 Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break,
@@ -1730,5 +1774,32 @@ mod tests {
         handle.join().expect("non-tokio thread must never panic on StateHub calls");
         let snap = hub.snapshot();
         assert!(snap.seq >= 2);
+    }
+
+    #[test]
+    fn extreme_ttl_and_duration_values_never_panic() {
+        let hub = StateHub::new();
+        for bad_ttl in [Some(f64::NAN), Some(f64::INFINITY), Some(f64::NEG_INFINITY), Some(1e308), Some(-5.0)] {
+            let res = hub.set_state("working", "test", "ttl", None, bad_ttl, "idle", "", Vec::new());
+            assert!(res.is_ok());
+        }
+        let seq_res = hub.handle_post_json(&json!({
+            "source": "test",
+            "sequence": [
+                {"state": "responding", "duration": 1e308, "minDuration": -10.0},
+                {"state": "idle"}
+            ]
+        }));
+        assert!(seq_res.is_ok());
+    }
+
+    #[test]
+    fn cors_origin_validation_rejects_spoofed_hosts() {
+        assert!(allowed_cors_origin(Some("http://127.0.0.1:8765")).is_some());
+        assert!(allowed_cors_origin(Some("http://localhost:3000")).is_some());
+        assert!(allowed_cors_origin(Some("http://tauri.localhost")).is_some());
+        assert!(allowed_cors_origin(Some("http://localhost:80@evil.example")).is_none());
+        assert!(allowed_cors_origin(Some("http://localhost.evil.example")).is_none());
+        assert!(allowed_cors_origin(Some("https://evil.example")).is_none());
     }
 }

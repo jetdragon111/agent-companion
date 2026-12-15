@@ -27,6 +27,7 @@ pub struct ParsedAgentTurn {
     pub prompt_sig: String,
     pub is_agent_said: bool,
     pub waiting_kind: Option<WaitingKind>,
+    pub composer_has_draft: bool,
     pub clean_text: String,
 }
 
@@ -40,6 +41,7 @@ struct ParserRegexes {
     term_punct: Regex,
     running_focus: Regex,
     tool_activity: Regex,
+    ui_tooltip: Regex,
     line_ref: Regex,
 }
 
@@ -58,6 +60,9 @@ fn parser_regexes() -> &'static ParserRegexes {
         ).unwrap(),
         tool_activity: Regex::new(
             r"^(Analyzed|Read|Viewed|Edited|Modified|Updated|Created|Wrote|Deleted|Removed|Ran|Executed|Searched|Listed|Inspected|Checked|Found|Opened|Fetched|Relocated|Background command|Command exited|Exit code|Ran command|Ran background command)\b"
+        ).unwrap(),
+        ui_tooltip: Regex::new(
+            r"(?i)^(Select model|Switch model|Current model|Model:|Add Context|Conversation mode|Planning mode|Fast mode|Ask anything|Type a message|Queue message|Send message)\b"
         ).unwrap(),
         line_ref: Regex::new(r"(#L\d+|L#\d+|\bL\d+-L?\d+)").unwrap(),
     })
@@ -115,6 +120,17 @@ fn is_chrome_noise_line(s: &str) -> bool {
             | "Cancel (Ctrl+D)"
             | "Just now"
             | "Message input"
+            | "Add Context"
+            | "Send"
+            | "Planning"
+            | "Fast"
+            | "Conversation mode"
+            | "Attach"
+            | "Model"
+            | "Review Changes"
+            | "Files With Changes"
+            | "Accept all"
+            | "Reject all"
             | "View"
             | "Open"
     ) {
@@ -130,6 +146,7 @@ fn is_chrome_noise_line(s: &str) -> bool {
         || re.files_changed.is_match(s)
         || re.diff_count.is_match(s)
         || re.time_ago.is_match(s)
+        || re.ui_tooltip.is_match(s)
         || is_short_tool_log
 }
 
@@ -205,19 +222,30 @@ fn normalize_inline_chips(raw_lines: &[&str]) -> Vec<String> {
 /// Parse the raw `DocumentRange.GetText(-1)` dump from Antigravity's chat document
 /// and extract the active turn's clean assistant response text.
 pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
-    let normalized = doc_text.replace("\r\n", "\n");
-    let raw_lines: Vec<&str> = normalized.split('\n').collect();
+    let raw_lines: Vec<&str> = doc_text.lines().collect();
 
-    // 1. Cut off everything from the message composer footer onward
-    let end_idx = raw_lines
-        .iter()
-        .rposition(|ln| ln.trim() == "Message input")
-        .or_else(|| {
-            raw_lines
-                .iter()
-                .rposition(|ln| ln.trim().starts_with("Ask anything,"))
-        })
-        .unwrap_or(raw_lines.len());
+    // 1. Cut off everything from the message composer footer onward.
+    // Note: when the user types into the input box, the "Ask anything," placeholder disappears
+    // and the user's live draft sits right above "Add Context". Detect that state explicitly
+    // so live typing never leaks into assistant bubbles.
+    let explicit_input_idx = raw_lines.iter().rposition(|ln| {
+        let t = ln.trim();
+        t == "Message input"
+            || t.starts_with("Ask anything,")
+            || t.starts_with("Review Changes")
+            || t.starts_with("Files With Changes")
+    });
+    let add_context_idx = raw_lines.iter().rposition(|ln| {
+        let t = ln.trim();
+        t == "Add Context" || t == "Conversation mode"
+    });
+    let (end_idx, mut composer_has_draft) = match (explicit_input_idx, add_context_idx) {
+        (Some(inp), Some(add)) if inp <= add => (inp, false),
+        (Some(_), Some(add)) => (add, true),
+        (Some(inp), None) => (inp, false),
+        (None, Some(add)) => (add, true),
+        (None, None) => (raw_lines.len(), false),
+    };
     let chat_lines = &raw_lines[..end_idx];
 
     // 2. Locate the most recent user prompt boundary ("You said")
@@ -255,6 +283,22 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
     let agent_raw = match latest_work_idx {
         Some(idx) => &agent_raw_full[idx + 1..],
         None => agent_raw_full,
+    };
+
+    // For a completed `Agent said` turn, everything from the trailing message action bar
+    // (`Good response` / `Bad response` / `Fork Conversation`) onward is composer/footer UI
+    // (including any user draft text typed above `Add Context`), never assistant speech.
+    let agent_raw = if is_agent_said {
+        if let Some(fb_idx) = agent_raw.iter().rposition(|ln| {
+            matches!(ln.trim(), "Good response" | "Bad response" | "Fork Conversation")
+        }) {
+            composer_has_draft = false;
+            &agent_raw[..fb_idx]
+        } else {
+            agent_raw
+        }
+    } else {
+        agent_raw
     };
 
     // Detect active permission-approval or multiple-choice prompts waiting for user input
@@ -326,6 +370,7 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
         prompt_sig,
         is_agent_said,
         waiting_kind,
+        composer_has_draft,
         clean_text,
     })
 }
@@ -420,8 +465,9 @@ fn extract_delta_after_baseline<'a>(full: &'a str, baseline: &str) -> &'a str {
 mod win_uia {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
+    use std::time::{Duration, Instant};
     use windows::core::{Interface, BOOL, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, MAX_PATH};
+    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_MULTITHREADED,
@@ -462,7 +508,7 @@ mod win_uia {
     fn process_exe_name(pid: u32) -> Option<String> {
         unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-            let mut buf = [0u16; MAX_PATH as usize];
+            let mut buf = [0u16; 1024];
             let mut size = buf.len() as u32;
             let ok = QueryFullProcessImageNameW(handle, Default::default(), PWSTR(buf.as_mut_ptr()), &mut size);
             let _ = CloseHandle(handle);
@@ -529,10 +575,12 @@ mod win_uia {
     }
 
     pub struct UiaReader {
-        _com: ComGuard,
         uia: IUIAutomation,
         cached_hwnd: Option<HWND>,
         cached_tp: Option<IUIAutomationTextPattern>,
+        last_resolve_fail: Option<Instant>,
+        // MUST stay last so COM interfaces release BEFORE CoUninitialize() runs on Drop
+        _com: ComGuard,
     }
 
     impl UiaReader {
@@ -541,16 +589,18 @@ mod win_uia {
             let uia: IUIAutomation =
                 unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()? };
             Some(Self {
-                _com: com,
                 uia,
                 cached_hwnd: None,
                 cached_tp: None,
+                last_resolve_fail: None,
+                _com: com,
             })
         }
 
         pub fn clear_cache(&mut self) {
             self.cached_hwnd = None;
             self.cached_tp = None;
+            self.last_resolve_fail = None;
         }
 
         fn resolve_text_pattern(&mut self, hwnd: HWND) -> Option<IUIAutomationTextPattern> {
@@ -612,7 +662,17 @@ mod win_uia {
             }
 
             if self.cached_tp.is_none() {
+                if let Some(failed_at) = self.last_resolve_fail {
+                    if failed_at.elapsed() < Duration::from_millis(1500) {
+                        return None;
+                    }
+                }
                 self.cached_tp = self.resolve_text_pattern(hwnd);
+                if self.cached_tp.is_none() {
+                    self.last_resolve_fail = Some(Instant::now());
+                    return None;
+                }
+                self.last_resolve_fail = None;
             }
 
             let tp = self.cached_tp.as_ref()?;
@@ -730,22 +790,52 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                             last_waiting_kind = None;
                             last_sent_bubbles.clear();
                             turn_completed_seen = false;
-                        } else if parsed.waiting_kind.is_some() && !stream_triggered {
-                            if parsed.waiting_kind != last_waiting_kind {
-                                last_waiting_kind = parsed.waiting_kind;
-                                let kind = parsed.waiting_kind.unwrap();
-                                let detail = match kind {
-                                    WaitingKind::Choice => "choice",
-                                    WaitingKind::Permission => "permission",
-                                };
-                                let delta = extract_delta_after_baseline(&parsed.clean_text, &baseline_text);
-                                let bubble = extract_waiting_question(delta, kind);
-                                hub.on_uia_waiting_state(true, detail, &bubble);
+                        } else if !stream_triggered && parsed.waiting_kind.is_some() {
+                            if let Some(kind) = parsed.waiting_kind {
+                                if Some(kind) != last_waiting_kind {
+                                    last_waiting_kind = Some(kind);
+                                    let detail = match kind {
+                                        WaitingKind::Choice => "choice",
+                                        WaitingKind::Permission => "permission",
+                                    };
+                                    if parsed.composer_has_draft {
+                                // User is actively typing in the composer box without a preceding
+                                // `Message input` / `Good response` boundary: skip streaming so
+                                // live user keystrokes never leak into assistant bubbles.
+                                std::thread::sleep(Duration::from_millis(380));
+                                continue;
+                            }
+                            let delta = extract_delta_after_baseline(&parsed.clean_text, &baseline_text);
+                                    let q_src = if delta.is_empty() {
+                                        parsed.clean_text.as_str()
+                                    } else {
+                                        delta
+                                    };
+                                    let bubble = extract_waiting_question(q_src, kind);
+                                    hub.on_uia_waiting_state(true, detail, &bubble);
+                                }
                             }
                         } else {
                             if last_waiting_kind.is_some() {
                                 last_waiting_kind = None;
                                 hub.on_uia_waiting_state(false, "", "");
+                                // Re-anchor baseline right after leaving a permission/choice prompt
+                                // so lingering command-card text never triggers a false `responding` bubble.
+                                baseline_text = parsed.clean_text.clone();
+                                prev_delta_len = 0;
+                                if parsed.is_agent_said {
+                                    turn_completed_seen = true;
+                                    hub.mark_turn_ended();
+                                }
+                                std::thread::sleep(Duration::from_millis(380));
+                                continue;
+                            }
+                            if parsed.composer_has_draft {
+                                // User is actively typing in the composer box without a preceding
+                                // `Message input` / `Good response` boundary: skip streaming so
+                                // live user keystrokes never leak into assistant bubbles.
+                                std::thread::sleep(Duration::from_millis(380));
+                                continue;
                             }
                             let delta = extract_delta_after_baseline(&parsed.clean_text, &baseline_text);
                             let delta_len = delta.chars().count();
@@ -914,5 +1004,57 @@ Message input";
         assert!(!parsed.clean_text.contains("백그라운드 테스트"), "old mid-turn leaked: {:?}", parsed.clean_text);
         assert!(!parsed.clean_text.contains("Analyzed example.md"), "tool log leaked: {:?}", parsed.clean_text);
         assert!(!parsed.clean_text.contains("Edited viewer/rig.js"), "tool log leaked: {:?}", parsed.clean_text);
+    }
+
+    #[test]
+    fn ignores_user_composer_draft_and_model_selector_tooltips() {
+        // Case 1: User typing while `Agent working` ("Ask anything," replaced by live text above "Add Context")
+        let typing_while_working = "\
+You said
+코드 검수해줘
+1m ago
+Agent working
+Inspecting codebase
+12s
+문제가
+Add Context
+Planning
+Select model: Gemini 4 Neon (High)
+Send";
+        let p1 = parse_active_agent_turn(typing_while_working).unwrap();
+        assert!(p1.composer_has_draft);
+        assert!(!p1.clean_text.contains("Add Context"));
+        assert!(!p1.clean_text.contains("Select model"));
+
+        // Case 2: User typing after `Agent said` + `Good response` bar + hovering model picker
+        let typing_after_reply = "\
+You said
+코드 검수해줘
+2m ago
+Agent said
+모든 검수와 빌드가 완료되었습니다.
+Good response
+Bad response
+문제가 두 개 더 있어요
+Add Context
+Select model: Gemini 4 Neon (High)
+Send";
+        let p2 = parse_active_agent_turn(typing_after_reply).unwrap();
+        assert!(p2.is_agent_said);
+        assert!(!p2.composer_has_draft);
+        assert_eq!(p2.clean_text, "모든 검수와 빌드가 완료되었습니다.");
+        assert!(!p2.clean_text.contains("문제가 두 개"));
+        assert!(!p2.clean_text.contains("Add Context"));
+        assert!(!p2.clean_text.contains("Select model"));
+
+        // Case 3: Hover tooltip appearing in document even without "Add Context"
+        let tooltip_only = "\
+You said
+안녕
+Agent working
+Select model: Gemini 4 Neon (High)
+Message input";
+        let p3 = parse_active_agent_turn(tooltip_only).unwrap();
+        assert!(p3.clean_text.is_empty(), "tooltip leaked: {:?}", p3.clean_text);
     }
 }

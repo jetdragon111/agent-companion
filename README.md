@@ -26,8 +26,8 @@ Requires Windows 10/11 with WebView2 (already included on most systems).
 You can swap layer PNGs without rebuilding the app:
 
 1. Right-click the tray icon > **Character Variant** > **Open Skins Folder...** (opens `%APPDATA%\MechaSharkCompanion\skins\`; portable builds also check `./skins/` next to the `.exe`).
-2. Copy a folder containing `1752x2336` RGBA override PNGs (for example `skins/my-skin/torso_base.png`, plus an optional `skin.json` like `{"label": "my-skin"}`).
-3. Click **Reload Skins** in the tray or HUD (`↻`).
+2. Copy a folder containing `1752x2336` RGBA override PNGs (for example `skins/my-skin/torso_base.png`, plus an optional `skin.json` like `{"label": "my-skin"}`). Keep transparent alpha when editing PNGs.
+3. Running instances detect changes automatically within ~1.5s, or click **Reload Skins** in the tray or HUD (`↻`).
 
 For one-click skin packs, [scripts/Install-Skin.bat](scripts/Install-Skin.bat) and [scripts/Uninstall-Skin.bat](scripts/Uninstall-Skin.bat) simply copy/delete PNG folders inside `%APPDATA%\MechaSharkCompanion\skins\` and ping `http://127.0.0.1:8765/api/skins/reload`.
 
