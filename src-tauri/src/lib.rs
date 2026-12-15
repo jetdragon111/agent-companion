@@ -483,9 +483,9 @@ pub fn run() {
                 &[&sfx_mute, &sfx_alerts, &sfx_all],
             )?;
 
-            let fps_30 = MenuItem::with_id(app, "fps_30", "30 fps Eco", true, None::<&str>)?;
             let fps_60 = MenuItem::with_id(app, "fps_60", "60 fps Smooth", true, None::<&str>)?;
-            let sub_fps = Submenu::with_items(app, "Performance", true, &[&fps_30, &fps_60])?;
+            let fps_30 = MenuItem::with_id(app, "fps_30", "30 fps Eco", true, None::<&str>)?;
+            let sub_fps = Submenu::with_items(app, "Performance", true, &[&fps_60, &fps_30])?;
 
             let toggle_hud = MenuItem::with_id(app, "toggle_hud", "Toggle HUD (H)", true, None::<&str>)?;
             let move_item = CheckMenuItem::with_id(

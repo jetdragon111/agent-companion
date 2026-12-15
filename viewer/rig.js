@@ -845,10 +845,10 @@ export class MechaSharkRig {
     }
 
     if (this.stateName === "sleeping") {
-      // On the verge of falling asleep: heavy eyelids slowly drift nearly shut then barely crack open
+      // On the verge of falling asleep: heavy drowsy eyelids drift gently while keeping glowing eyes visible
       this.blinkPhase = -1;
       const nodCycle = Math.sin(this.time * 0.72) * 0.5 + 0.5;
-      const sleepLid = clamp(0.75 + Math.pow(nodCycle, 1.4) * 0.21 + reactSquint, 0.68, 0.97);
+      const sleepLid = clamp(0.56 + Math.pow(nodCycle, 1.4) * 0.16 + reactSquint, 0.50, 0.76);
       this.blinkValue = lerp(this.blinkValue, sleepLid, 1 - Math.exp(-4.5 * dt));
       return;
     }
@@ -895,13 +895,15 @@ export class MechaSharkRig {
       else if (this.stateName === "error") baseLid = 0.16;
       else if (this.stateName === "done") baseLid = 0.36;    // clearly visible warm satisfied smile squint
       else if (this.stateName === "drowsy") {
-        baseLid = 0.50 + Math.sin(this.time * 0.95) * 0.06;  // heavy sleepy droop
+        // Slightly drooped sleepy eyelids, strictly staying below half-closed (< 0.50)
+        baseLid = clamp(0.34 + Math.sin(this.time * 0.9) * 0.05, 0.26, 0.44);
       } else if (this.stateName === "idle") {
         // Gentle warm eye softness at high hidden happiness
         baseLid = smoothstep(60, 95, this._happiness) * 0.12;
       }
 
-      baseLid = clamp(baseLid + reactSquint, 0, 0.88);
+      const maxBase = this.stateName === "drowsy" ? 0.47 : 0.88;
+      baseLid = clamp(baseLid + reactSquint, 0, maxBase);
       this.blinkValue = lerp(this.blinkValue, baseLid, 1 - Math.exp(-10 * dt));
     }
   }
@@ -1066,10 +1068,10 @@ export class MechaSharkRig {
       autoLookY = -0.08;
     } else if (this.stateName === "sleeping") {
       autoLookX = 0.0;
-      autoLookY = 0.42;
+      autoLookY = 0.18;
     } else if (this.stateName === "drowsy") {
       autoLookX = Math.sin(this.time * 0.30) * 0.10;
-      autoLookY = 0.24;
+      autoLookY = 0.14;
     }
 
     // Blend pointer glance (reduced when drowsy, minimal when about to fall asleep)
@@ -1124,9 +1126,9 @@ export class MechaSharkRig {
     }
 
     const rawHeadTilt = this.springs.headTilt.step(tiltTarget, safeDt, physStr);
-    // Tightly clamp head tilt so petting never twists head_base out of neck_collar
-    const headTilt = this.overrides.headTilt !== null ? rawHeadTilt : clamp(rawHeadTilt, -0.14, 0.14);
-    this.springs.headTilt.x = clamp(this.springs.headTilt.x, -0.16, 0.16);
+    // Tightly clamp head tilt so petting & waiting/sleeping keep head_base seamlessly seated on neck_collar
+    const headTilt = this.overrides.headTilt !== null ? rawHeadTilt : clamp(rawHeadTilt, -0.12, 0.12);
+    this.springs.headTilt.x = clamp(this.springs.headTilt.x, -0.14, 0.14);
     const recoil = this.springs.recoil.step(0, safeDt, physStr);
 
     // Secondary inertial springs
@@ -1221,7 +1223,7 @@ export class MechaSharkRig {
       }
     }
 
-    const sleepyDim = 1.0 - this.sleepyFactor * 0.22;
+    const sleepyDim = 1.0 - this.sleepyFactor * 0.10;
     const eyeIntensity = s.eyeIntensity * pulse * sleepyDim * this.overrides.eyeGlow;
     const eyeBloom = clamp(0.46 * eyeIntensity, 0.0, 0.95);
     const eyeTint = [s.eyeColor[0], s.eyeColor[1], s.eyeColor[2]];
@@ -1281,9 +1283,9 @@ export class MechaSharkRig {
         : this.stateName === "done"
         ? -8.0 + doneDoubleNod
         : this.stateName === "sleeping"
-        ? 12.5 + Math.pow(Math.sin(this.time * 0.72) * 0.5 + 0.5, 1.5) * 6.5
+        ? 7.5 + Math.pow(Math.sin(this.time * 0.72) * 0.5 + 0.5, 1.5) * 4.5
         : this.stateName === "drowsy"
-        ? 5.5 + Math.sin(this.time * 0.85) * 4.5
+        ? 4.0 + Math.sin(this.time * 0.85) * 3.0
         : 0;
     this._smoothNodY = lerp(this._smoothNodY, nodTarget, kPosture);
 
@@ -1354,8 +1356,12 @@ export class MechaSharkRig {
       p.softImpulse = getPokeVec("arm_right");
     });
 
-    // Neck collar: keep metallic trapezius wings 100% locked to torso_base (zero headTilt rotation!)
-    // while flexing ONLY the inner dark synthetic neck core via neck_soft deformParams
+    // Head base & neck collar: sync upper collar tip follow to exact head translation & tilt so no gap opens
+    const parallaxX = headX * 11.0;
+    const parallaxY = headY * 7.5;
+    const headTx = clamp(parallaxX * 0.38, -6.0, 6.0) + shakeX * 0.65;
+    const headTy = clamp(parallaxY * 0.36, -5.0, 5.0) + this._smoothNodY - recoil * 4.0 * physStr;
+
     const [nkX, nkY] = torsoLayer
       ? evalTorsoDeform(nkPt[0], nkPt[1], torsoLayer, breath, torsoLean, chestPuff)
       : [0, 0];
@@ -1363,23 +1369,14 @@ export class MechaSharkRig {
       p.tx = nkX + shakeX * 0.2;
       p.ty = nkY;
       p.rot = torsoLean * 0.35;
-      p.deformParams = [
-        clamp(headX * 4.5 + headTilt * 16.0, -7.0, 7.0),
-        clamp(headY * 2.8, -4.0, 4.0),
-        0,
-        0,
-      ];
+      p.deformParams = [headTx, headTy, headTilt, 0];
       p.softJiggle = [neckSX, neckSY, 0, 0];
       p.softImpulse = getPokeVec("neck_collar");
     });
 
-    // Head base: 2.5D parallax + smooth nod/droop + subtle interaction-overload cheek blush
-    const parallaxX = headX * 11.0;
-    const parallaxY = headY * 7.5;
-
     set("head_base", (p) => {
-      p.tx = clamp(parallaxX * 0.38, -6.0, 6.0) + shakeX * 0.65;
-      p.ty = clamp(parallaxY * 0.36, -5.0, 5.0) + this._smoothNodY - recoil * 4.0 * physStr;
+      p.tx = headTx;
+      p.ty = headTy;
       p.rot = headTilt;
       p.blush = this.blushFactor;
     });
@@ -1473,11 +1470,14 @@ export class MechaSharkRig {
         : 0.0;
     const asym = thinkAsym + reactStrength * this.reaction.browAsym;
 
-    const browBaseY =
+    const browBaseY = clamp(
       (this.overrides.brow !== null ? baseMood * 7.0 : s.browOffsetY * this.engine.canvasHeight) +
-      lookY * 2.5 -
-      jawOpen * 2.2 +
-      this.sleepyFactor * 3.5;
+        lookY * 2.0 -
+        jawOpen * 2.0 +
+        this.sleepyFactor * 1.5,
+      -10.0,
+      6.0
+    );
 
     const browLRot = -(baseMood + asym) * 0.17;
     const browRRot = (baseMood - asym * 0.55) * 0.17;

@@ -18,7 +18,7 @@ param(
   [string]$Camera = "upper",
   [int]$Width = 360,
   [int]$Height = 460,
-  [int]$Fps = 30,
+  [int]$Fps = 60,
   [switch]$ShowHud,
   [switch]$WatchLogs,
   [switch]$NoTopmost

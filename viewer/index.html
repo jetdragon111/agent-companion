@@ -1091,25 +1091,36 @@
         }
       });
 
-      // Performance / FPS cap (60 default, 30 Eco for desktop widget overlay)
+      // Performance / FPS cap (60 default, optional 30 Eco)
       let targetFps = 60;
-      function applyFpsCap(fps) {
+      function applyFpsCap(fps, persist = true) {
         targetFps = fps <= 30 ? 30 : 60;
         document.querySelectorAll("[data-fps]").forEach((b) => {
           b.classList.toggle("active", Number(b.dataset.fps) === targetFps);
         });
+        if (persist) {
+          try {
+            localStorage.setItem("mecha_shark_fps", String(targetFps));
+          } catch (_) {}
+        }
       }
       document.querySelectorAll("[data-fps]").forEach((btn) => {
-        btn.addEventListener("click", () => applyFpsCap(Number(btn.dataset.fps)));
+        btn.addEventListener("click", () => applyFpsCap(Number(btn.dataset.fps), true));
       });
 
       // URL query params & saved preferences (with sensible defaults for Tauri desktop overlay)
       const params = new URLSearchParams(window.location.search);
+      let savedFps = 60;
+      try {
+        const rawFps = Number(localStorage.getItem("mecha_shark_fps"));
+        if (rawFps === 30 || rawFps === 60) savedFps = rawFps;
+      } catch (_) {}
+      applyFpsCap(savedFps, false);
+
       if (isTauri) {
         document.body.classList.add("tauri-overlay");
         applyBackdrop("transparent");
         document.body.classList.add("hud-hidden");
-        applyFpsCap(30);
         let savedCam = "upper";
         try {
           savedCam = localStorage.getItem("mecha_shark_camera") || "upper";

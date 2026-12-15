@@ -141,13 +141,25 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
     return pos + vec2(narrowX, dropY);
   }
   if (uDeformMode == 6) {
-    // neck_soft: keep outer metallic trapezius wings 100% locked to torso_base while gently
-    // flexing only the inner dark synthetic neck core to bridge head motion seamlessly
+    // neck_soft: keep outer metallic trapezius wings & lower torso weld 100% locked to torso_base,
+    // while allowing the upper collar tips tucked behind head_base temples + inner dark neck core
+    // to follow head tilt/nod seamlessly with zero side gap.
     float coreX = smoothstep(0.28, 0.40, frac.x) * smoothstep(0.72, 0.60, frac.x);
     float coreY = smoothstep(0.05, 0.24, frac.y) * smoothstep(0.86, 0.56, frac.y);
     float coreZone = coreX * coreY;
-    float upperNeck = coreX * smoothstep(0.78, 0.15, frac.y);
-    vec2 headBridge = uDeformParams.xy * upperNeck * softW;
+
+    float followY = smoothstep(0.58, 0.10, frac.y);
+    float followX = smoothstep(0.18, 0.31, frac.x) * smoothstep(0.82, 0.69, frac.x);
+    float upperFollow = followY * followX;
+
+    vec2 headPivot = vec2(uCanvasSize.x * 0.5, uCanvasSize.y * 0.1648);
+    vec2 rel = pos - headPivot;
+    float a = uDeformParams.z * upperFollow;
+    float c = cos(a);
+    float s = sin(a);
+    vec2 rotPos = headPivot + vec2(rel.x * c - rel.y * s, rel.x * s + rel.y * c);
+    vec2 headBridge = (rotPos - pos) + uDeformParams.xy * upperFollow;
+
     return pos + headBridge + (uSoftJiggle.xy * coreZone + poke * coreZone) * softW;
   }
   return pos;

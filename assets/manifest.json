@@ -118,33 +118,33 @@
     },
     "drowsy": {
       "label": "Drowsy",
-      "eyeColor": [0.20, 0.74, 0.94],
-      "eyeIntensity": 0.82,
+      "eyeColor": [0.20, 0.78, 0.96],
+      "eyeIntensity": 0.95,
       "eyePulseSpeed": 0.75,
-      "eyePulseAmp": 0.09,
+      "eyePulseAmp": 0.08,
       "breathSpeed": 0.28,
       "breathAmp": 1.14,
-      "browAngle": -0.10,
-      "browOffsetY": 0.0014,
+      "browAngle": -0.08,
+      "browOffsetY": 0.0010,
       "jawTarget": 0.02,
       "tailWagSpeed": 0.14,
       "tailWagAmp": 0.42,
-      "headTiltBias": 0.045
+      "headTiltBias": 0.035
     },
     "sleeping": {
       "label": "Sleeping",
-      "eyeColor": [0.16, 0.48, 0.80],
-      "eyeIntensity": 0.48,
+      "eyeColor": [0.22, 0.64, 0.96],
+      "eyeIntensity": 0.85,
       "eyePulseSpeed": 0.45,
-      "eyePulseAmp": 0.10,
+      "eyePulseAmp": 0.08,
       "breathSpeed": 0.21,
-      "breathAmp": 1.26,
-      "browAngle": -0.16,
-      "browOffsetY": 0.0020,
+      "breathAmp": 1.24,
+      "browAngle": -0.10,
+      "browOffsetY": 0.0014,
       "jawTarget": 0.04,
       "tailWagSpeed": 0.08,
       "tailWagAmp": 0.18,
-      "headTiltBias": 0.075
+      "headTiltBias": 0.055
     },
     "thinking": {
       "label": "Thinking",
@@ -189,7 +189,7 @@
       "jawTarget": 0.18,
       "tailWagSpeed": 0.62,
       "tailWagAmp": 1.18,
-      "headTiltBias": 0.125
+      "headTiltBias": 0.105
     },
     "responding": {
       "label": "Responding",
@@ -310,7 +310,7 @@
       "z": 50,
       "pivot": [0.5000, 0.2269],
       "bbox": [491, 233, 1257, 577],
-      "mesh": { "cols": 6, "rows": 6, "mode": "neck_soft", "softMuscle": true },
+      "mesh": { "cols": 10, "rows": 8, "mode": "neck_soft", "softMuscle": true },
       "parallax": 0.22
     },
     {
