@@ -501,21 +501,36 @@ impl NativeApp {
         }
     }
 
-    fn is_interactive_at_phys(&self, phys_x: f32, phys_y: f32) -> bool {
-        if self.ui_state.move_unlocked || self.pointer_down {
-            return true;
-        }
+    fn is_over_ui_at_phys(&self, phys_x: f32, phys_y: f32) -> bool {
         let scale = self.window.as_ref().map(|w| w.scale_factor() as f32).unwrap_or(1.0);
         let lp = egui::Pos2::new(phys_x / scale, phys_y / scale);
-        for rect in &self.ui_state.interactive_rects {
-            if rect.contains(lp) {
-                return true;
-            }
+        self.ui_state.interactive_rects.iter().any(|r| r.contains(lp))
+    }
+
+    fn is_interactive_at_phys(&self, phys_x: f32, phys_y: f32) -> bool {
+        if self.ui_state.move_unlocked || self.pointer_down || self.ui_state.backdrop != "transparent" {
+            return true;
+        }
+        if self.is_over_ui_at_phys(phys_x, phys_y) {
+            return true;
         }
         if let Some(r) = self.renderer.as_ref() {
             return r.is_opaque_at(phys_x, phys_y, &self.poses, 22);
         }
         false
+    }
+
+    fn is_character_at_phys(&self, phys_x: f32, phys_y: f32) -> bool {
+        if self.is_over_ui_at_phys(phys_x, phys_y) {
+            return false;
+        }
+        if self.ui_state.move_unlocked || self.ui_state.backdrop != "transparent" {
+            return true;
+        }
+        self.renderer
+            .as_ref()
+            .map(|r| r.is_opaque_at(phys_x, phys_y, &self.poses, 22))
+            .unwrap_or(false)
     }
 
     fn handle_ui_action(&mut self, act: UiAction) {
@@ -573,6 +588,9 @@ impl NativeApp {
                 self.prefs.backdrop = b.clone();
                 if let Some(r) = self.renderer.as_mut() {
                     r.backdrop = b;
+                }
+                if self.ui_state.backdrop != "transparent" {
+                    self.set_click_through_cached(false);
                 }
                 save_prefs(&self.prefs);
             }
@@ -794,9 +812,9 @@ impl NativeApp {
         }
 
         let poll_interval = match self.rig.state_name.as_str() {
-            "sleeping" => Duration::from_millis(120),
-            "drowsy" => Duration::from_millis(65),
-            _ => Duration::from_millis(30),
+            "sleeping" => Duration::from_millis(90),
+            "drowsy" => Duration::from_millis(50),
+            _ => Duration::from_millis(16),
         };
         if now.duration_since(self.last_cursor_poll) < poll_interval {
             return;
@@ -890,7 +908,7 @@ impl NativeApp {
         let tris = self.egui_ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
         let screen_desc = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [renderer.viewport_w.max(1), renderer.viewport_h.max(1)],
-            pixels_per_point: win.scale_factor() as f32,
+            pixels_per_point: full_output.pixels_per_point,
         };
 
         for (id, deltas) in &full_output.textures_delta.set {
@@ -1020,6 +1038,11 @@ impl ApplicationHandler<AppEvent> for NativeApp {
         self.egui_renderer = Some(egui_renderer);
         self.window = Some(window);
 
+        // Start click-through on transparent backdrop until cursor hits character or HUD
+        if self.ui_state.backdrop == "transparent" && !self.ui_state.move_unlocked {
+            self.set_click_through_cached(true);
+        }
+
         // Apply initial hub state snapshot
         let snap = self.hub.snapshot();
         self.apply_bridge_snapshot(snap);
@@ -1085,6 +1108,11 @@ impl ApplicationHandler<AppEvent> for NativeApp {
                 let px = position.x as f32;
                 let py = position.y as f32;
                 self.cursor_phys = (px, py);
+
+                if !self.pointer_down && !self.is_interactive_at_phys(px, py) {
+                    self.set_click_through_cached(true);
+                    return;
+                }
 
                 if let Some(ref w) = self.window {
                     if let Some((_, icon)) = self.edge_resize_direction(px, py) {
@@ -1168,9 +1196,15 @@ impl ApplicationHandler<AppEvent> for NativeApp {
                 self.last_phys = (px, py);
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                self.bump_activity();
                 let (px, py) = self.cursor_phys;
                 if state == ElementState::Pressed {
+                    if !self.is_character_at_phys(px, py) {
+                        if !self.is_interactive_at_phys(px, py) {
+                            self.set_click_through_cached(true);
+                        }
+                        return;
+                    }
+                    self.bump_activity();
                     let ctrl = self.modifiers.state().control_key();
                     let shift = self.modifiers.state().shift_key();
                     let alt = self.modifiers.state().alt_key();
@@ -1228,6 +1262,13 @@ impl ApplicationHandler<AppEvent> for NativeApp {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                let (px, py) = self.cursor_phys;
+                if !self.is_character_at_phys(px, py) {
+                    if !self.is_interactive_at_phys(px, py) {
+                        self.set_click_through_cached(true);
+                    }
+                    return;
+                }
                 self.bump_activity();
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,

@@ -253,18 +253,25 @@ pub fn start_native_resize(hwnd_raw: isize, wmsz: usize) {
 pub fn set_window_click_through(hwnd_raw: isize, ignore: bool) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_TRANSPARENT,
+        GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_LAYERED, WS_EX_TRANSPARENT,
     };
     let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    let mask = (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as i32;
     unsafe {
         let style = GetWindowLongW(hwnd, GWL_EXSTYLE);
-        let next = if ignore {
-            style | (WS_EX_TRANSPARENT.0 as i32)
-        } else {
-            style & !(WS_EX_TRANSPARENT.0 as i32)
-        };
+        let next = if ignore { style | mask } else { style & !mask };
         if next != style {
             let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, next);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
         }
     }
 }

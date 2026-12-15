@@ -47,6 +47,8 @@ Windows용 인터랙티브 2.5D 데스크톱 컴패니언 오버레이입니다.
 
 필수 환경: Windows 10/11, Visual Studio C++ Build Tools, Rust (stable MSVC), Node.js 20+.
 
+> 빌드 전 실행 중인 `Mecha-Shark-Companion.exe` (또는 `mecha-shark-companion.exe`) 프로세스를 먼저 종료해 주세요. 실행 중이면 Windows 파일 잠금으로 링크 단계에서 덮어쓰기가 실패할 수 있습니다.
+
 ```powershell
 # 순수 Rust wgpu 네이티브 오버레이 (단일 프로세스, WebView2 미사용)
 node scripts/stage_frontend.mjs

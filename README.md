@@ -47,6 +47,8 @@ During active turns, a read-only Windows UI Automation watcher shows live reply 
 
 Prerequisites: Windows 10/11, Visual Studio C++ Build Tools, Rust (stable MSVC), Node.js 20+.
 
+> Close any running `Mecha-Shark-Companion.exe` (or `mecha-shark-companion.exe`) instance before rebuilding so Windows does not lock the target binary during linking.
+
 ```powershell
 # Pure-Rust wgpu native overlay (single process, zero WebView2)
 node scripts/stage_frontend.mjs

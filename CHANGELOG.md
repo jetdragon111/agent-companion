@@ -4,6 +4,11 @@ All notable changes to Mecha-Shark Companion are documented in this file.
 
 ## v1.2.1
 
+### Native `wgpu` HUD, Typography & Click-Through Fixes
+- Redesigned the native `egui` HUD to match the WebGL2/Tauri glassmorphic interface: equal-width bordered chip grids, glowing state dots, collapsible cards, custom cyan sliders, left-accented speech bubbles, dynamic full-height panel scaling when resizing the window, and font-independent vector icons (gear, refresh, chevrons, play).
+- Improved native Windows font sharpness by enabling full horizontal/vertical TrueType hinting (`SmoothHinting`), disabling subpixel binning blur, loading Segoe UI Semibold / Malgun Gothic Bold weights, snapping painted text coordinates to physical pixels, and syncing `ScreenDescriptor.pixels_per_point`.
+- Fixed transparent background click-through in the native overlay by toggling `WS_EX_LAYERED | WS_EX_TRANSPARENT` with `SWP_FRAMECHANGED`, and gated scroll/drag interactions strictly to opaque character pixels and HUD elements.
+
 ### Localization, Controls & Documentation
 - Added an English / Korean (`EN` / `한국어`) language selector in both the HUD and System Tray (default: English), translating all menus, sliders, `waiting` fallback bubble, test speech bubbles, and tray notifications across both the WebGL2/Tauri and pure-Rust `wgpu` apps.
 - Added a collapsible **Controls & Shortcuts** guide near the top of the HUD for quick reference without cluttering the overlay.
