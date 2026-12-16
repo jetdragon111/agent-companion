@@ -46,6 +46,40 @@ def _sanitize_duration(val) -> float:
     return min(f, MAX_TTL_SEC)
 
 
+def _strip_markdown_links(text: str) -> str:
+    """Replace markdown links `[label](url)` with `label` in strict O(n) time."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        lb = text.find("[", i)
+        if lb < 0:
+            out.append(text[i:])
+            break
+        rb = text.find("]", lb + 1)
+        if rb < 0:
+            out.append(text[i:])
+            break
+        next_lb = text.find("[", lb + 1, rb)
+        if next_lb >= 0:
+            out.append(text[i:next_lb])
+            i = next_lb
+            continue
+        if rb + 1 < n and text[rb + 1] == "(":
+            rp = text.find(")", rb + 2)
+            if rp < 0:
+                out.append(text[i:])
+                break
+            if rp > rb + 2 and rb > lb + 1:
+                out.append(text[i:lb])
+                out.append(text[lb + 1:rb])
+                i = rp + 1
+                continue
+        out.append(text[i:rb + 1])
+        i = rb + 1
+    return "".join(out)
+
+
 def _extract_reply_sentences(text: str, max_sentences: int = 3, max_chars: int = 96) -> list[str]:
     """
     Zero-cost local extractor: strip markdown/code blocks and pull up to `max_sentences`
@@ -55,8 +89,8 @@ def _extract_reply_sentences(text: str, max_sentences: int = 3, max_chars: int =
         return []
     # Drop fenced code blocks
     cleaned = re.sub(r"```[\s\S]*?```", "\n", text)
-    # Replace markdown links [label](url) -> label
-    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+    # Replace markdown links [label](url) -> label (linear time, avoids ReDoS)
+    cleaned = _strip_markdown_links(cleaned)
     # Drop bare URLs
     cleaned = re.sub(r"https?://\S+", "", cleaned)
     # Drop inline markdown emphasis/code markers while preserving single `_` in identifiers and `~/` paths
@@ -167,11 +201,15 @@ def extract_latest_reply_info(
     if not brain_root:
         brain_root = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity", "brain")
 
-    if transcript_path and os.path.isfile(transcript_path):
+    if transcript_path:
         try:
             real_tp = os.path.realpath(transcript_path)
             real_root = os.path.realpath(brain_root)
-            if os.path.commonpath([real_tp, real_root]) == real_root:
+            if (
+                os.path.commonpath([real_tp, real_root]) == real_root
+                and real_tp != real_root
+                and os.path.isfile(real_tp)
+            ):
                 key, sents = _read_latest_reply_from_file(
                     real_tp, max_sentences=max_sentences, max_chars=max_chars
                 )
@@ -1427,15 +1465,42 @@ def resolve_external_skin_png(skin_id: str, filename: str) -> str | None:
     stem = filename[:-4]
     if stem not in VALID_SKIN_LAYERS:
         return None
+    target_file = f"{stem}.png"
+    single_file = f"{sid}.png"
     for root in _skin_roots():
-        cand = os.path.join(root, sid, f"{stem}.png")
-        if os.path.isfile(cand):
-            return cand
-        if stem == "torso_base":
-            single = os.path.join(root, f"{sid}.png")
-            if os.path.isfile(single):
-                return single
+        if not os.path.isdir(root):
+            continue
+        real_root = os.path.realpath(root)
+        try:
+            entries = os.listdir(real_root)
+        except OSError:
+            continue
+        for entry in entries:
+            full = os.path.realpath(os.path.join(real_root, entry))
+            if not full.startswith(real_root + os.sep):
+                continue
+            if os.path.isdir(full) and entry.lower() == sid:
+                try:
+                    files = os.listdir(full)
+                except OSError:
+                    continue
+                for fn in files:
+                    if fn.lower() == target_file:
+                        cand = os.path.realpath(os.path.join(full, fn))
+                        if cand.startswith(full + os.sep) and os.path.isfile(cand):
+                            return cand
+            elif stem == "torso_base" and os.path.isfile(full) and entry.lower() == single_file:
+                return full
     return None
+
+
+_STATIC_ALLOWED_ORIGINS = (
+    "http://127.0.0.1",
+    "http://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+    "tauri://localhost",
+)
 
 
 def make_handler(hub: StateHub, directory: str):
@@ -1449,23 +1514,27 @@ def make_handler(hub: StateHub, directory: str):
                 sys.stderr.write(f"[bridge] {args[0]}\n")
 
         def _allowed_origin(self) -> str | None:
-            origin = (self.headers.get("Origin") or "").strip()
-            if not origin:
+            raw = (self.headers.get("Origin") or "").strip()
+            if not raw or "\r" in raw or "\n" in raw:
                 return None
-            if origin in (
-                "http://127.0.0.1",
-                "http://localhost",
-                "http://tauri.localhost",
-                "https://tauri.localhost",
-                "tauri://localhost",
-            ):
-                return origin
+            for allowed in _STATIC_ALLOWED_ORIGINS:
+                if raw == allowed:
+                    return allowed
             for prefix in ("http://127.0.0.1:", "http://localhost:"):
-                if origin.startswith(prefix):
-                    port = origin[len(prefix):]
-                    if 1 <= len(port) <= 5 and port.isdigit():
-                        return origin
+                if raw.startswith(prefix):
+                    port_str = raw[len(prefix):]
+                    if 1 <= len(port_str) <= 5 and port_str.isascii() and port_str.isdigit():
+                        port_num = int(port_str)
+                        if 1 <= port_num <= 65535:
+                            return f"{prefix}{port_num}"
             return None
+
+        def _send_cors_headers(self):
+            origin = self._allowed_origin()
+            if origin:
+                safe_origin = origin.replace("\r", "").replace("\n", "")
+                self.send_header("Access-Control-Allow-Origin", safe_origin)
+                self.send_header("Vary", "Origin")
 
         def _reject_foreign_origin(self) -> bool:
             if self.headers.get("Origin") and self._allowed_origin() is None:
@@ -1479,10 +1548,7 @@ def make_handler(hub: StateHub, directory: str):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            origin = self._allowed_origin()
-            if origin:
-                self.send_header("Access-Control-Allow-Origin", origin)
-                self.send_header("Vary", "Origin")
+            self._send_cors_headers()
             self.end_headers()
             self.wfile.write(body)
 
@@ -1490,10 +1556,7 @@ def make_handler(hub: StateHub, directory: str):
             if self._reject_foreign_origin():
                 return
             self.send_response(HTTPStatus.NO_CONTENT)
-            origin = self._allowed_origin()
-            if origin:
-                self.send_header("Access-Control-Allow-Origin", origin)
-                self.send_header("Vary", "Origin")
+            self._send_cors_headers()
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.end_headers()
@@ -1546,10 +1609,7 @@ def make_handler(hub: StateHub, directory: str):
                         self.send_header("Content-Type", "image/png")
                         self.send_header("Content-Length", str(len(data)))
                         self.send_header("Cache-Control", "no-store")
-                        origin = self._allowed_origin()
-                        if origin:
-                            self.send_header("Access-Control-Allow-Origin", origin)
-                            self.send_header("Vary", "Origin")
+                        self._send_cors_headers()
                         self.end_headers()
                         self.wfile.write(data)
                         return
@@ -1698,10 +1758,7 @@ def make_handler(hub: StateHub, directory: str):
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "keep-alive")
-            origin = self._allowed_origin()
-            if origin:
-                self.send_header("Access-Control-Allow-Origin", origin)
-                self.send_header("Vary", "Origin")
+            self._send_cors_headers()
             self.end_headers()
 
             q = hub.subscribe()

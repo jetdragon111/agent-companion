@@ -891,7 +891,7 @@ export class WebGL2RigEngine {
       return { ok: true, variant: variantId };
     } catch (err) {
       this._releaseScratchCanvas();
-      console.warn(`[Engine] Variant '${variantId}' asset unavailable:`, err);
+      console.warn("[Engine] Variant '%s' asset unavailable:", variantId, err);
       return { ok: false, variant: this.currentVariant, reason: "asset_missing", error: err.message };
     }
   }
