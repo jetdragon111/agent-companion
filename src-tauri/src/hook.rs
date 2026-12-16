@@ -198,9 +198,46 @@ fn extract_inline_reply(event: &Value) -> String {
     String::new()
 }
 
+fn is_truthy_error(val: &Value) -> bool {
+    match val {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().map(|x| x != 0.0).unwrap_or(false),
+        Value::String(s) => !s.trim().is_empty(),
+        Value::Array(arr) => arr.iter().any(is_truthy_error),
+        Value::Object(map) => map.values().any(is_truthy_error),
+    }
+}
+
+fn extract_error_text(val: &Value) -> Option<String> {
+    match val {
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() { None } else { Some(t.to_string()) }
+        }
+        Value::Object(map) => {
+            for key in ["message", "error", "detail", "reason", "code"] {
+                if let Some(v) = map.get(key) {
+                    if let Some(s) = extract_error_text(v) {
+                        return Some(s);
+                    }
+                }
+            }
+            if is_truthy_error(val) {
+                Some(val.to_string())
+            } else {
+                None
+            }
+        }
+        v if is_truthy_error(v) => Some(v.to_string()),
+        _ => None,
+    }
+}
+
 fn map_event(event: &Value) -> (Option<Value>, Value) {
     let hook_name = event
         .get("hookEventName")
+        .or_else(|| event.get("hook_event_name"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let transcript_path = resolve_transcript_path(event);
@@ -216,7 +253,11 @@ fn map_event(event: &Value) -> (Option<Value>, Value) {
             json!({}),
         ),
         "PreInvocation" => {
-            let inv = event.get("invocationNum").and_then(|v| v.as_i64()).unwrap_or(0);
+            let inv = event
+                .get("invocationNum")
+                .or_else(|| event.get("invocation_num"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
             (
                 Some(json!({
                     "state": "thinking",
@@ -233,10 +274,14 @@ fn map_event(event: &Value) -> (Option<Value>, Value) {
         "PostToolUse" => {
             let tool_name = event
                 .get("toolCall")
+                .or_else(|| event.get("tool_call"))
                 .and_then(|tc| tc.get("name"))
+                .or_else(|| event.get("toolName"))
+                .or_else(|| event.get("tool_name"))
                 .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
                 .unwrap_or("tool");
-            let has_err = event.get("error").map(|v| !v.is_null()).unwrap_or(false);
+            let has_err = event.get("error").map(is_truthy_error).unwrap_or(false);
             if has_err {
                 (
                     Some(json!({
@@ -282,13 +327,14 @@ fn map_event(event: &Value) -> (Option<Value>, Value) {
         "Stop" => {
             let reason = event
                 .get("terminationReason")
+                .or_else(|| event.get("termination_reason"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("NO_TOOL_CALL");
-            let err_val = event.get("error").filter(|v| !v.is_null());
+            let err_val = event.get("error").filter(|v| is_truthy_error(v));
 
             let payload = if reason == "ERROR" || err_val.is_some() {
                 let detail_str = err_val
-                    .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| Some(v.to_string())))
+                    .and_then(extract_error_text)
                     .unwrap_or_else(|| reason.to_string());
                 let detail: String = detail_str.chars().take(80).collect();
                 json!({
@@ -375,4 +421,79 @@ pub fn run_hook_cli() {
     let out = serde_json::to_string(&hook_response).unwrap_or_else(|_| "{}".to_string());
     let _ = std::io::stdout().write_all(out.as_bytes());
     let _ = std::io::stdout().flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn post_tool_use_ignores_empty_or_falsy_error_fields() {
+        for empty_err in [
+            json!(null),
+            json!(""),
+            json!("   "),
+            json!(false),
+            json!(0),
+            json!({}),
+            json!([]),
+            json!({"message": "", "code": 0}),
+        ] {
+            let ev = json!({
+                "hookEventName": "PostToolUse",
+                "toolCall": { "name": "read_file" },
+                "error": empty_err
+            });
+            let (payload, _) = map_event(&ev);
+            let p = payload.expect("expected bridge payload");
+            assert_eq!(
+                p["state"], "working",
+                "empty/falsy error {empty_err:?} must map to working, not error"
+            );
+            assert_eq!(p["detail"], "read_file");
+        }
+    }
+
+    #[test]
+    fn post_tool_use_detects_real_errors_and_snake_case_fields() {
+        let ev1 = json!({
+            "hookEventName": "PostToolUse",
+            "toolCall": { "name": "read_file" },
+            "error": "ENOENT: file not found"
+        });
+        let (p1, _) = map_event(&ev1);
+        assert_eq!(p1.unwrap()["state"], "error");
+
+        let ev2 = json!({
+            "hook_event_name": "PostToolUse",
+            "tool_call": { "name": "edit_file" },
+            "error": { "message": "Target not found" }
+        });
+        let (p2, _) = map_event(&ev2);
+        let p2 = p2.unwrap();
+        assert_eq!(p2["state"], "error");
+        assert_eq!(p2["detail"], "edit_file error");
+    }
+
+    #[test]
+    fn stop_ignores_empty_error_and_reports_real_error() {
+        let ok_ev = json!({
+            "hookEventName": "Stop",
+            "terminationReason": "NO_TOOL_CALL",
+            "error": ""
+        });
+        let (p_ok, _) = map_event(&ok_ev);
+        let p_ok = p_ok.unwrap();
+        assert!(p_ok.get("sequence").is_some(), "empty error must finish with sequence");
+
+        let err_ev = json!({
+            "hookEventName": "Stop",
+            "terminationReason": "NO_TOOL_CALL",
+            "error": { "message": "Quota exceeded" }
+        });
+        let (p_err, _) = map_event(&err_ev);
+        let p_err = p_err.unwrap();
+        assert_eq!(p_err["state"], "error");
+        assert_eq!(p_err["detail"], "Quota exceeded");
+    }
 }

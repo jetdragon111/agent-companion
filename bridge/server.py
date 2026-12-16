@@ -1668,6 +1668,15 @@ def make_handler(hub: StateHub, directory: str):
                             bubble = new_sents[0]
                         else:
                             fb = str(body.get("fallbackState", "working")).strip().lower()
+                            if fb == "working":
+                                cur = hub.snapshot()
+                                if (
+                                    cur.get("state") == "error"
+                                    and cur.get("source") == "hook:PostToolUse"
+                                    and (time.time() - float(cur.get("updatedAt") or 0.0)) < 2.5
+                                ):
+                                    self._send_json({"ok": True, **cur})
+                                    return
                             state = fb if fb in VALID_STATES else "working"
 
                     payload = hub.set_state(

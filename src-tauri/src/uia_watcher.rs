@@ -798,20 +798,20 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                                         WaitingKind::Choice => "choice",
                                         WaitingKind::Permission => "permission",
                                     };
-                                    if parsed.composer_has_draft {
-                                // User is actively typing in the composer box without a preceding
-                                // `Message input` / `Good response` boundary: skip streaming so
-                                // live user keystrokes never leak into assistant bubbles.
-                                std::thread::sleep(Duration::from_millis(380));
-                                continue;
-                            }
-                            let delta = extract_delta_after_baseline(&parsed.clean_text, &baseline_text);
-                                    let q_src = if delta.is_empty() {
-                                        parsed.clean_text.as_str()
+                                    // If user has live draft text in the composer box without a clear
+                                    // boundary, still enter `waiting` using the safe default prompt
+                                    // instead of leaking user keystrokes or dropping the waiting state.
+                                    let bubble = if parsed.composer_has_draft {
+                                        extract_waiting_question("", kind)
                                     } else {
-                                        delta
+                                        let delta = extract_delta_after_baseline(&parsed.clean_text, &baseline_text);
+                                        let q_src = if delta.is_empty() {
+                                            parsed.clean_text.as_str()
+                                        } else {
+                                            delta
+                                        };
+                                        extract_waiting_question(q_src, kind)
                                     };
-                                    let bubble = extract_waiting_question(q_src, kind);
                                     hub.on_uia_waiting_state(true, detail, &bubble);
                                 }
                             }

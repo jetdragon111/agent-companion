@@ -1145,6 +1145,19 @@ impl StateHub {
                 bubble = bubbles[0].clone();
             } else if let Some(fb) = data.get("fallbackState").and_then(|v| v.as_str()) {
                 if is_valid_state(fb) {
+                    // Do not let `PostInvocation`'s idle fallback immediately clobber an active
+                    // `PostToolUse` error alert before its 2.5s TTL expires.
+                    if fb == "working" {
+                        let preserve_err = {
+                            let g = self.lock_inner();
+                            g.current.state == "error"
+                                && g.current.source == "hook:PostToolUse"
+                                && (now_secs() - g.current.updated_at) < 2.5
+                        };
+                        if preserve_err {
+                            return Ok(self.snapshot());
+                        }
+                    }
                     state = fb.to_string();
                 } else {
                     return Ok(self.snapshot());
@@ -1791,6 +1804,29 @@ mod tests {
             ]
         }));
         assert!(seq_res.is_ok());
+    }
+
+    #[test]
+    fn post_invocation_fallback_preserves_recent_tool_error() {
+        let hub = StateHub::new();
+        let _ = hub
+            .handle_post_json(&json!({
+                "state": "error",
+                "source": "hook:PostToolUse",
+                "detail": "run_command error",
+                "ttl": 2.5,
+                "nextState": "working"
+            }))
+            .expect("error state accepted");
+        let snap = hub
+            .handle_post_json(&json!({
+                "state": "responding",
+                "source": "hook:PostInvocation",
+                "onlyIfNewReply": true,
+                "fallbackState": "working"
+            }))
+            .expect("fallback handled");
+        assert_eq!(snap.state, "error", "recent PostToolUse error must not be immediately clobbered");
     }
 
     #[test]

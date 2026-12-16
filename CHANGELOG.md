@@ -9,6 +9,7 @@ All notable changes to Mecha-Shark Companion are documented in this file.
 - Improved native Windows font sharpness by enabling full horizontal/vertical TrueType hinting (`SmoothHinting`), disabling subpixel binning blur, loading Segoe UI Semibold / Malgun Gothic Bold weights, snapping painted text coordinates to physical pixels, and syncing `ScreenDescriptor.pixels_per_point`.
 - Fixed transparent background click-through in the native overlay by toggling `WS_EX_LAYERED | WS_EX_TRANSPARENT` with `SWP_FRAMECHANGED`, and gated scroll/drag interactions strictly to opaque character pixels and HUD elements.
 - Fixed native drag petting/rubbing cutoffs and input bugs: added Win32 mouse capture (`SetCapture` / `ReleaseCapture`), isolated canvas drags from `egui` overlay hit regions, accumulated high-polling-rate mouse deltas in rub mode, synced live cursor coordinates and modifier keys (`Shift` / `Alt` / `Ctrl`) on unfocused clicks, fixed cursor icon flickering, and debounced preference disk writes.
+- Fixed Antigravity hook false-positive `error` flashes on successful tool calls (`PostToolUse` / `Stop` with empty or falsy `"error"` values), preserved real tool errors against `PostInvocation` fallback, and fixed UIA `waiting` detection when a composer draft is present.
 - Updated `arm_left.png` sprite to remove a stray inner shoulder/bicep edge artifact.
 
 ### Localization, Controls & Documentation

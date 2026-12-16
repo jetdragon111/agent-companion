@@ -93,9 +93,36 @@ def _extract_inline_reply(event: dict) -> str:
     return ""
 
 
+def _has_error(val) -> bool:
+    if val is None or val is False:
+        return False
+    if isinstance(val, (int, float)):
+        return val != 0
+    if isinstance(val, str):
+        return bool(val.strip())
+    if isinstance(val, list):
+        return any(_has_error(v) for v in val)
+    if isinstance(val, dict):
+        return any(_has_error(v) for v in val.values())
+    return bool(val)
+
+
+def _extract_error_text(val) -> str:
+    if isinstance(val, str):
+        return val.strip()
+    if isinstance(val, dict):
+        for key in ("message", "error", "detail", "reason", "code"):
+            if key in val:
+                txt = _extract_error_text(val[key])
+                if txt:
+                    return txt
+        return json.dumps(val, ensure_ascii=False) if _has_error(val) else ""
+    return str(val) if _has_error(val) else ""
+
+
 def map_event(event: dict) -> tuple[dict | None, dict]:
     """Return (bridge_payload_or_None, hook_stdout_json)."""
-    hook_name = str(event.get("hookEventName", ""))
+    hook_name = str(event.get("hookEventName") or event.get("hook_event_name") or "")
     transcript_path = _resolve_transcript_path(event)
     inline_reply = _extract_inline_reply(event)
 
@@ -106,7 +133,7 @@ def map_event(event: dict) -> tuple[dict | None, dict]:
         )
 
     if hook_name == "PreInvocation":
-        inv = event.get("invocationNum", 0)
+        inv = event.get("invocationNum", event.get("invocation_num", 0))
         return (
             {
                 "state": "thinking",
@@ -125,9 +152,15 @@ def map_event(event: dict) -> tuple[dict | None, dict]:
     # and mid-turn `responding` states are detected passively by bridge/server.py's watcher.
 
     if hook_name == "PostToolUse":
-        tool_name = str(event.get("toolCall", {}).get("name", "tool"))
+        tc = event.get("toolCall") or event.get("tool_call") or {}
+        tool_name = str(
+            (tc.get("name") if isinstance(tc, dict) else None)
+            or event.get("toolName")
+            or event.get("tool_name")
+            or "tool"
+        ).strip() or "tool"
         err = event.get("error")
-        if err:
+        if _has_error(err):
             return (
                 {
                     "state": "error",
@@ -169,13 +202,14 @@ def map_event(event: dict) -> tuple[dict | None, dict]:
         return payload, {}
 
     if hook_name == "Stop":
-        reason = str(event.get("terminationReason", "NO_TOOL_CALL"))
+        reason = str(event.get("terminationReason") or event.get("termination_reason") or "NO_TOOL_CALL")
         err = event.get("error")
-        if reason == "ERROR" or err:
+        if reason == "ERROR" or _has_error(err):
+            detail = (_extract_error_text(err) or reason)[:80]
             payload = {
                 "state": "error",
                 "source": "hook:Stop",
-                "detail": str(err or reason)[:80],
+                "detail": detail,
                 "bubble": "작업 중 오류가 발생했습니다.",
                 "ttl": 6.0,
                 "nextState": "idle",
