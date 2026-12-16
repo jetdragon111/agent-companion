@@ -101,31 +101,34 @@ jobs:
             }
           }
 
+      - name: Write GitHub Release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          @'
+          ### Downloads
+          - **`Mecha-Shark-Companion-windows-x64-recommended.zip` (Recommended)**: Native Rust (`wgpu` / DirectX 12) single-process build. Lowest memory usage, no WebView2 required.
+          - **`Mecha-Shark-Companion-windows-x64-webview2-fallback.zip` (Fallback)**: Tauri v2 + WebView2 build. Use only if DirectX 12 is unavailable on your GPU or VM.
+
+          > Portable Windows 10/11 build (unsigned). If Windows SmartScreen appears, click **More info > Run anyway**.
+          '@ | Set-Content -Encoding UTF8 "release_notes.md"
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           draft: false
           prerelease: false
-          generate_release_notes: true
-          body: |
-            ## Mecha-Shark Companion
-
-            ### Downloads
-            - **`Mecha-Shark-Companion-windows-x64-recommended.zip` (Recommended)**: Native Rust (`wgpu` / DirectX 12) single-process build. Lowest memory usage and no WebView2 required.
-            - **`Mecha-Shark-Companion-windows-x64-webview2-fallback.zip` (Fallback / Heavier)**: Tauri v2 + Edge WebView2 build. Use only if DirectX 12 is unavailable on your GPU or VM.
-
-            ### Quick Start
-            1. Extract the ZIP and run `Mecha-Shark-Companion.exe` (Windows 10/11).
-            2. Right-click the system tray icon (or open the HUD with `⚙` / `H`) to switch language (`EN` / `한국어`), skins, camera framing, SFX, or toggle **Unlock Move & Resize**.
-            3. *(Optional)* Enable **Antigravity Global Hook** in the tray menu if you use Antigravity IDE.
-            4. Drag the character to poke/pet, or hold `Shift + Drag` / `Alt + Drag` to move the window.
-
-            > Unsigned open-source build. If Windows SmartScreen appears, click **More info > Run anyway**.
-
-            ### License
-            - Code: MIT (`LICENSE`)
-            - Artwork & icons: CC BY-NC-SA 4.0 (`LICENSE-ASSETS`)
+          generate_release_notes: false
+          body_path: release_notes.md
           files: |
             Mecha-Shark-Companion-windows-x64-recommended.zip
             Mecha-Shark-Companion-windows-x64-webview2-fallback.zip
+
+      - name: Sync release description on tag re-publish
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release edit "${{ github.ref_name }}" --notes-file "release_notes.md"

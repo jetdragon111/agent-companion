@@ -396,22 +396,10 @@ def main():
     arm_r.save(os.path.join(LAYERS_DIR, "arm_right.png"), optimize=True)
     print("[LAYER] arm_right.png (inward axle trimmed)")
 
-    # arm_left (viewer right — mirror trim protruding inward gear & axle pin past pauldron inner rim)
-    arm_l = Image.open(os.path.join(IMG_DIR, "arm_left.png")).convert("RGBA")
-    arm_l = apply_erase_polygons(
-        arm_l,
-        polygons=[
-            [
-                (1170, 495), (1186, 520), (1214, 558), (1238, 598),
-                (1254, 640), (1254, 710), (1242, 768), (1234, 868),
-                (1050, 868), (1050, 495),
-            ]
-        ],
-        feather=1.5,
-    )
-    arm_l = clean_alpha_and_optimize(arm_l)
+    # arm_left (viewer right — source img/arm_left.png already has clean retouched inner shoulder edge)
+    arm_l = clean_alpha_and_optimize(Image.open(os.path.join(IMG_DIR, "arm_left.png")))
     arm_l.save(os.path.join(LAYERS_DIR, "arm_left.png"), optimize=True)
-    print("[LAYER] arm_left.png (inward axle trimmed)")
+    print("[LAYER] arm_left.png")
 
     # neck_collar
     neck = clean_alpha_and_optimize(Image.open(os.path.join(IMG_DIR, "neck_collar.png")))

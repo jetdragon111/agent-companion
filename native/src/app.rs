@@ -4,10 +4,11 @@ use crate::bridge::{spawn_http_bridge, spawn_transcript_watcher, StateHub, Widge
 use crate::hook;
 use crate::manifest::{embedded_manifest_json, embedded_tray_icon_png, Manifest};
 use crate::platform::{
-    self, append_app_log, get_global_cursor_pos, hwnd_from_window, is_autostart_enabled,
-    load_prefs, open_skins_folder, primary_work_area, save_prefs, set_autostart_enabled,
-    set_window_all_desktops, set_window_click_through, spawn_skins_watcher, start_native_resize,
-    UserPrefs, VirtualDesktopProbe,
+    self, any_mouse_button_down, append_app_log, capture_mouse, get_global_cursor_pos,
+    hwnd_from_window, is_autostart_enabled, is_window_capturing_mouse, live_modifier_keys,
+    load_prefs, open_skins_folder, primary_work_area, release_mouse_capture, save_prefs,
+    set_autostart_enabled, set_window_all_desktops, set_window_click_through, spawn_skins_watcher,
+    start_native_resize, UserPrefs, VirtualDesktopProbe,
 };
 use crate::renderer::WgpuRenderer;
 use crate::rig::{HitResult, LayerPose, RigController};
@@ -19,7 +20,7 @@ use crate::ui::{
 use crate::uia_watcher;
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tray_icon::{MouseButton as TrayMouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use winit::application::ApplicationHandler;
@@ -28,7 +29,7 @@ use winit::event::{ElementState, Modifiers, MouseButton, MouseScrollDelta, Windo
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::platform::windows::WindowAttributesExtWindows;
-use winit::window::{CursorIcon, Window, WindowId, WindowLevel};
+use winit::window::{Window, WindowId, WindowLevel};
 
 #[derive(Debug, Clone)]
 pub enum AppEvent {
@@ -163,19 +164,23 @@ fn build_tray(prefs: &UserPrefs, skins: &[ExternalSkin]) -> Option<TrayBundle> {
     })
 }
 
-fn position_bottom_right(window: &Window) {
-    let size = window.outer_size();
+fn position_bottom_right_for_size(window: &Window, phys_w: i32, phys_h: i32) {
     let scale = window.scale_factor().max(0.5);
     let mx = (24.0 * scale).round() as i32;
     let my = (16.0 * scale).round() as i32;
     #[cfg(windows)]
     if let Some((wx, wy, ww, wh)) = primary_work_area() {
-        let px = (wx + ww - size.width as i32 - mx).max(wx);
-        let py = (wy + wh - size.height as i32 - my).max(wy);
+        let px = (wx + ww - phys_w - mx).max(wx);
+        let py = (wy + wh - phys_h - my).max(wy);
         window.set_outer_position(PhysicalPosition::new(px, py));
         return;
     }
     window.set_outer_position(LogicalPosition::new(800.0, 300.0));
+}
+
+fn position_bottom_right(window: &Window) {
+    let size = window.outer_size();
+    position_bottom_right_for_size(window, size.width as i32, size.height as i32);
 }
 
 struct NativeApp {
@@ -192,6 +197,8 @@ struct NativeApp {
     sfx: SfxEngine,
     ui_state: UiState,
     prefs: UserPrefs,
+    prefs_dirty_since: Option<Instant>,
+    last_skins_fp: Arc<Mutex<String>>,
     external_skins: Vec<ExternalSkin>,
     tray: Option<TrayBundle>,
     #[cfg(windows)]
@@ -213,6 +220,8 @@ struct NativeApp {
     modifiers: Modifiers,
     cursor_phys: (f32, f32),
     pointer_down: bool,
+    active_button: Option<MouseButton>,
+    egui_pointer_down: bool,
     drag_mode: Option<DragMode>,
     down_phys: (f32, f32),
     last_phys: (f32, f32),
@@ -220,11 +229,18 @@ struct NativeApp {
     pet_accum_dist: f32,
     pet_accum_dx: f32,
     pet_accum_dy: f32,
+    rub_accum_dist: f32,
+    rub_accum_dx: f32,
+    rub_accum_dy: f32,
     should_exit: bool,
 }
 
 impl NativeApp {
-    fn new(proxy: EventLoopProxy<AppEvent>, hub: Arc<StateHub>) -> Self {
+    fn new(
+        proxy: EventLoopProxy<AppEvent>,
+        hub: Arc<StateHub>,
+        last_skins_fp: Arc<Mutex<String>>,
+    ) -> Self {
         let _ = skins::ensure_user_skins_dir();
         let manifest: Manifest =
             serde_json::from_str(embedded_manifest_json()).expect("valid embedded manifest.json");
@@ -270,6 +286,8 @@ impl NativeApp {
             sfx,
             ui_state,
             prefs,
+            prefs_dirty_since: None,
+            last_skins_fp,
             external_skins,
             tray: None,
             #[cfg(windows)]
@@ -288,6 +306,8 @@ impl NativeApp {
             modifiers: Modifiers::default(),
             cursor_phys: (0.0, 0.0),
             pointer_down: false,
+            active_button: None,
+            egui_pointer_down: false,
             drag_mode: None,
             down_phys: (0.0, 0.0),
             last_phys: (0.0, 0.0),
@@ -295,8 +315,51 @@ impl NativeApp {
             pet_accum_dist: 0.0,
             pet_accum_dx: 0.0,
             pet_accum_dy: 0.0,
+            rub_accum_dist: 0.0,
+            rub_accum_dx: 0.0,
+            rub_accum_dy: 0.0,
             should_exit: false,
         }
+    }
+
+    fn mark_prefs_dirty(&mut self) {
+        self.prefs_dirty_since = Some(Instant::now());
+    }
+
+    fn flush_prefs_if_due(&mut self, now: Instant, force: bool) {
+        if let Some(dirty_at) = self.prefs_dirty_since {
+            if force || now.duration_since(dirty_at) >= Duration::from_millis(250) {
+                self.prefs_dirty_since = None;
+                save_prefs(&self.prefs);
+            }
+        }
+    }
+
+    fn reset_canvas_pointer(&mut self) {
+        let was_down = self.pointer_down;
+        self.pointer_down = false;
+        self.active_button = None;
+        self.drag_mode = None;
+        self.down_hit = None;
+        self.pet_accum_dist = 0.0;
+        self.pet_accum_dx = 0.0;
+        self.pet_accum_dy = 0.0;
+        self.rub_accum_dist = 0.0;
+        self.rub_accum_dx = 0.0;
+        self.rub_accum_dy = 0.0;
+        if was_down && !self.egui_pointer_down {
+            release_mouse_capture();
+        }
+    }
+
+    fn refresh_cursor_phys(&mut self) -> (f32, f32) {
+        #[cfg(windows)]
+        if let (Some(win), Some((gx, gy))) = (self.window.as_ref(), get_global_cursor_pos()) {
+            if let Ok(pos) = win.inner_position() {
+                self.cursor_phys = ((gx - pos.x) as f32, (gy - pos.y) as f32);
+            }
+        }
+        self.cursor_phys
     }
 
     fn bump_activity(&mut self) {
@@ -408,6 +471,9 @@ impl NativeApp {
             self.prefs.active_variant = variant_id.to_string();
             save_prefs(&self.prefs);
             skins::write_active_skin(variant_id);
+            if let Ok(mut fp) = self.last_skins_fp.lock() {
+                *fp = skins::skins_fingerprint();
+            }
         }
     }
 
@@ -476,7 +542,7 @@ impl NativeApp {
         }
     }
 
-    fn edge_resize_direction(&self, phys_x: f32, phys_y: f32) -> Option<(usize, CursorIcon)> {
+    fn edge_resize_direction(&self, phys_x: f32, phys_y: f32) -> Option<(usize, egui::CursorIcon)> {
         if !self.ui_state.move_unlocked {
             return None;
         }
@@ -489,14 +555,14 @@ impl NativeApp {
         let top = phys_y <= edge;
         let bottom = phys_y >= h - edge;
         match (left, right, top, bottom) {
-            (true, _, true, _) => Some((4, CursorIcon::NwResize)),
-            (_, true, true, _) => Some((5, CursorIcon::NeResize)),
-            (true, _, _, true) => Some((7, CursorIcon::SwResize)),
-            (_, true, _, true) => Some((8, CursorIcon::SeResize)),
-            (true, _, _, _) => Some((1, CursorIcon::WResize)),
-            (_, true, _, _) => Some((2, CursorIcon::EResize)),
-            (_, _, true, _) => Some((3, CursorIcon::NResize)),
-            (_, _, _, true) => Some((6, CursorIcon::SResize)),
+            (true, _, true, _) => Some((4, egui::CursorIcon::ResizeNwSe)),
+            (_, true, true, _) => Some((5, egui::CursorIcon::ResizeNeSw)),
+            (true, _, _, true) => Some((7, egui::CursorIcon::ResizeNeSw)),
+            (_, true, _, true) => Some((8, egui::CursorIcon::ResizeNwSe)),
+            (true, _, _, _) => Some((1, egui::CursorIcon::ResizeHorizontal)),
+            (_, true, _, _) => Some((2, egui::CursorIcon::ResizeHorizontal)),
+            (_, _, true, _) => Some((3, egui::CursorIcon::ResizeVertical)),
+            (_, _, _, true) => Some((6, egui::CursorIcon::ResizeVertical)),
             _ => None,
         }
     }
@@ -508,7 +574,12 @@ impl NativeApp {
     }
 
     fn is_interactive_at_phys(&self, phys_x: f32, phys_y: f32) -> bool {
-        if self.ui_state.move_unlocked || self.pointer_down || self.ui_state.backdrop != "transparent" {
+        if self.ui_state.move_unlocked
+            || self.pointer_down
+            || self.egui_pointer_down
+            || self.egui_ctx.egui_is_using_pointer()
+            || self.ui_state.backdrop != "transparent"
+        {
             return true;
         }
         if self.is_over_ui_at_phys(phys_x, phys_y) {
@@ -581,7 +652,7 @@ impl NativeApp {
                 self.sfx.set_volume(v);
                 self.ui_state.sfx_volume = v;
                 self.prefs.sfx_volume = v;
-                save_prefs(&self.prefs);
+                self.mark_prefs_dirty();
             }
             UiAction::SetBackdrop(b) => {
                 self.ui_state.backdrop = b.clone();
@@ -652,20 +723,27 @@ impl NativeApp {
                 }
                 self.prefs.suit_smooth = sm;
                 self.prefs.suit_pattern = pt;
-                save_prefs(&self.prefs);
+                self.mark_prefs_dirty();
             }
             UiAction::StartWindowDrag => {
+                self.egui_pointer_down = false;
+                self.reset_canvas_pointer();
+                release_mouse_capture();
                 if let Some(ref w) = self.window {
                     let _ = w.drag_window();
                 }
             }
             UiAction::StartResizeSe => {
+                self.egui_pointer_down = false;
+                self.reset_canvas_pointer();
+                release_mouse_capture();
                 #[cfg(windows)]
                 if let Some(hwnd) = self.hwnd {
                     start_native_resize(hwnd, 8);
                 }
             }
             UiAction::QuitApp => {
+                self.flush_prefs_if_due(Instant::now(), true);
                 append_app_log("lifecycle.log", "QUIT requested via native HUD/Tray");
                 self.should_exit = true;
             }
@@ -720,10 +798,16 @@ impl NativeApp {
             }
             "reset_pos" => {
                 self.prefs.window_size = None;
+                self.prefs_dirty_since = None;
                 save_prefs(&self.prefs);
                 if let Some(ref w) = self.window {
+                    let scale = w.scale_factor().max(0.5);
                     let _ = w.request_inner_size(LogicalSize::new(420.0, 540.0));
-                    position_bottom_right(w);
+                    position_bottom_right_for_size(
+                        w,
+                        (420.0 * scale).round() as i32,
+                        (540.0 * scale).round() as i32,
+                    );
                 }
             }
             "toggle_autostart" => {
@@ -779,6 +863,7 @@ impl NativeApp {
         let recent = now.duration_since(self.last_interaction) < Duration::from_millis(2500);
         if self.ui_state.hud_open
             || self.pointer_down
+            || self.egui_pointer_down
             || self.ui_state.bubbles.has_visible()
             || active_state
             || cam_settling
@@ -794,7 +879,7 @@ impl NativeApp {
     }
 
     fn poll_global_cursor_and_desktop(&mut self, now: Instant) {
-        let Some(ref win) = self.window else { return };
+        let Some(win) = self.window.clone() else { return };
         let minimized = win.is_minimized().unwrap_or(false);
 
         #[cfg(windows)]
@@ -821,6 +906,16 @@ impl NativeApp {
         }
         self.last_cursor_poll = now;
 
+        // Safety net: if Windows revoked mouse capture and no button is physically pressed, clear stale drag flags
+        #[cfg(windows)]
+        if (self.pointer_down || self.egui_pointer_down) && !any_mouse_button_down() {
+            let captured = self.hwnd.map(is_window_capturing_mouse).unwrap_or(false);
+            if !captured {
+                self.egui_pointer_down = false;
+                self.reset_canvas_pointer();
+            }
+        }
+
         #[cfg(windows)]
         if let Some((gx, gy)) = get_global_cursor_pos() {
             if let Ok(pos) = win.inner_position() {
@@ -832,6 +927,9 @@ impl NativeApp {
                     let hf = sz.height as f32;
                     let scale = win.scale_factor().max(0.5) as f32;
                     let inside = rx >= 0.0 && rx <= wf && ry >= 0.0 && ry <= hf;
+                    if inside || self.pointer_down || self.egui_pointer_down {
+                        self.cursor_phys = (rx, ry);
+                    }
                     let dx = rx - wf * 0.5;
                     let dy = ry - hf * 0.35;
                     let dist = dx.hypot(dy);
@@ -840,6 +938,10 @@ impl NativeApp {
                         dy / (hf * 0.5).max(1.0),
                         dist / scale,
                     );
+                    let pointer_busy = self.ui_state.move_unlocked
+                        || self.pointer_down
+                        || self.egui_pointer_down
+                        || self.egui_ctx.egui_is_using_pointer();
                     let should_ignore = if inside {
                         if self.is_interactive_at_phys(rx, ry) {
                             self.bump_activity();
@@ -848,7 +950,7 @@ impl NativeApp {
                             true
                         }
                     } else {
-                        !(self.ui_state.move_unlocked || self.pointer_down)
+                        !pointer_busy
                     };
                     self.set_click_through_cached(should_ignore);
                 }
@@ -901,9 +1003,62 @@ impl NativeApp {
 
         let raw_input = egui_winit.take_egui_input(win);
         let mut ui_actions = Vec::new();
-        let full_output = self.egui_ctx.run_ui(raw_input, |ctx| {
+        let mut full_output = self.egui_ctx.run_ui(raw_input, |ctx| {
             ui_actions = build_overlay_ui(ctx, &mut self.ui_state, &mut self.rig, &self.external_skins);
         });
+        let canvas_cursor = if self.pointer_down
+            || (!self.egui_pointer_down
+                && !self.egui_ctx.egui_is_using_pointer()
+                && full_output.platform_output.cursor_icon == egui::CursorIcon::Default)
+        {
+            let scale = win.scale_factor() as f32;
+            let lp = egui::Pos2::new(self.cursor_phys.0 / scale, self.cursor_phys.1 / scale);
+            let over_ui = self.ui_state.interactive_rects.iter().any(|r| r.contains(lp));
+            if self.pointer_down || !over_ui {
+                let (px, py) = self.cursor_phys;
+                let edge_icon = if self.ui_state.move_unlocked {
+                    let w = renderer.viewport_w as f32;
+                    let h = renderer.viewport_h as f32;
+                    let edge = 10.0;
+                    let left = px <= edge;
+                    let right = px >= w - edge;
+                    let top = py <= edge;
+                    let bottom = py >= h - edge;
+                    match (left, right, top, bottom) {
+                        (true, _, true, _) | (_, true, _, true) => Some(egui::CursorIcon::ResizeNwSe),
+                        (_, true, true, _) | (true, _, _, true) => Some(egui::CursorIcon::ResizeNeSw),
+                        (true, _, _, _) | (_, true, _, _) => Some(egui::CursorIcon::ResizeHorizontal),
+                        (_, _, true, _) | (_, _, _, true) => Some(egui::CursorIcon::ResizeVertical),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(ic) = edge_icon {
+                    Some(ic)
+                } else if self.ui_state.move_unlocked {
+                    Some(egui::CursorIcon::Move)
+                } else if self.pointer_down {
+                    Some(match self.drag_mode {
+                        Some(DragMode::Pan) => egui::CursorIcon::Grabbing,
+                        _ => egui::CursorIcon::PointingHand,
+                    })
+                } else if self.ui_state.pan_view_mode {
+                    Some(egui::CursorIcon::Grab)
+                } else if renderer.hit_test_point(px, py, &self.poses).is_some() {
+                    Some(egui::CursorIcon::PointingHand)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(ic) = canvas_cursor {
+            full_output.platform_output.cursor_icon = ic;
+        }
         egui_winit.handle_platform_output(win, full_output.platform_output);
         let tris = self.egui_ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
         let screen_desc = egui_wgpu::ScreenDescriptor {
@@ -1012,6 +1167,7 @@ impl ApplicationHandler<AppEvent> for NativeApp {
         if active_var != "standard" {
             let _ = renderer.apply_variant(&active_var, &self.external_skins, false);
         }
+        renderer.update_hierarchy_and_camera(0.0, &self.poses);
 
         let egui_winit = egui_winit::State::new(
             self.egui_ctx.clone(),
@@ -1067,11 +1223,66 @@ impl ApplicationHandler<AppEvent> for NativeApp {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        if let (Some(win), Some(ew)) = (self.window.as_ref(), self.egui_winit.as_mut()) {
-            let resp = ew.on_window_event(win, &event);
-            if resp.consumed {
-                self.bump_activity();
-                return;
+        let is_pointer_event = matches!(
+            event,
+            WindowEvent::CursorMoved { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        );
+
+        // Keep live physical cursor coordinates fresh on press/wheel even right after click-through turns off
+        if matches!(
+            event,
+            WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
+        ) {
+            self.refresh_cursor_phys();
+        }
+
+        // Clean pointer ownership:
+        // - Active canvas drag (`self.pointer_down`) owns ALL pointer events until release so sweeping
+        //   over the gear button, speech bubbles, HUD, or outside window bounds never cuts off petting/rubbing.
+        // - Active egui drag (`self.egui_pointer_down`, e.g. sliders) owns pointer events until release.
+        // - Fresh `MouseInput(Pressed)` only goes to egui when hovering an egui interactive rect so
+        //   character clicks never leave egui thinking the mouse button is held down.
+        let forward_to_egui = if is_pointer_event {
+            if self.pointer_down {
+                false
+            } else if self.egui_pointer_down {
+                true
+            } else if let WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } = event
+            {
+                self.is_over_ui_at_phys(self.cursor_phys.0, self.cursor_phys.1)
+                    || self.egui_ctx.egui_wants_pointer_input()
+            } else {
+                true
+            }
+        } else {
+            true
+        };
+
+        if forward_to_egui {
+            if let (Some(win), Some(ew)) = (self.window.as_ref(), self.egui_winit.as_mut()) {
+                let resp = ew.on_window_event(win, &event);
+                if let WindowEvent::MouseInput { state, .. } = event {
+                    if state == ElementState::Pressed && resp.consumed {
+                        self.egui_pointer_down = true;
+                        if let Some(hwnd) = self.hwnd {
+                            capture_mouse(hwnd);
+                        }
+                    } else if state == ElementState::Released && self.egui_pointer_down {
+                        self.egui_pointer_down = false;
+                        release_mouse_capture();
+                        self.bump_activity();
+                        return;
+                    }
+                }
+                if resp.consumed || (is_pointer_event && self.egui_pointer_down) {
+                    self.bump_activity();
+                    return;
+                }
             }
         }
 
@@ -1089,7 +1300,7 @@ impl ApplicationHandler<AppEvent> for NativeApp {
                     let lh = (size.height as f64 / scale).round() as u32;
                     if lw >= 180 && lh >= 220 {
                         self.prefs.window_size = Some([lw, lh]);
-                        save_prefs(&self.prefs);
+                        self.mark_prefs_dirty();
                     }
                 }
             }
@@ -1097,12 +1308,14 @@ impl ApplicationHandler<AppEvent> for NativeApp {
                 self.modifiers = m;
             }
             WindowEvent::Focused(false) => {
-                self.pointer_down = false;
-                self.drag_mode = None;
-                self.down_hit = None;
+                self.egui_pointer_down = false;
+                self.reset_canvas_pointer();
+                release_mouse_capture();
             }
             WindowEvent::CursorLeft { .. } => {
-                self.rig.pointer_active = false;
+                if !self.pointer_down {
+                    self.rig.pointer_active = false;
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let px = position.x as f32;
@@ -1114,23 +1327,15 @@ impl ApplicationHandler<AppEvent> for NativeApp {
                     return;
                 }
 
-                if let Some(ref w) = self.window {
-                    if let Some((_, icon)) = self.edge_resize_direction(px, py) {
-                        w.set_cursor(icon);
-                    } else if !self.pointer_down {
-                        let hovered = self
-                            .renderer
-                            .as_ref()
-                            .and_then(|r| r.hit_test_point(px, py, &self.poses))
-                            .is_some();
-                        w.set_cursor(if hovered { CursorIcon::Pointer } else { CursorIcon::Default });
-                        if hovered {
-                            self.bump_activity();
-                        }
-                    }
-                }
-
                 if !self.pointer_down {
+                    let hovered = self
+                        .renderer
+                        .as_ref()
+                        .and_then(|r| r.hit_test_point(px, py, &self.poses))
+                        .is_some();
+                    if hovered {
+                        self.bump_activity();
+                    }
                     return;
                 }
                 self.bump_activity();
@@ -1176,10 +1381,22 @@ impl ApplicationHandler<AppEvent> for NativeApp {
                         }
                     }
                     Some(DragMode::Rub) => {
-                        if dx_px.hypot(dy_px) >= 2.0 {
-                            if let Some(h) = self.renderer.as_ref().and_then(|r| r.hit_test_point(px, py, &self.poses)) {
-                                self.rig.handle_rub(&h, dx_px, dy_px);
+                        // Accumulate deltas across high-polling-rate (125-1000 Hz) WM_MOUSEMOVE events
+                        // so gentle rubbing never loses sub-2px steps.
+                        self.rub_accum_dist += dx_px.hypot(dy_px);
+                        self.rub_accum_dx += dx_px;
+                        self.rub_accum_dy += dy_px;
+                        if self.rub_accum_dist >= 2.0 {
+                            if let Some(h) = self
+                                .renderer
+                                .as_ref()
+                                .and_then(|r| r.hit_test_point(px, py, &self.poses))
+                            {
+                                self.rig.handle_rub(&h, self.rub_accum_dx, self.rub_accum_dy);
                             }
+                            self.rub_accum_dist = 0.0;
+                            self.rub_accum_dx = 0.0;
+                            self.rub_accum_dy = 0.0;
                         }
                     }
                     Some(DragMode::Pan) => {
@@ -1187,8 +1404,12 @@ impl ApplicationHandler<AppEvent> for NativeApp {
                             let dnx = (px - self.last_phys.0) / (r.viewport_w.max(1) as f32);
                             let dny = (py - self.last_phys.1) / (r.viewport_h.max(1) as f32);
                             r.pan_camera(dnx * 0.9, dny * 0.9);
-                            self.prefs.custom_camera = Some([r.camera_target.center_x, r.camera_target.center_y, r.camera_target.zoom]);
-                            save_prefs(&self.prefs);
+                            self.prefs.custom_camera = Some([
+                                r.camera_target.center_x,
+                                r.camera_target.center_y,
+                                r.camera_target.zoom,
+                            ]);
+                            self.mark_prefs_dirty();
                         }
                     }
                     _ => {}
@@ -1205,19 +1426,24 @@ impl ApplicationHandler<AppEvent> for NativeApp {
                         return;
                     }
                     self.bump_activity();
-                    let ctrl = self.modifiers.state().control_key();
-                    let shift = self.modifiers.state().shift_key();
-                    let alt = self.modifiers.state().alt_key();
+                    let (live_ctrl, live_shift, live_alt) = live_modifier_keys();
+                    let ctrl = self.modifiers.state().control_key() || live_ctrl;
+                    let shift = self.modifiers.state().shift_key() || live_shift;
+                    let alt = self.modifiers.state().alt_key() || live_alt;
 
                     if button == MouseButton::Right
                         || button == MouseButton::Middle
                         || (button == MouseButton::Left && (ctrl || self.ui_state.pan_view_mode))
                     {
                         self.pointer_down = true;
+                        self.active_button = Some(button);
                         self.down_phys = (px, py);
                         self.last_phys = (px, py);
                         self.down_hit = None;
                         self.drag_mode = Some(DragMode::Pan);
+                        if let Some(hwnd) = self.hwnd {
+                            capture_mouse(hwnd);
+                        }
                         return;
                     }
                     if button != MouseButton::Left {
@@ -1238,27 +1464,36 @@ impl ApplicationHandler<AppEvent> for NativeApp {
                     }
 
                     self.pointer_down = true;
+                    self.active_button = Some(button);
                     self.down_phys = (px, py);
                     self.last_phys = (px, py);
                     self.pet_accum_dist = 0.0;
                     self.pet_accum_dx = 0.0;
                     self.pet_accum_dy = 0.0;
+                    self.rub_accum_dist = 0.0;
+                    self.rub_accum_dx = 0.0;
+                    self.rub_accum_dy = 0.0;
                     self.down_hit = self.renderer.as_ref().and_then(|r| r.hit_test_point(px, py, &self.poses));
                     self.drag_mode = Some(if self.down_hit.is_some() { DragMode::Poke } else { DragMode::Pan });
+                    if let Some(hwnd) = self.hwnd {
+                        capture_mouse(hwnd);
+                    }
                 } else {
-                    if self.pointer_down && self.drag_mode == Some(DragMode::Poke) {
-                        if let Some(ref hit) = self.down_hit {
-                            let scale = self.window.as_ref().map(|w| w.scale_factor() as f32).unwrap_or(1.0);
-                            let dx = (px - self.down_phys.0) / scale;
-                            let dy = (py - self.down_phys.1) / scale;
-                            if dx.hypot(dy) <= 7.0 {
-                                self.rig.handle_poke(hit, dx, dy);
+                    if self.pointer_down
+                        && (self.active_button.is_none() || self.active_button == Some(button))
+                    {
+                        if self.drag_mode == Some(DragMode::Poke) {
+                            if let Some(ref hit) = self.down_hit {
+                                let scale = self.window.as_ref().map(|w| w.scale_factor() as f32).unwrap_or(1.0);
+                                let dx = (px - self.down_phys.0) / scale;
+                                let dy = (py - self.down_phys.1) / scale;
+                                if dx.hypot(dy) <= 7.0 {
+                                    self.rig.handle_poke(hit, dx, dy);
+                                }
                             }
                         }
+                        self.reset_canvas_pointer();
                     }
-                    self.pointer_down = false;
-                    self.drag_mode = None;
-                    self.down_hit = None;
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -1277,7 +1512,7 @@ impl ApplicationHandler<AppEvent> for NativeApp {
                 if let Some(r) = self.renderer.as_mut() {
                     r.zoom_camera(if dy > 0.0 { 1.12 } else { 0.89 });
                     self.prefs.custom_camera = Some([r.camera_target.center_x, r.camera_target.center_y, r.camera_target.zoom]);
-                    save_prefs(&self.prefs);
+                    self.mark_prefs_dirty();
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -1293,6 +1528,10 @@ impl ApplicationHandler<AppEvent> for NativeApp {
                         self.ui_state.pan_view_mode = false;
                     }
                     Key::Character(ref s) => {
+                        let mods = self.modifiers.state();
+                        if mods.control_key() || mods.alt_key() || mods.super_key() {
+                            return;
+                        }
                         let c = s.as_str();
                         if c.eq_ignore_ascii_case("h") {
                             self.ui_state.hud_open = !self.ui_state.hud_open;
@@ -1314,16 +1553,19 @@ impl ApplicationHandler<AppEvent> for NativeApp {
         }
 
         if self.should_exit {
+            self.flush_prefs_if_due(Instant::now(), true);
             event_loop.exit();
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.should_exit {
+            self.flush_prefs_if_due(Instant::now(), true);
             event_loop.exit();
             return;
         }
         let now = Instant::now();
+        self.flush_prefs_if_due(now, false);
         self.poll_global_cursor_and_desktop(now);
 
         if !self.desktop_visible {
@@ -1405,13 +1647,15 @@ pub fn run_native_app() {
     });
 
     // OS-native skin folder watcher (0% idle CPU)
+    let last_skins_fp = Arc::new(Mutex::new(String::new()));
     let skins_proxy = proxy.clone();
-    spawn_skins_watcher(move |act| {
+    spawn_skins_watcher(Arc::clone(&last_skins_fp), move |act| {
         let _ = skins_proxy.send_event(AppEvent::SkinsChanged(act));
     });
 
-    let mut app = NativeApp::new(proxy, hub);
+    let mut app = NativeApp::new(proxy, hub, last_skins_fp);
     let _ = event_loop.run_app(&mut app);
+    app.flush_prefs_if_due(Instant::now(), true);
     append_app_log("lifecycle.log", "EXIT Mecha-Shark Companion (Native wgpu)");
     drop(rt);
 }

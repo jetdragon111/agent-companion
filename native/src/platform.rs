@@ -233,6 +233,78 @@ pub fn get_global_cursor_pos() -> Option<(i32, i32)> {
 }
 
 #[cfg(windows)]
+pub fn capture_mouse(hwnd_raw: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetCapture;
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe {
+        let _ = SetCapture(hwnd);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn capture_mouse(_hwnd_raw: isize) {}
+
+#[cfg(windows)]
+pub fn release_mouse_capture() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+    unsafe {
+        let _ = ReleaseCapture();
+    }
+}
+
+#[cfg(not(windows))]
+pub fn release_mouse_capture() {}
+
+#[cfg(windows)]
+pub fn is_window_capturing_mouse(hwnd_raw: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe { GetCapture() == hwnd }
+}
+
+#[cfg(not(windows))]
+pub fn is_window_capturing_mouse(_hwnd_raw: isize) -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn any_mouse_button_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+    };
+    unsafe {
+        (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0
+            || (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0
+            || (GetAsyncKeyState(VK_MBUTTON.0 as i32) as u16 & 0x8000) != 0
+    }
+}
+
+#[cfg(not(windows))]
+pub fn any_mouse_button_down() -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn live_modifier_keys() -> (bool, bool, bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+    };
+    unsafe {
+        let ctrl = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+        let shift = (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+        let alt = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
+        (ctrl, shift, alt)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn live_modifier_keys() -> (bool, bool, bool) {
+    (false, false, false)
+}
+
+#[cfg(windows)]
 pub fn start_native_resize(hwnd_raw: isize, wmsz: usize) {
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
@@ -418,17 +490,30 @@ pub fn open_skins_folder() {
 }
 
 /// Spawn OS-native directory change watcher (`FindFirstChangeNotificationW`, 0% idle CPU).
-pub fn spawn_skins_watcher<F>(on_changed: F)
+pub fn spawn_skins_watcher<F>(last_skins_fp: std::sync::Arc<std::sync::Mutex<String>>, on_changed: F)
 where
     F: Fn(Option<String>) + Send + 'static,
 {
     std::thread::spawn(move || {
-        let mut last_fp = skins::skins_fingerprint();
+        {
+            let initial = skins::skins_fingerprint();
+            if let Ok(mut guard) = last_skins_fp.lock() {
+                *guard = initial;
+            }
+        }
 
-        let mut check_and_fire = || {
+        let check_and_fire = || {
             let fp = skins::skins_fingerprint();
-            if fp != last_fp {
-                last_fp = fp;
+            let changed = {
+                let mut guard = last_skins_fp.lock().unwrap_or_else(|e| e.into_inner());
+                if *guard != fp {
+                    *guard = fp;
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
                 on_changed(skins::read_active_skin());
             }
         };

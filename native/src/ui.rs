@@ -1367,10 +1367,10 @@ pub fn build_overlay_ui(
         ui_state.interactive_rects.push(pill_area.response.rect.expand(3.0));
 
         // Right-side scrollable HUD panel (stretches dynamically from top: 56px to bottom: 14px)
-        let panel_outer_w = (screen.width() - 28.0).clamp(236.0, 286.0);
+        let panel_outer_w = (screen.width() - 28.0).min(286.0).max(152.0);
         let pad_x = 14i8;
         let pad_y = 14i8;
-        let panel_inner_w = (panel_outer_w - (pad_x as f32 * 2.0)).max(200.0);
+        let panel_inner_w = (panel_outer_w - (pad_x as f32 * 2.0)).max(124.0);
         let panel_outer_h = (screen.height() - 56.0 - 14.0).max(168.0);
         let scroll_h = (panel_outer_h - (pad_y as f32 * 2.0)).max(140.0);
         let panel_pos = Pos2::new(
@@ -1976,7 +1976,7 @@ pub fn build_overlay_ui(
                                         let tl_txt = rig
                                             .overrides
                                             .head_tilt
-                                            .map(|v| format!("{v:.3}"))
+                                            .map(|v| format!("{:.1}°", v * 57.29578))
                                             .unwrap_or_else(|| "auto".to_string());
                                         if labeled_slider(
                                             ui,
