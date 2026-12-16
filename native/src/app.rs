@@ -695,11 +695,12 @@ impl NativeApp {
             UiAction::ToggleHeat(tier) => {
                 if self.rig.overheat_tier == tier {
                     self.rig.simulate_work_time(0.0);
+                    self.hub.reset_work_clock();
                 } else {
-                    self.rig.simulate_work_time(if tier == 1 { 620.0 } else { 1860.0 });
-                    if matches!(self.rig.state_name.as_str(), "error" | "drowsy" | "sleeping") {
+                    if !matches!(self.rig.state_name.as_str(), "thinking" | "working") {
                         self.apply_state("working", "", "", false, &[]);
                     }
+                    self.rig.simulate_work_time(if tier == 1 { 620.0 } else { 1860.0 });
                 }
             }
             UiAction::AutoResetOverrides => {

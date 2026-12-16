@@ -845,11 +845,14 @@
         statusDetail.textContent = detail ? `· ${detail}` : "";
       }
 
+      let syncCompanionTestUi = () => {};
+
       function applyState(key, detail = "", bubble = "", forceEffects = false, bubbles = null) {
         if (!manifest.states[key]) return;
         bumpRenderActivity();
         rig.setState(key, { forceEffects });
         syncStateBadgeUi(key, detail);
+        syncCompanionTestUi();
         const col = rgbToCss(manifest.states[key].eyeColor);
 
         const bubbleList =
@@ -1072,21 +1075,21 @@
       const btnTestHeat2 = document.getElementById("btnTestHeat2");
       const btnTestBubble = document.getElementById("btnTestBubble");
 
-      function syncCompanionTestUi() {
+      syncCompanionTestUi = () => {
         const isResting = rig.stateName === "drowsy" || rig.stateName === "sleeping";
         btnTestHeat1.classList.toggle("active", !isResting && rig.overheatTier === 1);
         btnTestHeat2.classList.toggle("active", !isResting && rig.overheatTier === 2);
-      }
+      };
 
       btnTestHeat1.addEventListener("click", () => {
         const active = btnTestHeat1.classList.contains("active");
         if (active) {
           rig.simulateWorkTime(0);
         } else {
-          rig.simulateWorkTime(620);
-          if (rig.stateName === "error" || rig.stateName === "drowsy" || rig.stateName === "sleeping") {
+          if (rig.stateName !== "thinking" && rig.stateName !== "working") {
             applyState("working");
           }
+          rig.simulateWorkTime(620);
         }
         syncCompanionTestUi();
       });
@@ -1096,10 +1099,10 @@
         if (active) {
           rig.simulateWorkTime(0);
         } else {
-          rig.simulateWorkTime(1860);
-          if (rig.stateName === "error" || rig.stateName === "drowsy" || rig.stateName === "sleeping") {
+          if (rig.stateName !== "thinking" && rig.stateName !== "working") {
             applyState("working");
           }
+          rig.simulateWorkTime(1860);
         }
         syncCompanionTestUi();
       });

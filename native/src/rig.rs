@@ -455,6 +455,7 @@ impl RigController {
         }
 
         if !changed && !force_effects {
+            self.compute_overheat_and_blush();
             return;
         }
 
@@ -494,6 +495,7 @@ impl RigController {
             "responding" => self.emit_sfx("state_responding", false),
             _ => {}
         }
+        self.compute_overheat_and_blush();
     }
 
     pub fn set_pointer_normalized(&mut self, nx: f32, ny: f32, dist_norm: Option<f32>) {
@@ -530,6 +532,42 @@ impl RigController {
         } else {
             self.overload = 0.0;
         }
+        self.compute_overheat_and_blush();
+    }
+
+    fn compute_overheat_and_blush(&mut self) -> f32 {
+        if self.state_name == "error" {
+            self.overheat_tier = 3;
+            self.overheat_vfx_scale = 1.0;
+            0.0
+        } else if self.sleepy_factor > 0.35
+            || matches!(self.state_name.as_str(), "drowsy" | "sleeping")
+        {
+            self.overheat_tier = 0;
+            self.overheat_vfx_scale = 1.0;
+            0.0
+        } else {
+            let is_active_work = matches!(self.state_name.as_str(), "thinking" | "working");
+            let work_tier = if !is_active_work {
+                0
+            } else if self.cumulative_work_sec >= 1800.0 {
+                2
+            } else if self.cumulative_work_sec >= 600.0 {
+                1
+            } else {
+                0
+            };
+            let meter_tier = if self.overload >= 78.0 {
+                2
+            } else if self.overload >= 40.0 {
+                1
+            } else {
+                0
+            };
+            self.overheat_tier = work_tier.max(meter_tier);
+            self.overheat_vfx_scale = if meter_tier > work_tier { 0.5 } else { 1.0 };
+            smoothstep(20.0, 82.0, self.overload) * 0.85
+        }
     }
 
     pub fn sync_server_work_time(&mut self, sec: f32) {
@@ -545,7 +583,13 @@ impl RigController {
         }
         if matches!(self.state_name.as_str(), "idle" | "drowsy" | "sleeping") {
             self.idle_elapsed += dt;
-            self.cumulative_work_sec = (self.cumulative_work_sec - dt * 0.35).max(0.0);
+            if self.idle_elapsed >= 300.0
+                || matches!(self.state_name.as_str(), "drowsy" | "sleeping")
+            {
+                self.cumulative_work_sec = 0.0;
+            } else {
+                self.cumulative_work_sec = (self.cumulative_work_sec - dt * 2.0).max(0.0);
+            }
         } else if matches!(self.state_name.as_str(), "thinking" | "working") {
             self.idle_elapsed = 0.0;
             self.cumulative_work_sec += dt;
@@ -1127,32 +1171,7 @@ impl RigController {
         };
         self.sleepy_factor = lerp(self.sleepy_factor, target_sleepy, 1.0 - (-1.5 * safe_dt).exp());
 
-        let mut target_blush = 0.0;
-        if self.state_name == "error" {
-            self.overheat_tier = 3;
-            self.overheat_vfx_scale = 1.0;
-        } else if self.sleepy_factor > 0.35 {
-            self.overheat_tier = 0;
-            self.overheat_vfx_scale = 1.0;
-        } else {
-            let work_tier = if self.cumulative_work_sec >= 1800.0 {
-                2
-            } else if self.cumulative_work_sec >= 600.0 {
-                1
-            } else {
-                0
-            };
-            let meter_tier = if self.overload >= 78.0 {
-                2
-            } else if self.overload >= 40.0 {
-                1
-            } else {
-                0
-            };
-            self.overheat_tier = work_tier.max(meter_tier);
-            self.overheat_vfx_scale = if meter_tier > work_tier { 0.5 } else { 1.0 };
-            target_blush = smoothstep(20.0, 82.0, self.overload) * 0.85;
-        }
+        let target_blush = self.compute_overheat_and_blush();
         self.blush_factor = lerp(self.blush_factor, target_blush, 1.0 - (-5.0 * safe_dt).exp());
 
         let mut react_strength = 0.0;
@@ -1567,5 +1586,73 @@ impl RigController {
             happiness: self.happiness,
         };
         self.vfx.update(safe_dt, &vfx_ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::embedded_manifest_json;
+
+    fn make_rig() -> (RigController, HashMap<String, LayerPose>) {
+        let manifest: Manifest =
+            serde_json::from_str(embedded_manifest_json()).expect("valid embedded manifest");
+        let mut poses = HashMap::new();
+        for l in &manifest.layers {
+            poses.insert(l.id.clone(), LayerPose::default());
+        }
+        (RigController::new(manifest), poses)
+    }
+
+    #[test]
+    fn work_overheat_stops_when_returning_to_done_or_idle() {
+        let (mut rig, mut poses) = make_rig();
+        rig.set_state("working", false);
+        rig.simulate_work_time(1860.0);
+        rig.update(0.05, 0.05, None, &mut poses);
+        assert_eq!(rig.overheat_tier, 2);
+
+        // Transitioning to done/idle must immediately stop work overheat tier
+        rig.set_state("done", false);
+        assert_eq!(rig.overheat_tier, 0);
+        rig.update(0.05, 0.05, None, &mut poses);
+        assert_eq!(rig.overheat_tier, 0);
+
+        rig.set_state("idle", false);
+        assert_eq!(rig.overheat_tier, 0);
+        for _ in 0..60 {
+            rig.update(0.05, 0.05, None, &mut poses);
+        }
+        assert_eq!(rig.overheat_tier, 0);
+        assert!(rig.vfx.is_empty(), "overheat particles must clear in idle");
+    }
+
+    #[test]
+    fn body_overload_still_works_in_idle_and_error_is_tier3() {
+        let (mut rig, mut poses) = make_rig();
+        rig.set_state("idle", false);
+        rig.overload = 80.0;
+        rig.overload_hold_timer = 2.0;
+        rig.update(0.05, 0.05, None, &mut poses);
+        assert_eq!(rig.overheat_tier, 2);
+        assert!((rig.overheat_vfx_scale - 0.5).abs() < 1e-4);
+
+        rig.set_state("error", false);
+        rig.update(0.05, 0.05, None, &mut poses);
+        assert_eq!(rig.overheat_tier, 3);
+    }
+
+    #[test]
+    fn idle_cools_work_time_and_resets_at_drowsy_threshold() {
+        let (mut rig, _poses) = make_rig();
+        rig.set_state("working", false);
+        rig.simulate_work_time(700.0);
+        rig.set_state("idle", false);
+
+        rig.advance_wall_clock(60.0);
+        assert!((rig.cumulative_work_sec - 580.0).abs() < 0.1);
+
+        rig.advance_wall_clock(240.0);
+        assert_eq!(rig.cumulative_work_sec, 0.0);
     }
 }

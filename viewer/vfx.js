@@ -579,6 +579,8 @@ export class WebGL2ParticleVFX {
         const vent = vents[Math.floor(Math.random() * vents.length)];
         this._spawnSmoke(vent[0], vent[1], overheatTier, effScale);
       }
+    } else {
+      this.emitAccum.smoke = 0;
     }
 
     // Much lower-density dark smoke drifting out of the mouth during `error`
@@ -589,6 +591,8 @@ export class WebGL2ParticleVFX {
         const vent = mouthVents[Math.floor(Math.random() * mouthVents.length)];
         this._spawnMouthSmoke(vent[0], vent[1]);
       }
+    } else {
+      this.emitAccum.mouthSmoke = 0;
     }
 
     if (overheatTier >= 2) {
@@ -603,6 +607,8 @@ export class WebGL2ParticleVFX {
           this._spawnSpark(vent[0], vent[1], overheatTier, effScale);
         }
       }
+    } else {
+      this.emitAccum.spark = 0;
     }
 
     // 2. Working holographic data ticks

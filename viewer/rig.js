@@ -317,7 +317,10 @@ export class MechaSharkRig {
       this.sleepyFactor = 0;
     }
 
-    if (!changed && !opts.forceEffects) return;
+    if (!changed && !opts.forceEffects) {
+      this._computeOverheatAndBlush();
+      return;
+    }
 
     // Tactile entry impulses, VFX bursts & SFX cues
     if (name === "error") {
@@ -354,6 +357,7 @@ export class MechaSharkRig {
     } else if (name === "responding") {
       this.onSfx("state_responding", { happiness: this._happiness });
     }
+    this._computeOverheatAndBlush();
   }
 
   /**
@@ -800,6 +804,32 @@ export class MechaSharkRig {
     } else {
       this._overload = 0;
     }
+    this._computeOverheatAndBlush();
+  }
+
+  _computeOverheatAndBlush() {
+    if (this.stateName === "error") {
+      this.overheatTier = 3;
+      this.overheatVfxScale = 1.0;
+      return 0.0;
+    }
+    if (this.sleepyFactor > 0.35 || this.stateName === "drowsy" || this.stateName === "sleeping") {
+      this.overheatTier = 0;
+      this.overheatVfxScale = 1.0;
+      return 0.0;
+    }
+    const isActiveWork = this.stateName === "thinking" || this.stateName === "working";
+    const workTier = !isActiveWork
+      ? 0
+      : this.cumulativeWorkSec >= 1800
+      ? 2
+      : this.cumulativeWorkSec >= 600
+      ? 1
+      : 0;
+    const meterTier = this._overload >= 78 ? 2 : this._overload >= 40 ? 1 : 0;
+    this.overheatTier = Math.max(workTier, meterTier);
+    this.overheatVfxScale = meterTier > workTier ? 0.5 : 1.0;
+    return smoothstep(20, 82, this._overload) * 0.85;
   }
 
   /** Sync real wall-clock active work seconds reported by bridge/server.py (survives reloads/hidden tabs). */
@@ -816,7 +846,11 @@ export class MechaSharkRig {
     if (dt <= 0) return;
     if (this.stateName === "idle" || this.stateName === "drowsy" || this.stateName === "sleeping") {
       this.idleElapsed += dt;
-      this.cumulativeWorkSec = Math.max(0, this.cumulativeWorkSec - dt * 0.35);
+      if (this.idleElapsed >= 300 || this.stateName === "drowsy" || this.stateName === "sleeping") {
+        this.cumulativeWorkSec = 0;
+      } else {
+        this.cumulativeWorkSec = Math.max(0, this.cumulativeWorkSec - dt * 2.0);
+      }
     } else if (this.stateName === "thinking" || this.stateName === "working") {
       this.idleElapsed = 0;
       this.cumulativeWorkSec += dt;
@@ -973,22 +1007,9 @@ export class MechaSharkRig {
 
     // Overheat tier & body-interaction blush calculation:
     //   error state ONLY -> Tier 3 (strongest smoke + sparks, no blush)
-    //   workTier: >= 10 min (600s) -> Tier 1, >= 30 min (1800s) -> Tier 2 (full 1.0 VFX intensity)
+    //   workTier (active thinking/working ONLY): >= 10 min (600s) -> Tier 1, >= 30 min (1800s) -> Tier 2
     //   meterTier: >= 40 -> Tier 1, >= 78 -> Tier 2 (50% VFX intensity + subtle rosy cheek blush!)
-    let targetBlush = 0.0;
-    if (this.stateName === "error") {
-      this.overheatTier = 3;
-      this.overheatVfxScale = 1.0;
-    } else if (this.sleepyFactor > 0.35) {
-      this.overheatTier = 0;
-      this.overheatVfxScale = 1.0;
-    } else {
-      const workTier = this.cumulativeWorkSec >= 1800 ? 2 : this.cumulativeWorkSec >= 600 ? 1 : 0;
-      const meterTier = this._overload >= 78 ? 2 : this._overload >= 40 ? 1 : 0;
-      this.overheatTier = Math.max(workTier, meterTier);
-      this.overheatVfxScale = meterTier > workTier ? 0.5 : 1.0;
-      targetBlush = smoothstep(20, 82, this._overload) * 0.85;
-    }
+    const targetBlush = this._computeOverheatAndBlush();
     this.blushFactor = lerp(this.blushFactor, targetBlush, 1 - Math.exp(-5.0 * safeDt));
 
     // Decay transient reaction overlay

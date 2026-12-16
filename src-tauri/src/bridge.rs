@@ -353,6 +353,7 @@ struct InnerState {
     timer_gen: u64,
     started_at: f64,
     work_sec: f64,
+    idle_sec: f64,
     work_last_ts: f64,
     last_reply_key: Option<String>,
     turn_start_reply_key: Option<String>,
@@ -393,6 +394,7 @@ impl StateHub {
                 timer_gen: 0,
                 started_at: now,
                 work_sec: 0.0,
+                idle_sec: 0.0,
                 work_last_ts: now,
                 last_reply_key: init_key.clone(),
                 turn_start_reply_key: init_key,
@@ -501,12 +503,23 @@ impl StateHub {
         g.work_last_ts = now;
         let prev = g.current.state.as_str();
         if prev == "thinking" || prev == "working" {
+            g.idle_sec = 0.0;
             g.work_sec += elapsed;
         } else if prev == "idle" || prev == "drowsy" || prev == "sleeping" {
-            g.work_sec = (g.work_sec - elapsed * 0.35).max(0.0);
+            g.idle_sec += elapsed;
+            if g.idle_sec >= 300.0 || prev == "drowsy" || prev == "sleeping" {
+                g.work_sec = 0.0;
+            } else {
+                g.work_sec = (g.work_sec - elapsed * 2.0).max(0.0);
+            }
+        } else {
+            g.idle_sec = 0.0;
         }
         if next_state == Some("done") && prev != "done" {
             g.work_sec = (g.work_sec - 45.0).max(0.0);
+        } else if matches!(next_state, Some("drowsy" | "sleeping")) {
+            g.idle_sec = g.idle_sec.max(300.0);
+            g.work_sec = 0.0;
         }
     }
 
@@ -1837,5 +1850,21 @@ mod tests {
         assert!(allowed_cors_origin(Some("http://localhost:80@evil.example")).is_none());
         assert!(allowed_cors_origin(Some("http://localhost.evil.example")).is_none());
         assert!(allowed_cors_origin(Some("https://evil.example")).is_none());
+    }
+
+    #[test]
+    fn work_clock_cools_in_idle_and_resets_after_drowsy_rest() {
+        let hub = StateHub::new();
+        {
+            let mut g = hub.lock_inner();
+            g.current.state = "idle".to_string();
+            g.work_sec = 1200.0;
+            g.idle_sec = 0.0;
+            let base = g.work_last_ts;
+            StateHub::advance_work_clock(&mut g, base + 60.0, None);
+            assert!((g.work_sec - 1080.0).abs() < 0.01);
+            StateHub::advance_work_clock(&mut g, base + 305.0, Some("thinking"));
+            assert_eq!(g.work_sec, 0.0);
+        }
     }
 }

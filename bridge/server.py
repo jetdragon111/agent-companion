@@ -268,6 +268,7 @@ class StateHub:
         self._timer_gen = 0
         self._started_at = time.time()
         self._work_sec = 0.0
+        self._idle_sec = 0.0
         self._work_last_ts = self._started_at
         init_key, _ = extract_latest_reply_info()
         self._last_reply_key: str | None = init_key
@@ -297,11 +298,21 @@ class StateHub:
         self._work_last_ts = now
         prev_state = self._current.get("state", "idle")
         if prev_state in ("thinking", "working"):
+            self._idle_sec = 0.0
             self._work_sec += elapsed
         elif prev_state in ("idle", "drowsy", "sleeping"):
-            self._work_sec = max(0.0, self._work_sec - elapsed * 0.35)
+            self._idle_sec += elapsed
+            if self._idle_sec >= 300.0 or prev_state in ("drowsy", "sleeping"):
+                self._work_sec = 0.0
+            else:
+                self._work_sec = max(0.0, self._work_sec - elapsed * 2.0)
+        else:
+            self._idle_sec = 0.0
         if next_state == "done" and prev_state != "done":
             self._work_sec = max(0.0, self._work_sec - 45.0)
+        elif next_state in ("drowsy", "sleeping"):
+            self._idle_sec = max(self._idle_sec, 300.0)
+            self._work_sec = 0.0
 
     def snapshot(self) -> dict:
         with self._lock:

@@ -451,6 +451,8 @@ impl VfxSystem {
                     self.spawn_smoke(vx, vy, ctx.overheat_tier, eff_scale);
                 }
             }
+        } else {
+            self.accum.smoke = 0.0;
         }
 
         if ctx.overheat_tier >= 3 {
@@ -462,6 +464,8 @@ impl VfxSystem {
                     self.spawn_mouth_smoke(vx, vy);
                 }
             }
+        } else {
+            self.accum.mouth_smoke = 0.0;
         }
 
         if ctx.overheat_tier >= 2 {
@@ -481,6 +485,8 @@ impl VfxSystem {
                     }
                 }
             }
+        } else {
+            self.accum.spark = 0.0;
         }
 
         if ctx.state == "working" {
