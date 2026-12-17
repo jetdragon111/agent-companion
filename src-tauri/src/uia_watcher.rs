@@ -140,6 +140,9 @@ fn is_chrome_noise_line(s: &str) -> bool {
     let is_short_tool_log = s.chars().count() < 120
         && !re.term_punct.is_match(s)
         && (re.tool_activity.is_match(s) || re.line_ref.is_match(s) || re.running_focus.is_match(s));
+    let is_waiting_chrome = s.starts_with("Waiting for user input")
+        || s.starts_with("Other (")
+        || (s.starts_with("Asking ") && (s.ends_with(" question") || s.ends_with(" questions")));
     re.elapsed_timer.is_match(s)
         || re.worked_or_thought.is_match(s)
         || re.steps_ratio.is_match(s)
@@ -147,6 +150,7 @@ fn is_chrome_noise_line(s: &str) -> bool {
         || re.diff_count.is_match(s)
         || re.time_ago.is_match(s)
         || re.ui_tooltip.is_match(s)
+        || is_waiting_chrome
         || is_short_tool_log
 }
 
@@ -320,7 +324,19 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
                 "Submit" => has_submit = true,
                 "Skip" | "Other" | "Select an option" => has_choice_aux = true,
                 "Waiting for input" | "Waiting for your response" => explicit_choice = true,
-                _ => {}
+                _ => {
+                    if t.starts_with("Waiting for user input")
+                        || t.starts_with("Waiting for input")
+                        || (t.starts_with("Asking ")
+                            && (t.ends_with(" question") || t.ends_with(" questions")))
+                    {
+                        explicit_choice = true;
+                    } else if t.starts_with("Submit ") {
+                        has_submit = true;
+                    } else if t.starts_with("Other (") {
+                        has_choice_aux = true;
+                    }
+                }
             }
         }
         // Also check Antigravity's sidebar status badge below `Message input` for active "Action required"
@@ -790,7 +806,7 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                             last_waiting_kind = None;
                             last_sent_bubbles.clear();
                             turn_completed_seen = false;
-                        } else if !stream_triggered && parsed.waiting_kind.is_some() {
+                        } else if parsed.waiting_kind.is_some() {
                             if let Some(kind) = parsed.waiting_kind {
                                 if Some(kind) != last_waiting_kind {
                                     last_waiting_kind = Some(kind);
@@ -978,6 +994,27 @@ Message input";
             .contains("어떤 방식을 선택할까요?"));
         assert!(extract_waiting_question("Run build command", WaitingKind::Permission)
             .contains("진행할까요?"));
+
+        let multi_choice_doc = "\
+You said
+종료 시각 설정 만들어줘
+1m ago
+Agent working
+Asking 3 questions
+Waiting for user input..
+종료 시각을 바꾸는 인터페이스는 어떤 형태가 편하신가요?
+3/3
+1 (Recommended) 클릭해서 시각만 입력하는 가벼운 bat/PowerShell 스크립트
+2 시각을 고를 수 있는 작은 창(GUI) 형태
+3 Other (write your answer)
+Skip
+Submit ↵
+Ask anything, @ to mention, / for actions";
+        let mc = parse_active_agent_turn(multi_choice_doc).unwrap();
+        assert_eq!(mc.waiting_kind, Some(WaitingKind::Choice));
+        assert!(!mc.clean_text.contains("Waiting for user input"));
+        assert!(extract_waiting_question(&mc.clean_text, WaitingKind::Choice)
+            .contains("종료 시각을 바꾸는 인터페이스는"));
     }
 
     #[test]

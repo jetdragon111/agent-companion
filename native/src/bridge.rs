@@ -785,7 +785,9 @@ impl StateHub {
             }
             g.turn_started_at = now_secs();
             if waiting {
-                if g.current.state == "waiting" && g.current.detail == detail {
+                if g.current.state == "waiting"
+                    && (g.current.detail == detail || g.current.source == "watcher")
+                {
                     None
                 } else {
                     g.timer_gen = g.timer_gen.wrapping_add(1);
@@ -1164,16 +1166,17 @@ impl StateHub {
                 bubble = bubbles[0].clone();
             } else if let Some(fb) = data.get("fallbackState").and_then(|v| v.as_str()) {
                 if is_valid_state(fb) {
-                    // Do not let `PostInvocation`'s idle fallback immediately clobber an active
-                    // `PostToolUse` error alert before its 2.5s TTL expires.
+                    // Do not let `PostInvocation`'s fallback clobber an active `waiting` prompt
+                    // or a recent `PostToolUse` error alert before its 2.5s TTL expires.
                     if fb == "working" {
-                        let preserve_err = {
+                        let preserve = {
                             let g = self.lock_inner();
-                            g.current.state == "error"
-                                && g.current.source == "hook:PostToolUse"
-                                && (now_secs() - g.current.updated_at) < 2.5
+                            g.current.state == "waiting"
+                                || (g.current.state == "error"
+                                    && g.current.source == "hook:PostToolUse"
+                                    && (now_secs() - g.current.updated_at) < 2.5)
                         };
-                        if preserve_err {
+                        if preserve {
                             return Ok(self.snapshot());
                         }
                     }

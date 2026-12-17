@@ -532,7 +532,9 @@ class StateHub:
                 return
             self._turn_started_at = time.time()
             if waiting:
-                if self._current.get("state") == "waiting" and self._current.get("detail") == detail:
+                if self._current.get("state") == "waiting" and (
+                    self._current.get("detail") == detail or self._current.get("source") == "watcher"
+                ):
                     return
                 self._timer_gen += 1
                 action = ("waiting", detail, bubble)
@@ -1093,10 +1095,16 @@ def _uia_parse_active_turn(doc_text: str) -> tuple[str, bool, str | None, bool, 
         stripped = {ln.strip() for ln in agent_raw}
         has_allow = bool(stripped & {"Allow", "Always Allow", "Allow Once", "Allow for this conversation", "Approve", "Accept", "Proceed"})
         has_deny = bool(stripped & {"Deny", "Reject"})
-        has_submit = "Submit" in stripped
-        has_choice_aux = bool(stripped & {"Skip", "Other", "Select an option"})
+        has_submit = "Submit" in stripped or any(t.startswith("Submit ") for t in stripped)
+        has_choice_aux = bool(stripped & {"Skip", "Other", "Select an option"}) or any(
+            t.startswith("Other (") for t in stripped
+        )
         explicit_perm = bool(stripped & {"Action required", "Needs approval", "Waiting for approval"})
-        explicit_choice = bool(stripped & {"Waiting for input", "Waiting for your response"})
+        explicit_choice = bool(stripped & {"Waiting for input", "Waiting for your response"}) or any(
+            t.startswith(("Waiting for user input", "Waiting for input"))
+            or (t.startswith("Asking ") and (t.endswith(" question") or t.endswith(" questions")))
+            for t in stripped
+        )
         sidebar_action_req = any(ln.strip() == "Action required" for ln in raw_lines[end_idx:])
         if explicit_choice or (has_submit and has_choice_aux):
             waiting_kind = "choice"
@@ -1146,6 +1154,8 @@ def _uia_parse_active_turn(doc_text: str) -> tuple[str, bool, str | None, bool, 
             or _UIA_ELAPSED_RE.match(line)
             or _UIA_NOISE_RE.match(line)
             or _UIA_TOOLTIP_RE.match(line)
+            or line.startswith(("Waiting for user input", "Other ("))
+            or (line.startswith("Asking ") and (line.endswith(" question") or line.endswith(" questions")))
             or (
                 len(line) < 120
                 and not _UIA_TERM_RE.search(line)
@@ -1306,7 +1316,7 @@ class UiaStreamWatcher(threading.Thread):
                         last_waiting_kind = None
                         last_sent_bubbles = []
                         turn_completed_seen = False
-                    elif waiting_kind and not stream_triggered:
+                    elif waiting_kind:
                         if waiting_kind != last_waiting_kind:
                             last_waiting_kind = waiting_kind
                             if baseline_text and clean_text.startswith(baseline_text):
@@ -1741,7 +1751,7 @@ def make_handler(hub: StateHub, directory: str):
                             fb = str(body.get("fallbackState", "working")).strip().lower()
                             if fb == "working":
                                 cur = hub.snapshot()
-                                if (
+                                if cur.get("state") == "waiting" or (
                                     cur.get("state") == "error"
                                     and cur.get("source") == "hook:PostToolUse"
                                     and (time.time() - float(cur.get("updatedAt") or 0.0)) < 2.5

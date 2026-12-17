@@ -302,16 +302,16 @@ impl SfxEngine {
 
         match event {
             "state_thinking" => {
-                add.push(Voice::tone(0.0, 0.34, 240.0, 195.0, WaveKind::Sine, 0.22, 0.025));
-                add.push(Voice::tone(0.04, 0.28, 480.0, 390.0, WaveKind::Triangle, 0.08, 0.02));
+                add.push(Voice::tone(0.0, 0.30, 225.0, 190.0, WaveKind::Sine, 0.14, 0.032));
+                add.push(Voice::tone(0.04, 0.24, 450.0, 380.0, WaveKind::Triangle, 0.045, 0.028));
             }
             "state_working" => {
-                add.push(Voice::tone(0.0, 0.045, 920.0, 1280.0, WaveKind::Triangle, 0.22, 0.004));
-                add.push(Voice::tone(0.04, 0.038, 1340.0, 1120.0, WaveKind::Sine, 0.15, 0.004));
+                add.push(Voice::tone(0.0, 0.048, 740.0, 960.0, WaveKind::Sine, 0.13, 0.008));
+                add.push(Voice::tone(0.042, 0.042, 980.0, 860.0, WaveKind::Sine, 0.08, 0.008));
             }
             "work_tick" => {
-                add.push(Voice::tone(0.0, 0.045, 920.0, 1280.0, WaveKind::Triangle, 0.09, 0.004));
-                add.push(Voice::tone(0.04, 0.038, 1340.0, 1120.0, WaveKind::Sine, 0.06, 0.004));
+                add.push(Voice::tone(0.0, 0.045, 740.0, 960.0, WaveKind::Sine, 0.06, 0.008));
+                add.push(Voice::tone(0.042, 0.038, 980.0, 860.0, WaveKind::Sine, 0.04, 0.008));
             }
             "state_responding" => {
                 add.push(Voice::tone(0.0, 0.08, 620.0, 640.0, WaveKind::Sine, 0.16, 0.008));

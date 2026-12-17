@@ -178,7 +178,8 @@ export class MechaSharkRig {
     };
     this._patSfxCooldown = 0;
     this._rubSfxCooldown = 0;
-    this._workTickAccum = 0;
+    this._workSfxPlayedInTurn = false;
+    this._respondingSfxCooldown = 0;
 
     // Smoothly interpolated posture offsets (prevents abrupt head/body snaps on state changes)
     this._smoothNodY = 0;
@@ -317,6 +318,17 @@ export class MechaSharkRig {
       this.sleepyFactor = 0;
     }
 
+    if (
+      name === "idle" ||
+      name === "drowsy" ||
+      name === "sleeping" ||
+      name === "done" ||
+      name === "waiting" ||
+      name === "error"
+    ) {
+      this._workSfxPlayedInTurn = false;
+    }
+
     if (!changed && !opts.forceEffects) {
       this._computeOverheatAndBlush();
       return;
@@ -351,11 +363,20 @@ export class MechaSharkRig {
       this.engine.vfx?.burstWaitingPrompt(8);
       this.onSfx("state_waiting", { happiness: this._happiness });
     } else if (name === "working") {
-      this.onSfx("state_working", { happiness: this._happiness });
+      if (opts.forceEffects || !this._workSfxPlayedInTurn) {
+        this._workSfxPlayedInTurn = true;
+        this.onSfx("state_working", { happiness: this._happiness });
+      }
     } else if (name === "thinking") {
-      this.onSfx("state_thinking", { happiness: this._happiness });
+      if (opts.forceEffects || !this._workSfxPlayedInTurn) {
+        this._workSfxPlayedInTurn = true;
+        this.onSfx("state_thinking", { happiness: this._happiness });
+      }
     } else if (name === "responding") {
-      this.onSfx("state_responding", { happiness: this._happiness });
+      if (opts.forceEffects || this._respondingSfxCooldown <= 0) {
+        this._respondingSfxCooldown = 6.0;
+        this.onSfx("state_responding", { happiness: this._happiness });
+      }
     }
     this._computeOverheatAndBlush();
   }
@@ -970,16 +991,10 @@ export class MechaSharkRig {
     this.stateTime += realDt;
     this._patSfxCooldown = Math.max(0, this._patSfxCooldown - safeDt);
     this._rubSfxCooldown = Math.max(0, this._rubSfxCooldown - safeDt);
+    this._respondingSfxCooldown = Math.max(0, this._respondingSfxCooldown - realDt);
 
     // 1. Update wall-clock companion timers & hidden meters (immune to background/30fps throttling)
     this.advanceWallClock(realDt);
-    if (this.stateName === "working") {
-      this._workTickAccum += safeDt;
-      if (this._workTickAccum >= 2.6) {
-        this._workTickAccum = 0;
-        this.onSfx("work_tick", { happiness: this._happiness });
-      }
-    }
 
     // Gentle happiness drift toward comfortable baseline (25) over very long spans
     if (this._happiness > 25) {

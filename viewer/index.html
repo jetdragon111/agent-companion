@@ -27,183 +27,248 @@
   <div class="resize-handle" data-dir="SouthWest"></div>
   <div class="resize-handle" data-dir="SouthEast" title="Drag corner to resize window"></div>
 
-  <div class="status-pill" id="statusPill">
-    <span class="status-dot" id="statusDot"></span>
-    <span id="statusLabel">IDLE</span>
-    <span class="status-detail" id="statusDetail"></span>
-    <span class="bridge-badge" id="bridgeBadge" title="Antigravity Bridge SSE Status">LOCAL</span>
-    <span class="status-fps" id="fpsLabel">-- fps</span>
-  </div>
-
-  <button class="hud-toggle" id="hudToggle" title="Toggle HUD (H)">⚙</button>
+  <button class="hud-toggle" id="hudToggle" title="Toggle HUD (H)" aria-label="Toggle HUD">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3.2"></circle>
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+    </svg>
+  </button>
 
   <aside class="panel" id="controlPanel">
-    <div class="lang-bar">
-      <span class="section-title" data-i18n="langTitle">Language</span>
-      <div class="lang-pills">
-        <button class="mini-btn active" data-lang="en">EN</button>
-        <button class="mini-btn" data-lang="ko">한국어</button>
+    <div class="panel-scroll">
+      <!-- Order 1: Header (Character & Live State) -->
+      <div class="panel-header">
+        <span class="char-title" id="charTitle">Mecha-Shark</span>
+        <span class="state-badge" id="headerStateBadge" title="LOCAL · -- fps">
+          <span class="status-dot-flat" id="headerStateDot"></span>
+          <span id="headerStateLabel">Idle</span>
+        </span>
+      </div>
+
+      <!-- Order 2: Unified Audio Block -->
+      <div class="panel-section">
+        <div class="section-header">
+          <span class="section-title" data-i18n="secAudio">Audio</span>
+        </div>
+        <div class="audio-row" id="audioRow">
+          <button class="mute-btn" id="btnMuteToggle" title="Mute audio" aria-label="Toggle Mute">
+            <svg id="iconSpeakerOn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"></polygon>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+            </svg>
+            <svg id="iconSpeakerMuted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="display:none" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"></polygon>
+              <line x1="22" y1="9" x2="16" y2="15"></line>
+              <line x1="16" y1="9" x2="22" y2="15"></line>
+            </svg>
+          </button>
+          <input type="range" class="graphite-slider" id="slSfxVol" min="0" max="1" step="0.05" value="0.55" />
+          <span class="audio-pct" id="valSfxVol">55%</span>
+        </div>
+        <button class="switch-row" id="swAlertsOnly" role="switch" aria-checked="true" title="Play state alerts only (silence touch &amp; work ticks)">
+          <span data-i18n="lblAlertsOnly">Alerts Only</span>
+          <span class="switch-pill" aria-hidden="true"></span>
+        </button>
+      </div>
+
+      <!-- Order 3: Camera -->
+      <div class="panel-section">
+        <div class="section-header">
+          <span class="section-title" data-i18n="secCamera">Camera</span>
+          <button class="ghost-btn" id="btnResetView" title="Reset camera pan and zoom">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+              <path d="M3 3v5h5"></path>
+            </svg>
+            <span data-i18n="btnReset">Reset</span>
+          </button>
+        </div>
+        <div class="segmented" id="cameraButtons"></div>
+        <button class="switch-row" id="btnPanView" role="switch" aria-checked="false" title="Left-drag to pan viewpoint (or Right/Ctrl+Drag anytime)">
+          <span data-i18n="btnPanView">Pan View</span>
+          <span class="switch-pill" aria-hidden="true"></span>
+        </button>
+        <button class="switch-row" id="btnUnlockMove" role="switch" aria-checked="false" title="Unlock overlay window drag and edge resize handles">
+          <span data-i18n="btnMoveResize">Move / Resize Window</span>
+          <span class="switch-pill" aria-hidden="true"></span>
+        </button>
+      </div>
+
+      <!-- Order 4: Character Skin -->
+      <div class="panel-section">
+        <div class="section-header">
+          <span class="section-title" data-i18n="secVariant">Character Skin</span>
+          <div class="header-actions">
+            <button class="ghost-icon-btn" id="btnReloadSkins" title="Scan for installed skin packs" aria-label="Reload Skins">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path>
+                <path d="M21 3v5h-5"></path>
+              </svg>
+            </button>
+            <button class="ghost-icon-btn" id="btnOpenSkins" title="Open Skins Folder" aria-label="Open Skins Folder">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="segmented" id="variantButtons"></div>
+        <select class="skin-select" id="variantSelect" style="display:none" aria-label="Character Skin"></select>
+      </div>
+
+      <!-- Order 5: Grouped Utility Accordions (Collapsed by Default) -->
+      <div class="accordion-card">
+        <details class="acc-item" id="secStateDebug">
+          <summary class="acc-head">
+            <span data-i18n="secState">Antigravity State</span>
+            <span class="acc-right">
+              <span class="status-dot-flat" id="accStateDot"></span>
+              <span id="accStateLabel">Idle</span>
+              <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
+            </span>
+          </summary>
+          <div class="acc-body">
+            <div class="acc-subbar">
+              <span class="sub-hint" data-i18n="subHintState">Preview states (keys 1-9)</span>
+              <button class="ghost-btn" id="btnBlink" data-i18n="btnBlink">Blink</button>
+            </div>
+            <div class="tile-grid-3" id="stateButtons"></div>
+          </div>
+        </details>
+
+        <details class="acc-item" id="secDisplayPerf">
+          <summary class="acc-head">
+            <span data-i18n="secDisplayPerf">Backdrop &amp; Performance</span>
+            <span class="acc-right">
+              <span id="fpsLabel">-- fps</span>
+              <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
+            </span>
+          </summary>
+          <div class="acc-body">
+            <div class="segmented">
+              <button class="seg-btn" data-bg="transparent" data-i18n="bgTransparent">Transparent</button>
+              <button class="seg-btn active" data-bg="studio" data-i18n="bgStudio">Studio</button>
+              <button class="seg-btn" data-bg="checker" data-i18n="bgChecker">Checker</button>
+            </div>
+            <button class="switch-row" id="swFpsEco" role="switch" aria-checked="false" title="Cap frame rate at 30 fps to save GPU/battery">
+              <span data-i18n="fps30">30 fps Eco</span>
+              <span class="switch-pill" aria-hidden="true"></span>
+            </button>
+          </div>
+        </details>
+
+        <details class="acc-item" id="secCompanionTests">
+          <summary class="acc-head">
+            <span data-i18n="secTests">Companion Tests</span>
+            <span class="acc-right">
+              <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
+            </span>
+          </summary>
+          <div class="acc-body">
+            <div class="tile-grid-3">
+              <button class="tile-btn" id="btnTestBubble" title="Trigger one-shot sample speech bubble">
+                <span data-i18n="btnBubble">Bubble</span>
+                <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><polygon points="4,2.5 13.5,8 4,13.5"></polygon></svg>
+              </button>
+              <button class="tile-btn" id="btnTestHeat1" title="Toggle Tier 1 mild overheat steam (10m)" data-i18n="btnHeat1">Heat T1</button>
+              <button class="tile-btn" id="btnTestHeat2" title="Toggle Tier 2 medium overheat + sparks (30m)" data-i18n="btnHeat2">Heat T2</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="acc-item" id="secManualRig">
+          <summary class="acc-head">
+            <span data-i18n="secManualRig">Manual Rig Overrides</span>
+            <span class="acc-right">
+              <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
+            </span>
+          </summary>
+          <div class="acc-body">
+            <div class="acc-subbar">
+              <span class="sub-hint" data-i18n="subHintRig">Fine-tune pose &amp; suit shader</span>
+              <button class="ghost-btn" id="btnAutoReset" data-i18n="btnAutoReset">Auto Reset</button>
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head"><span data-i18n="slGazeX">Gaze X</span><span id="valGazeX">auto</span></div>
+              <input type="range" class="graphite-slider" id="slGazeX" min="-1" max="1" step="0.02" value="0" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head"><span data-i18n="slGazeY">Gaze Y</span><span id="valGazeY">auto</span></div>
+              <input type="range" class="graphite-slider" id="slGazeY" min="-1" max="1" step="0.02" value="0" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head"><span data-i18n="slBlink">Blink</span><span id="valBlink">auto</span></div>
+              <input type="range" class="graphite-slider" id="slBlink" min="0" max="1" step="0.02" value="0" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head"><span data-i18n="slJaw">Jaw Open</span><span id="valJaw">auto</span></div>
+              <input type="range" class="graphite-slider" id="slJaw" min="0" max="1" step="0.02" value="0" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head"><span data-i18n="slBrow">Brow Angle</span><span id="valBrow">auto</span></div>
+              <input type="range" class="graphite-slider" id="slBrow" min="-1" max="1" step="0.02" value="0" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head"><span data-i18n="slTilt">Head Tilt</span><span id="valTilt">auto</span></div>
+              <input type="range" class="graphite-slider" id="slTilt" min="-0.22" max="0.22" step="0.005" value="0" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head"><span data-i18n="slPhys">Physics Strength</span><span id="valPhys">1.00</span></div>
+              <input type="range" class="graphite-slider" id="slPhys" min="0" max="1.6" step="0.05" value="1" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head"><span data-i18n="slGlow">Eye Glow</span><span id="valGlow">1.00</span></div>
+              <input type="range" class="graphite-slider" id="slGlow" min="0.4" max="2.0" step="0.05" value="1" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head"><span data-i18n="slSuitSmooth">Suit Soften</span><span id="valSuitSmooth">78%</span></div>
+              <input type="range" class="graphite-slider" id="slSuitSmooth" min="0" max="1" step="0.02" value="0.78" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head"><span data-i18n="slSuitPattern">Suit Pattern</span><span id="valSuitPattern">65%</span></div>
+              <input type="range" class="graphite-slider" id="slSuitPattern" min="0" max="1" step="0.02" value="0.65" />
+            </div>
+          </div>
+        </details>
+
+        <details class="acc-item" id="secControls">
+          <summary class="acc-head">
+            <span data-i18n="secControls">Controls &amp; Shortcuts</span>
+            <span class="acc-right">
+              <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
+            </span>
+          </summary>
+          <div class="acc-body">
+            <div class="controls-list">
+              <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlClickKey">Click / Drag</span><span class="ctrl-desc" data-i18n="ctrlClickDesc">Poke, rub, or pet</span></div>
+              <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlPanKey">Right / Ctrl+Drag</span><span class="ctrl-desc" data-i18n="ctrlPanDesc">Pan viewpoint</span></div>
+              <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlZoomKey">Scroll</span><span class="ctrl-desc" data-i18n="ctrlZoomDesc">Zoom viewpoint</span></div>
+              <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlMoveKey">Shift / Alt+Drag</span><span class="ctrl-desc" data-i18n="ctrlMoveDesc">Move window</span></div>
+              <div class="ctrl-row"><span class="ctrl-key">H · 1-9 · Esc</span><span class="ctrl-desc" data-i18n="ctrlKeysDesc">HUD · States · Lock</span></div>
+            </div>
+          </div>
+        </details>
       </div>
     </div>
 
-    <div class="panel-section">
-      <div class="section-title">
-        <span data-i18n="secState">Antigravity State</span>
-        <button class="mini-btn" id="btnBlink" data-i18n="btnBlink">Blink</button>
-      </div>
-      <div class="btn-row rest-state-row" id="restStateButtons"></div>
-      <div class="btn-grid" id="stateButtons"></div>
-    </div>
-
-    <details class="panel-section panel-collapsible" id="secControls">
-      <summary class="section-title collapsible-head">
-        <span data-i18n="secControls">Controls &amp; Shortcuts</span>
-        <span class="chevron" aria-hidden="true">▸</span>
-      </summary>
-      <div class="collapsible-body">
-        <div class="controls-list">
-          <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlClickKey">Click / Drag</span><span class="ctrl-desc" data-i18n="ctrlClickDesc">Poke, rub, or pet</span></div>
-          <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlPanKey">Right / Ctrl+Drag</span><span class="ctrl-desc" data-i18n="ctrlPanDesc">Pan viewpoint</span></div>
-          <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlZoomKey">Scroll</span><span class="ctrl-desc" data-i18n="ctrlZoomDesc">Zoom viewpoint</span></div>
-          <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlMoveKey">Shift / Alt+Drag</span><span class="ctrl-desc" data-i18n="ctrlMoveDesc">Move window</span></div>
-          <div class="ctrl-row"><span class="ctrl-key">H · 1-9 · Esc</span><span class="ctrl-desc" data-i18n="ctrlKeysDesc">HUD · States · Lock</span></div>
-        </div>
-      </div>
-    </details>
-
-    <div class="panel-section">
-      <div class="section-title">
-        <span data-i18n="secVariant">Character Variant</span>
-        <div style="display:flex;gap:4px">
-          <button class="mini-btn" id="btnReloadSkins" title="Scan for installed skin packs">↻</button>
-          <button class="mini-btn" id="btnOpenSkins" title="Open Skins Folder" data-i18n="btnFolder">Folder</button>
-        </div>
-      </div>
-      <div class="toggle-row" id="variantButtons"></div>
-    </div>
-
-    <div class="panel-section">
-      <div class="section-title">
-        <span data-i18n="secCamera">Camera Framing</span>
-        <button class="mini-btn" id="btnResetView" title="Reset camera pan and zoom" data-i18n="btnReset">Reset</button>
-      </div>
-      <div class="btn-row" id="cameraButtons"></div>
-      <div class="toggle-row">
-        <button class="chip" id="btnPanView" title="Toggle left-drag viewpoint panning (or use Right/Ctrl+Drag anytime)" data-i18n="btnPanView">Pan View</button>
-        <button class="chip" id="btnUnlockMove" title="Unlock overlay window move and resize" data-i18n="btnMoveResize">Move / Resize</button>
-      </div>
-    </div>
-
-    <div class="panel-section">
-      <div class="section-title"><span data-i18n="secSfx">Sound Effects (SFX)</span></div>
-      <div class="btn-row">
-        <button class="chip" data-sfx="mute" data-i18n="sfxMute">Mute</button>
-        <button class="chip active" data-sfx="alerts" data-i18n="sfxAlerts">Alerts</button>
-        <button class="chip" data-sfx="all" data-i18n="sfxAll">All</button>
-      </div>
-      <div class="slider-group">
-        <div class="slider-head"><span data-i18n="slSfxVol">SFX Volume</span><span id="valSfxVol">55%</span></div>
-        <input type="range" id="slSfxVol" min="0" max="1" step="0.05" value="0.55" />
-      </div>
-    </div>
-
-    <details class="panel-section panel-collapsible" id="secDisplayPerf">
-      <summary class="section-title collapsible-head">
-        <span data-i18n="secDisplayPerf">Backdrop &amp; Performance</span>
-        <span class="chevron" aria-hidden="true">▸</span>
-      </summary>
-      <div class="collapsible-body">
-        <div class="toggle-row">
-          <button class="chip active" data-bg="studio" data-i18n="bgStudio">Studio</button>
-          <button class="chip" data-bg="checker" data-i18n="bgChecker">Alpha Grid</button>
-          <button class="chip" data-bg="transparent" data-i18n="bgTransparent">Transparent</button>
-        </div>
-        <div class="toggle-row">
-          <button class="chip active" data-fps="60" data-i18n="fps60">60 fps</button>
-          <button class="chip" data-fps="30" data-i18n="fps30">30 fps Eco</button>
-        </div>
-      </div>
-    </details>
-
-    <details class="panel-section panel-collapsible" id="secCompanionTests">
-      <summary class="section-title collapsible-head">
-        <span data-i18n="secTests">Companion Tests</span>
-        <span class="chevron" aria-hidden="true">▸</span>
-      </summary>
-      <div class="collapsible-body">
-        <div class="btn-row">
-          <button class="chip" id="btnTestBubble" title="Trigger one-shot sample speech bubble" data-i18n="btnBubble">Bubble ▶</button>
-          <button class="chip" id="btnTestHeat1" title="Toggle Tier 1 mild overheat steam (10m)" data-i18n="btnHeat1">Heat T1</button>
-          <button class="chip" id="btnTestHeat2" title="Toggle Tier 2 medium overheat + sparks (30m)" data-i18n="btnHeat2">Heat T2</button>
-        </div>
-      </div>
-    </details>
-
-    <details class="panel-section panel-collapsible" id="secManualRig">
-      <summary class="section-title collapsible-head">
-        <span data-i18n="secManualRig">Manual Rig Overrides</span>
-        <span class="chevron" aria-hidden="true">▸</span>
-      </summary>
-      <div class="collapsible-body">
-        <div class="collapsible-actions">
-          <span class="sub-hint" data-i18n="subHintRig">Fine-tune pose &amp; suit shader</span>
-          <button class="mini-btn" id="btnAutoReset" data-i18n="btnAutoReset">Auto Reset</button>
-        </div>
-
-        <div class="slider-group">
-          <div class="slider-head"><span data-i18n="slGazeX">Gaze X</span><span id="valGazeX">auto</span></div>
-          <input type="range" id="slGazeX" min="-1" max="1" step="0.02" value="0" />
-        </div>
-
-        <div class="slider-group">
-          <div class="slider-head"><span data-i18n="slGazeY">Gaze Y</span><span id="valGazeY">auto</span></div>
-          <input type="range" id="slGazeY" min="-1" max="1" step="0.02" value="0" />
-        </div>
-
-        <div class="slider-group">
-          <div class="slider-head"><span data-i18n="slBlink">Blink</span><span id="valBlink">auto</span></div>
-          <input type="range" id="slBlink" min="0" max="1" step="0.02" value="0" />
-        </div>
-
-        <div class="slider-group">
-          <div class="slider-head"><span data-i18n="slJaw">Jaw Open</span><span id="valJaw">auto</span></div>
-          <input type="range" id="slJaw" min="0" max="1" step="0.02" value="0" />
-        </div>
-
-        <div class="slider-group">
-          <div class="slider-head"><span data-i18n="slBrow">Brow Angle</span><span id="valBrow">auto</span></div>
-          <input type="range" id="slBrow" min="-1" max="1" step="0.02" value="0" />
-        </div>
-
-        <div class="slider-group">
-          <div class="slider-head"><span data-i18n="slTilt">Head Tilt</span><span id="valTilt">auto</span></div>
-          <input type="range" id="slTilt" min="-0.22" max="0.22" step="0.005" value="0" />
-        </div>
-
-        <div class="slider-group">
-          <div class="slider-head"><span data-i18n="slPhys">Physics Strength</span><span id="valPhys">1.00</span></div>
-          <input type="range" id="slPhys" min="0" max="1.6" step="0.05" value="1" />
-        </div>
-
-        <div class="slider-group">
-          <div class="slider-head"><span data-i18n="slGlow">Eye Glow</span><span id="valGlow">1.00</span></div>
-          <input type="range" id="slGlow" min="0.4" max="2.0" step="0.05" value="1" />
-        </div>
-
-        <div class="slider-group">
-          <div class="slider-head"><span data-i18n="slSuitSmooth">Suit Soften</span><span id="valSuitSmooth">78%</span></div>
-          <input type="range" id="slSuitSmooth" min="0" max="1" step="0.02" value="0.78" />
-        </div>
-
-        <div class="slider-group">
-          <div class="slider-head"><span data-i18n="slSuitPattern">Suit Pattern</span><span id="valSuitPattern">65%</span></div>
-          <input type="range" id="slSuitPattern" min="0" max="1" step="0.02" value="0.65" />
-        </div>
-      </div>
-    </details>
-
+    <!-- Order 6: Pinned Footer -->
     <div class="panel-footer">
-      <button class="chip danger-btn" id="btnQuitApp" title="Exit Mecha-Shark Companion" data-i18n="btnQuit">Quit App</button>
+      <div class="segmented compact">
+        <button class="seg-btn active" data-lang="en">EN</button>
+        <button class="seg-btn" data-lang="ko">한국어</button>
+      </div>
+      <button class="ghost-btn danger" id="btnQuitApp" title="Exit Desktop Companion" data-i18n="btnQuit">Quit App</button>
     </div>
   </aside>
 
@@ -216,17 +281,52 @@
 
     const canvas = document.getElementById("stage");
     const bubbleStackEl = document.getElementById("bubbleStack");
-    const statusDot = document.getElementById("statusDot");
-    const statusLabel = document.getElementById("statusLabel");
-    const statusDetail = document.getElementById("statusDetail");
-    const bridgeBadge = document.getElementById("bridgeBadge");
+    const charTitleEl = document.getElementById("charTitle");
+    const headerStateBadge = document.getElementById("headerStateBadge");
+    const headerStateDot = document.getElementById("headerStateDot");
+    const headerStateLabel = document.getElementById("headerStateLabel");
+    const accStateDot = document.getElementById("accStateDot");
+    const accStateLabel = document.getElementById("accStateLabel");
     const fpsLabel = document.getElementById("fpsLabel");
-    const restStateButtonsEl = document.getElementById("restStateButtons");
     const stateButtonsEl = document.getElementById("stateButtons");
     const variantButtonsEl = document.getElementById("variantButtons");
+    const variantSelectEl = document.getElementById("variantSelect");
     const cameraButtonsEl = document.getElementById("cameraButtons");
     const moveBannerEl = document.getElementById("moveBanner");
     const errorBanner = document.getElementById("errorBanner");
+
+    // Semantic Status Colors (UI_GUIDELINES.md §3 — flat dots & bubble left accent bars)
+    const STATUS_COLORS = {
+      idle: "#9AA2B1",
+      drowsy: "#60A5FA",
+      sleeping: "#6366F1",
+      thinking: "#A78BFA",
+      working: "#F59E0B",
+      waiting: "#EAB308",
+      responding: "#38BDF8",
+      done: "#22C55E",
+      error: "#EF4444",
+    };
+
+    function formatDisplayName(raw) {
+      const s = String(raw || "").trim();
+      if (!s) return "Companion";
+      if (/^mecha[_-]shark$/i.test(s)) return "Mecha-Shark";
+      if (/[A-Z]/.test(s) && !s.includes("_")) return s;
+      return s
+        .split(/[_-]+/)
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(" ");
+    }
+
+    function paintSliderTrack(sl) {
+      const min = parseFloat(sl.min || "0");
+      const max = parseFloat(sl.max || "1");
+      const val = parseFloat(sl.value || "0");
+      const pct = max > min ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100)) : 0;
+      sl.style.background = `linear-gradient(to right, #4f8bff 0%, #4f8bff ${pct}%, #121419 ${pct}%, #121419 100%)`;
+    }
 
     // Detect Tauri v2 runtime cleanly (works with or without withGlobalTauri)
     const isTauri = Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
@@ -245,9 +345,6 @@
       }
       return null;
     }
-
-    const rgbToCss = ([r, g, b]) =>
-      `rgb(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)})`;
 
     function showError(msg) {
       errorBanner.style.display = "block";
@@ -271,7 +368,6 @@
       window.addEventListener("unhandledrejection", (ev) => logDiag("js_rejection", String(ev.reason || "unknown")));
       window.addEventListener("beforeunload", () => logDiag("beforeunload", "webview unloading"));
 
-      // Load external `skin://<id>/<file>.png` directly via Tauri binary IPC (zero HTTP/CORS/port dependency)
       if (isTauri) {
         engine.setCustomImageLoader(async (skinUrl) => {
           const stripped = skinUrl.slice("skin://".length).split("?")[0];
@@ -287,51 +383,36 @@
       }
 
       const manifest = await engine.loadManifest("../assets/manifest.json", "../assets/");
+      charTitleEl.textContent = formatDisplayName(manifest.character || "Mecha-Shark");
+
       const rig = new MechaSharkRig(engine, manifest, {
         onSfx: (eventName, meta) => sfx.play(eventName, meta),
         onAutoStateChange: (nextState) => syncStateBadgeUi(nextState),
       });
 
-      // Unlock Web Audio cleanly on first user interaction
       const unlockAudio = () => sfx.unlock();
       window.addEventListener("pointerdown", unlockAudio, { once: true });
       window.addEventListener("keydown", unlockAudio, { once: true });
 
-      // UI localization (default: English; switchable EN / KO and synced with Tauri tray)
       const I18N = {
         en: {
-          langTitle: "Language",
-          secState: "Antigravity State",
-          btnBlink: "Blink",
-          secControls: "Controls & Shortcuts",
-          ctrlClickKey: "Click / Drag",
-          ctrlClickDesc: "Poke, rub, or pet",
-          ctrlPanKey: "Right / Ctrl+Drag",
-          ctrlPanDesc: "Pan viewpoint",
-          ctrlZoomKey: "Scroll",
-          ctrlZoomDesc: "Zoom viewpoint",
-          ctrlMoveKey: "Shift / Alt+Drag",
-          ctrlMoveDesc: "Move window",
-          ctrlKeysDesc: "HUD · States · Lock",
-          secVariant: "Character Variant",
-          btnFolder: "Folder",
-          secCamera: "Camera Framing",
+          secAudio: "Audio",
+          lblAlertsOnly: "Alerts Only",
+          secCamera: "Camera",
           btnReset: "Reset",
           btnPanView: "Pan View",
-          btnMoveResize: "Move / Resize",
-          secSfx: "Sound Effects (SFX)",
-          sfxMute: "Mute",
-          sfxAlerts: "Alerts",
-          sfxAll: "All",
-          slSfxVol: "SFX Volume",
+          btnMoveResize: "Move / Resize Window",
+          secVariant: "Character Skin",
+          secState: "Antigravity State",
+          subHintState: "Preview states (keys 1-9)",
+          btnBlink: "Blink",
           secDisplayPerf: "Backdrop & Performance",
-          bgStudio: "Studio",
-          bgChecker: "Alpha Grid",
           bgTransparent: "Transparent",
-          fps60: "60 fps",
+          bgStudio: "Studio",
+          bgChecker: "Checker",
           fps30: "30 fps Eco",
           secTests: "Companion Tests",
-          btnBubble: "Bubble ▶",
+          btnBubble: "Bubble",
           btnHeat1: "Heat T1",
           btnHeat2: "Heat T2",
           secManualRig: "Manual Rig Overrides",
@@ -347,6 +428,16 @@
           slGlow: "Eye Glow",
           slSuitSmooth: "Suit Soften",
           slSuitPattern: "Suit Pattern",
+          secControls: "Controls & Shortcuts",
+          ctrlClickKey: "Click / Drag",
+          ctrlClickDesc: "Poke, rub, or pet",
+          ctrlPanKey: "Right / Ctrl+Drag",
+          ctrlPanDesc: "Pan viewpoint",
+          ctrlZoomKey: "Scroll",
+          ctrlZoomDesc: "Zoom viewpoint",
+          ctrlMoveKey: "Shift / Alt+Drag",
+          ctrlMoveDesc: "Move window",
+          ctrlKeysDesc: "HUD · States · Lock",
           btnQuit: "Quit App",
           moveBanner: "MOVE / RESIZE: Drag body or corners (Esc to lock)",
           waitingDefault: "Ready to proceed? Waiting for your confirmation!",
@@ -374,38 +465,23 @@
           },
         },
         ko: {
-          langTitle: "언어",
-          secState: "Antigravity 상태",
-          btnBlink: "깜빡임",
-          secControls: "조작법 및 단축키",
-          ctrlClickKey: "클릭 / 드래그",
-          ctrlClickDesc: "찌르기 · 문지르기 · 쓰다듬기",
-          ctrlPanKey: "우클릭 / Ctrl+드래그",
-          ctrlPanDesc: "시점 이동 (팬)",
-          ctrlZoomKey: "마우스 휠",
-          ctrlZoomDesc: "확대 / 축소",
-          ctrlMoveKey: "Shift / Alt+드래그",
-          ctrlMoveDesc: "창 위치 이동",
-          ctrlKeysDesc: "HUD · 상태 전환 · 잠금",
-          secVariant: "캐릭터 스킨",
-          btnFolder: "폴더",
+          secAudio: "효과음 (SFX)",
+          lblAlertsOnly: "알림음만 재생",
           secCamera: "카메라 구도",
           btnReset: "초기화",
           btnPanView: "시점 이동",
           btnMoveResize: "창 이동/크기",
-          secSfx: "효과음 (SFX)",
-          sfxMute: "음소거",
-          sfxAlerts: "알림만",
-          sfxAll: "전체",
-          slSfxVol: "효과음 볼륨",
+          secVariant: "캐릭터 스킨",
+          secState: "Antigravity 상태",
+          subHintState: "상태 미리보기 (숫자 1-9)",
+          btnBlink: "깜빡임",
           secDisplayPerf: "배경 및 성능",
+          bgTransparent: "투명 배경",
           bgStudio: "스튜디오",
           bgChecker: "체커보드",
-          bgTransparent: "투명 배경",
-          fps60: "60 fps",
           fps30: "30 fps 절전",
           secTests: "테스트 기능",
-          btnBubble: "말풍선 ▶",
+          btnBubble: "말풍선",
           btnHeat1: "과열 1단계",
           btnHeat2: "과열 2단계",
           secManualRig: "수동 리깅 조정",
@@ -421,6 +497,16 @@
           slGlow: "눈 발광",
           slSuitSmooth: "슈트 부드러움",
           slSuitPattern: "슈트 패턴",
+          secControls: "조작법 및 단축키",
+          ctrlClickKey: "클릭 / 드래그",
+          ctrlClickDesc: "찌르기 · 문지르기 · 쓰다듬기",
+          ctrlPanKey: "우클릭 / Ctrl+드래그",
+          ctrlPanDesc: "시점 이동 (팬)",
+          ctrlZoomKey: "마우스 휠",
+          ctrlZoomDesc: "확대 / 축소",
+          ctrlMoveKey: "Shift / Alt+드래그",
+          ctrlMoveDesc: "창 위치 이동",
+          ctrlKeysDesc: "HUD · 상태 전환 · 잠금",
           btnQuit: "앱 종료",
           moveBanner: "이동 / 크기 조절: 본체나 모서리 드래그 (Esc 잠금)",
           waitingDefault: "이대로 진행할까요? 확인을 기다리고 있어요!",
@@ -459,6 +545,10 @@
       let lastInteractionAt = performance.now();
       let desktopVisible = true;
       let wakeRenderLoop = null;
+      let bridgeConnected = false;
+      let currentStatusDetail = "";
+      let currentFpsDisplay = "-- fps";
+
       function bumpRenderActivity() {
         lastInteractionAt = performance.now();
       }
@@ -468,9 +558,8 @@
       const activeBubbles = [];
       let pendingSeqTimers = [];
       let lastReplyBatchSig = "";
-      let lastReplyBatchList = [];
       let lastReplyBatchTime = 0;
-      const recentSentHeads = new Map(); // normHead -> timestamp (ms)
+      const recentSentHeads = new Map();
 
       function cancelPendingSequence() {
         for (const t of pendingSeqTimers) clearTimeout(t);
@@ -491,7 +580,7 @@
         } else {
           entry.rmTimer = setTimeout(() => {
             if (entry.el.parentNode) entry.el.parentNode.removeChild(entry.el);
-          }, 230);
+          }, 210);
         }
       }
 
@@ -523,7 +612,6 @@
         const durationMs = opts.durationMs ?? (isStatus ? 3200 : isWaiting ? 8200 : 7400);
 
         if (isStatus) {
-          // Reuse existing active status pill in-place to eliminate rapid-tool vertical jump/flicker
           const existing = activeBubbles.find((e) => !e.removed && e.isStatus);
           if (existing) {
             if (existing.el.textContent !== clean) existing.el.textContent = clean;
@@ -625,23 +713,16 @@
           if (sig === lastReplyBatchSig && recent) {
             return;
           }
-          // Prune expired heads (> 90s)
           for (const [k, ts] of recentSentHeads) {
             if (now - ts > 90000) recentSentHeads.delete(k);
           }
-
-          // Filter out any sentences already displayed recently (prevents mid-turn & final-turn duplication)
           const filtered = list.filter((s) => {
             const h = normHead(s);
             return h.length < 8 || !recentSentHeads.has(h);
           });
-
           lastReplyBatchSig = sig;
-          lastReplyBatchList = list.slice();
           lastReplyBatchTime = now;
-          if (filtered.length === 0) {
-            return;
-          }
+          if (filtered.length === 0) return;
           for (const s of filtered) {
             const h = normHead(s);
             if (h.length >= 8) recentSentHeads.set(h, now);
@@ -659,7 +740,6 @@
           return;
         }
 
-        // Display up to 3 newly arrived sentences, staggered cleanly
         const staggerMs = opts.staggerMs ?? 1200;
         const baseDur = opts.durationMs ?? 7000;
         newItems.forEach((sentence, idx) => {
@@ -676,48 +756,67 @@
         });
       }
 
-      // Build state buttons: 3-stage rest progression row (Idle -> Drowsy 5m -> Sleeping 10m) + 6 active states
-      const REST_STATE_KEYS = new Set(["idle", "drowsy", "sleeping"]);
-      const STATE_TOOLTIPS = {
-        idle: "Idle (0-5m)",
-        drowsy: "Drowsy (auto at 5m idle)",
-        sleeping: "Sleeping / nodding off (auto at 10m idle)",
-      };
-      const stateKeys = Object.keys(manifest.states);
+      // Build symmetrical 3x3 state grid (flat 7px semantic dots, zero glow)
+      const STATE_ORDER = [
+        "idle", "drowsy", "sleeping",
+        "thinking", "working", "waiting",
+        "responding", "done", "error",
+      ].filter((k) => Boolean(manifest.states[k]));
       const stateBtnMap = new Map();
-      for (const key of stateKeys) {
+      for (const key of STATE_ORDER) {
         const st = manifest.states[key];
+        const col = STATUS_COLORS[key] || "#9AA2B1";
         const btn = document.createElement("button");
-        btn.className = "chip" + (key === "idle" ? " active" : "");
-        if (STATE_TOOLTIPS[key]) btn.title = STATE_TOOLTIPS[key];
-        btn.innerHTML = `<span class="chip-dot" style="background:${rgbToCss(st.eyeColor)};box-shadow:0 0 8px ${rgbToCss(st.eyeColor)}"></span><span class="chip-label">${st.label}</span>`;
+        btn.className = "tile-btn" + (key === "idle" ? " active" : "");
+        btn.innerHTML = `<span class="status-dot-flat" style="background:${col}"></span><span class="tile-label">${st.label}</span>`;
         btn.addEventListener("click", () => {
           sfx.unlock();
           applyState(key, "", "", true);
         });
-        const targetHost = REST_STATE_KEYS.has(key) ? restStateButtonsEl : stateButtonsEl;
-        targetHost.appendChild(btn);
+        stateButtonsEl.appendChild(btn);
         stateBtnMap.set(key, btn);
       }
 
-      // Dynamic variant buttons (standard + any discovered external skin packs)
+      // Dynamic Character Skin selector (segmented for <= 3 skins, dropdown for > 3 skins)
       const variantBtnMap = new Map();
       function renderVariantButtons() {
         variantButtonsEl.innerHTML = "";
+        variantSelectEl.innerHTML = "";
         variantBtnMap.clear();
         const variants = engine.getVariants();
-        for (const [key, spec] of Object.entries(variants)) {
-          const btn = document.createElement("button");
-          btn.className = "chip" + (key === engine.getVariant() ? " active" : "");
-          btn.textContent = spec.label || key;
-          btn.addEventListener("click", () => {
-            sfx.unlock();
-            applyVariant(key);
-          });
-          variantButtonsEl.appendChild(btn);
-          variantBtnMap.set(key, btn);
+        const entries = Object.entries(variants);
+        const cur = engine.getVariant();
+
+        if (entries.length <= 3) {
+          variantButtonsEl.style.display = "grid";
+          variantSelectEl.style.display = "none";
+          for (const [key, spec] of entries) {
+            const btn = document.createElement("button");
+            btn.className = "seg-btn" + (key === cur ? " active" : "");
+            btn.textContent = formatDisplayName(spec.label || key);
+            btn.addEventListener("click", () => {
+              sfx.unlock();
+              applyVariant(key);
+            });
+            variantButtonsEl.appendChild(btn);
+            variantBtnMap.set(key, btn);
+          }
+        } else {
+          variantButtonsEl.style.display = "none";
+          variantSelectEl.style.display = "block";
+          for (const [key, spec] of entries) {
+            const opt = document.createElement("option");
+            opt.value = key;
+            opt.textContent = formatDisplayName(spec.label || key);
+            opt.selected = key === cur;
+            variantSelectEl.appendChild(opt);
+          }
         }
       }
+      variantSelectEl.addEventListener("change", () => {
+        sfx.unlock();
+        applyVariant(variantSelectEl.value);
+      });
       renderVariantButtons();
 
       async function applyVariant(key, persist = true, forceReload = false) {
@@ -726,12 +825,14 @@
           if (res.reason === "asset_missing") {
             showBubble(tr().skinMissing, {
               statusStyle: true,
+              accentColor: STATUS_COLORS.working,
               durationMs: 3200,
             });
           }
           return res;
         }
         for (const [k, b] of variantBtnMap) b.classList.toggle("active", k === res.variant);
+        if (variantSelectEl.value !== res.variant) variantSelectEl.value = res.variant;
         if (persist) {
           try {
             localStorage.setItem("mecha_shark_variant", res.variant);
@@ -749,12 +850,10 @@
         const current = engine.getVariant();
         const avail = engine.getVariants();
         if (activateId && avail[activateId]) {
-          // Only force-reload when switching to a skin whose layer URLs differ or are not yet active
           await applyVariant(activateId, true, false);
         } else if (!avail[current]) {
           await applyVariant("standard", true, false);
         } else if (current !== "standard") {
-          // Re-apply active external skin (setVariant automatically reloads any layer whose `?v=<mtime>` changed)
           await applyVariant(current, false, false);
         }
       }
@@ -763,7 +862,11 @@
         if (isTauri) {
           const list = await tauriInvoke("reload_skins", { activate: null }).catch(() => []);
           await syncExternalSkins(list);
-          showBubble(tr().skinsFound((list || []).length), { statusStyle: true, durationMs: 2600 });
+          showBubble(tr().skinsFound((list || []).length), {
+            statusStyle: true,
+            accentColor: "#4F8BFF",
+            durationMs: 2600,
+          });
         } else if (bridgeOrigin) {
           fetch(`${bridgeOrigin}/api/skins`, { cache: "no-store" })
             .then((r) => (r.ok ? r.json() : null))
@@ -781,8 +884,7 @@
         });
       }
 
-      const btnQuitApp = document.getElementById("btnQuitApp");
-      btnQuitApp.addEventListener("click", () => {
+      document.getElementById("btnQuitApp").addEventListener("click", () => {
         if (isTauri) {
           tauriInvoke("quit_app").catch(() => {});
         } else {
@@ -790,15 +892,35 @@
         }
       });
 
-      // Build camera buttons
+      // Build camera segmented control
       const camBtnMap = new Map();
       for (const [key, preset] of Object.entries(manifest.cameraPresets)) {
         const btn = document.createElement("button");
-        btn.className = "chip" + (key === "full" ? " active" : "");
+        btn.className = "seg-btn" + (key === "full" ? " active" : "");
         btn.textContent = preset.label;
         btn.addEventListener("click", () => applyCamera(key));
         cameraButtonsEl.appendChild(btn);
         camBtnMap.set(key, btn);
+      }
+
+      function refreshHeaderBadgeTooltip() {
+        const modeTxt = bridgeConnected ? "LIVE" : "LOCAL";
+        headerStateBadge.title = currentStatusDetail
+          ? `${currentStatusDetail} · ${modeTxt} · ${currentFpsDisplay}`
+          : `${modeTxt} · ${currentFpsDisplay}`;
+      }
+
+      function syncStateBadgeUi(key, detail = "") {
+        if (!manifest.states[key]) return;
+        for (const [k, b] of stateBtnMap) b.classList.toggle("active", k === key);
+        const col = STATUS_COLORS[key] || "#9AA2B1";
+        const lbl = tr().states[key] || manifest.states[key].label || key;
+        headerStateDot.style.background = col;
+        headerStateLabel.textContent = lbl;
+        accStateDot.style.background = col;
+        accStateLabel.textContent = lbl;
+        currentStatusDetail = detail || "";
+        refreshHeaderBadgeTooltip();
       }
 
       function applyLanguage(lang, persist = true) {
@@ -815,12 +937,13 @@
         const bannerText = document.getElementById("moveBannerText");
         if (bannerText) bannerText.textContent = dict.moveBanner;
         for (const [k, btn] of stateBtnMap) {
-          const lbl = btn.querySelector(".chip-label");
+          const lbl = btn.querySelector(".tile-label");
           if (lbl && dict.states[k]) lbl.textContent = dict.states[k];
         }
         for (const [k, btn] of camBtnMap) {
           if (dict.cameras[k]) btn.textContent = dict.cameras[k];
         }
+        syncStateBadgeUi(rig.stateName, currentStatusDetail);
         if (persist) {
           try {
             localStorage.setItem("mechaShark.lang", currentLang);
@@ -835,16 +958,6 @@
       });
       applyLanguage(currentLang, false);
 
-      function syncStateBadgeUi(key, detail = "") {
-        if (!manifest.states[key]) return;
-        for (const [k, b] of stateBtnMap) b.classList.toggle("active", k === key);
-        const col = rgbToCss(manifest.states[key].eyeColor);
-        statusDot.style.background = col;
-        statusDot.style.boxShadow = `0 0 10px ${col}`;
-        statusLabel.textContent = key.toUpperCase();
-        statusDetail.textContent = detail ? `· ${detail}` : "";
-      }
-
       let syncCompanionTestUi = () => {};
 
       function applyState(key, detail = "", bubble = "", forceEffects = false, bubbles = null) {
@@ -853,7 +966,7 @@
         rig.setState(key, { forceEffects });
         syncStateBadgeUi(key, detail);
         syncCompanionTestUi();
-        const col = rgbToCss(manifest.states[key].eyeColor);
+        const col = STATUS_COLORS[key] || "#4F8BFF";
 
         const bubbleList =
           Array.isArray(bubbles) && bubbles.length > 0
@@ -877,7 +990,6 @@
             });
           }
         } else if (key === "idle" || key === "drowsy" || key === "sleeping") {
-          // Let existing reply bubbles finish naturally, only clear working/waiting status pills
           clearStatusBubbles();
         }
       }
@@ -923,7 +1035,7 @@
       function setPanViewMode(on) {
         panViewMode = !!on;
         document.body.classList.toggle("pan-view-mode", panViewMode);
-        btnPanView.classList.toggle("active", panViewMode);
+        btnPanView.setAttribute("aria-checked", panViewMode ? "true" : "false");
       }
       btnPanView.addEventListener("click", () => setPanViewMode(!panViewMode));
       btnResetView.addEventListener("click", () => {
@@ -958,10 +1070,12 @@
       const bindOverride = (slId, valId, prop, fmt = (v) => v.toFixed(2)) => {
         const sl = document.getElementById(slId);
         const lb = document.getElementById(valId);
+        paintSliderTrack(sl);
         sl.addEventListener("input", () => {
           const v = parseFloat(sl.value);
           rig.overrides[prop] = v;
           lb.textContent = fmt(v);
+          paintSliderTrack(sl);
         });
       };
 
@@ -974,7 +1088,6 @@
       bindOverride("slPhys", "valPhys", "physicsStrength");
       bindOverride("slGlow", "valGlow", "eyeGlow");
 
-      // Torso suit crevice softening & techwear micro-mesh pattern sliders (persisted locally)
       const DEFAULT_SUIT_SMOOTH = 0.78;
       const DEFAULT_SUIT_PATTERN = 0.65;
       const slSuitSmooth = document.getElementById("slSuitSmooth");
@@ -989,8 +1102,10 @@
         engine.suitPattern = Number.isNaN(pt) ? DEFAULT_SUIT_PATTERN : pt;
         slSuitSmooth.value = engine.suitSmooth;
         valSuitSmooth.textContent = `${Math.round(engine.suitSmooth * 100)}%`;
+        paintSliderTrack(slSuitSmooth);
         slSuitPattern.value = engine.suitPattern;
         valSuitPattern.textContent = `${Math.round(engine.suitPattern * 100)}%`;
+        paintSliderTrack(slSuitPattern);
         if (persist) {
           try {
             localStorage.setItem("mechaShark.suitSmooth", String(engine.suitSmooth));
@@ -1038,39 +1153,85 @@
           ["slPhys", "valPhys", 1, "1.00"],
           ["slGlow", "valGlow", 1, "1.00"],
         ]) {
-          document.getElementById(slId).value = defVal;
+          const sl = document.getElementById(slId);
+          sl.value = defVal;
+          paintSliderTrack(sl);
           document.getElementById(valId).textContent = label;
         }
       });
 
-      // SFX Mode & Volume controls
+      // 5.4 Unified Audio Block (Mute Icon + Volume Slider + Alerts Only Switch)
+      const audioRowEl = document.getElementById("audioRow");
+      const btnMuteToggle = document.getElementById("btnMuteToggle");
+      const iconSpeakerOn = document.getElementById("iconSpeakerOn");
+      const iconSpeakerMuted = document.getElementById("iconSpeakerMuted");
       const slSfxVol = document.getElementById("slSfxVol");
       const valSfxVol = document.getElementById("valSfxVol");
+      const swAlertsOnly = document.getElementById("swAlertsOnly");
+
+      let lastActiveSfxMode = sfx.mode === "mute" ? "alerts" : sfx.mode;
+      let lastNonZeroVolume = sfx.volume > 0.005 ? sfx.volume : 0.55;
 
       function syncSfxUi() {
-        document.querySelectorAll("[data-sfx]").forEach((b) => {
-          b.classList.toggle("active", b.dataset.sfx === sfx.mode);
-        });
+        if (sfx.mode !== "mute") lastActiveSfxMode = sfx.mode;
+        if (sfx.volume > 0.005) lastNonZeroVolume = sfx.volume;
+        const isMuted = sfx.mode === "mute" || sfx.volume <= 0.005;
+        const alertsOnly = (sfx.mode === "mute" ? lastActiveSfxMode : sfx.mode) === "alerts";
+
+        audioRowEl.classList.toggle("muted", isMuted);
+        btnMuteToggle.classList.toggle("muted", isMuted);
+        iconSpeakerOn.style.display = isMuted ? "none" : "block";
+        iconSpeakerMuted.style.display = isMuted ? "block" : "none";
         slSfxVol.value = sfx.volume;
         valSfxVol.textContent = `${Math.round(sfx.volume * 100)}%`;
+        paintSliderTrack(slSfxVol);
+        swAlertsOnly.setAttribute("aria-checked", alertsOnly ? "true" : "false");
+        swAlertsOnly.classList.toggle("dimmed", isMuted);
       }
       syncSfxUi();
 
-      document.querySelectorAll("[data-sfx]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          sfx.unlock();
-          sfx.setMode(btn.dataset.sfx);
-          syncSfxUi();
-        });
+      btnMuteToggle.addEventListener("click", () => {
+        sfx.unlock();
+        const isMuted = sfx.mode === "mute" || sfx.volume <= 0.005;
+        if (isMuted) {
+          sfx.setMode(lastActiveSfxMode === "all" ? "all" : "alerts");
+          if (sfx.volume <= 0.005) {
+            sfx.setVolume(Math.max(0.25, lastNonZeroVolume));
+          }
+        } else {
+          lastActiveSfxMode = sfx.mode;
+          if (sfx.volume > 0.005) lastNonZeroVolume = sfx.volume;
+          sfx.setMode("mute");
+        }
+        syncSfxUi();
       });
 
       slSfxVol.addEventListener("input", () => {
         sfx.unlock();
-        sfx.setVolume(parseFloat(slSfxVol.value));
-        valSfxVol.textContent = `${Math.round(sfx.volume * 100)}%`;
+        const v = parseFloat(slSfxVol.value);
+        sfx.setVolume(v);
+        if (v > 0.005) {
+          lastNonZeroVolume = v;
+          if (sfx.mode === "mute") {
+            sfx.setMode(lastActiveSfxMode === "all" ? "all" : "alerts");
+          }
+        }
+        syncSfxUi();
       });
 
-      // Companion test helpers (clear toggle states for Overheat T1/T2 + 1-shot Bubble pulse)
+      swAlertsOnly.addEventListener("click", () => {
+        sfx.unlock();
+        const curAlerts = (sfx.mode === "mute" ? lastActiveSfxMode : sfx.mode) === "alerts";
+        const nextMode = curAlerts ? "all" : "alerts";
+        lastActiveSfxMode = nextMode;
+        sfx.setMode(nextMode);
+        if (sfx.volume <= 0.005) {
+          sfx.setVolume(Math.max(0.25, lastNonZeroVolume));
+        }
+        syncSfxUi();
+      });
+
+      // Companion Tests
       const btnTestHeat1 = document.getElementById("btnTestHeat1");
       const btnTestHeat2 = document.getElementById("btnTestHeat2");
       const btnTestBubble = document.getElementById("btnTestBubble");
@@ -1115,7 +1276,6 @@
         if (bubbleTestReturnTimer) clearTimeout(bubbleTestReturnTimer);
         const prevState = rig.stateName === "responding" ? "idle" : rig.stateName;
         lastReplyBatchSig = "";
-        lastReplyBatchList = [];
         recentSentHeads.clear();
         applyState("responding", "intro", "", true, tr().testBubbles);
         bubbleTestReturnTimer = setTimeout(() => {
@@ -1126,13 +1286,12 @@
         }, 6800);
       });
 
-      // Mouse gaze tracking + body-zone poke + full-body drag rub/pet + background drag pan + wheel zoom
-      // In Tauri native overlay mode: plain drag on character = pet/rub; Shift+drag / Alt+drag / Move-Unlocked = native window drag
+      // Move / Resize window mode
       let moveUnlocked = false;
       function setMoveUnlocked(on) {
         moveUnlocked = !!on;
         document.body.classList.toggle("move-unlocked", moveUnlocked);
-        btnUnlockMove.classList.toggle("active", moveUnlocked);
+        btnUnlockMove.setAttribute("aria-checked", moveUnlocked ? "true" : "false");
         if (isTauri && moveUnlocked) {
           tauriInvoke("set_click_through", { ignore: false }).catch(() => {});
         }
@@ -1148,7 +1307,6 @@
         }
       });
 
-      // Bind native Tauri frameless edge/corner resize handles
       const resizeHandles = Array.from(document.querySelectorAll(".resize-handle"));
       for (const handle of resizeHandles) {
         handle.addEventListener("pointerdown", (e) => {
@@ -1160,7 +1318,6 @@
         });
       }
 
-      // Persist overlay window size across restarts in Tauri mode
       if (isTauri) {
         let winSizeTimer = null;
         window.addEventListener("resize", () => {
@@ -1179,7 +1336,7 @@
       }
 
       let pointerDown = false;
-      let dragMode = null; // "pan" | "pet" | "rub" | "poke"
+      let dragMode = null;
       let downX = 0;
       let downY = 0;
       let lastX = 0;
@@ -1255,14 +1412,12 @@
         rig.pointerActive = false;
       });
 
-      // Prevent default context menu on canvas so Right-drag smoothly pans viewpoint
       canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
       canvas.addEventListener("pointerdown", (e) => {
         sfx.unlock();
         bumpRenderActivity();
 
-        // Right-click drag, Middle-click drag, Ctrl+Left drag, or HUD Pan View mode -> pan camera viewpoint inside window
         if (e.button === 2 || e.button === 1 || (e.button === 0 && (e.ctrlKey || panViewMode))) {
           e.preventDefault();
           pointerDown = true;
@@ -1275,7 +1430,6 @@
 
         if (e.button !== 0) return;
 
-        // Tauri native overlay window move: Shift+drag, Alt+drag, or Move & Resize unlocked
         if (isTauri && (moveUnlocked || e.shiftKey || e.altKey)) {
           tauriInvoke("start_window_drag").catch(() => {});
           return;
@@ -1333,29 +1487,27 @@
         } else if (e.key === "h" || e.key === "H") {
           document.body.classList.toggle("hud-hidden");
         } else if (e.key >= "1" && e.key <= "9") {
-          const k = stateKeys[parseInt(e.key, 10) - 1];
+          const k = STATE_ORDER[parseInt(e.key, 10) - 1];
           if (k) applyState(k);
         }
       });
 
-      // Performance / FPS cap (60 default, optional 30 Eco)
+      // Performance / FPS cap (60 default, optional 30 Eco switch)
       let targetFps = 60;
+      const swFpsEco = document.getElementById("swFpsEco");
       function applyFpsCap(fps, persist = true) {
         targetFps = fps <= 30 ? 30 : 60;
-        document.querySelectorAll("[data-fps]").forEach((b) => {
-          b.classList.toggle("active", Number(b.dataset.fps) === targetFps);
-        });
+        swFpsEco.setAttribute("aria-checked", targetFps <= 30 ? "true" : "false");
         if (persist) {
           try {
             localStorage.setItem("mecha_shark_fps", String(targetFps));
           } catch (_) {}
         }
       }
-      document.querySelectorAll("[data-fps]").forEach((btn) => {
-        btn.addEventListener("click", () => applyFpsCap(Number(btn.dataset.fps), true));
+      swFpsEco.addEventListener("click", () => {
+        applyFpsCap(targetFps <= 30 ? 60 : 30, true);
       });
 
-      // URL query params & saved preferences (with sensible defaults for Tauri desktop overlay)
       const params = new URLSearchParams(window.location.search);
       let savedFps = 60;
       try {
@@ -1373,7 +1525,6 @@
           savedCam = localStorage.getItem("mecha_shark_camera") || "upper";
         } catch (_) {}
         applyCamera(manifest.cameraPresets[savedCam] ? savedCam : "upper", true, false);
-        // Restore saved overlay window size if user resized it previously
         try {
           const rawSz = localStorage.getItem("mechaShark.windowSize");
           if (rawSz) {
@@ -1392,7 +1543,6 @@
       if (params.get("state")) applyState(params.get("state"));
       if (params.get("camera")) applyCamera(params.get("camera"), true);
       else {
-        // Restore custom panned/zoomed viewpoint if present
         try {
           const rawView = localStorage.getItem("mechaShark.customView");
           if (rawView) {
@@ -1408,7 +1558,6 @@
       if (params.get("hud") === "1") document.body.classList.remove("hud-hidden");
       if (params.get("fps")) applyFpsCap(Number(params.get("fps")));
 
-      // Resolve Bridge HTTP origin before skin discovery & SSE connection
       const bridgeParam = params.get("bridge");
       const bridgeOrigin =
         bridgeParam === "0"
@@ -1419,7 +1568,6 @@
           ? "http://127.0.0.1:8765"
           : window.location.origin;
 
-      // Restore saved, `.active`, or URL-selected character variant (for both Tauri IPC & HTTP bridge)
       const urlVariant = params.get("variant");
       let savedVariant = null;
       try {
@@ -1455,13 +1603,9 @@
         applyVariant(urlVariant, false);
       }
 
-      // Live Antigravity Bridge SSE connection (auto-fallback to LOCAL if static server)
-      let bridgeConnected = false;
-
       function setBridgeUi(connected) {
         bridgeConnected = connected;
-        bridgeBadge.textContent = connected ? "LIVE" : "LOCAL";
-        bridgeBadge.classList.toggle("connected", connected);
+        refreshHeaderBadgeTooltip();
       }
 
       let lastBridgeSeq = -1;
@@ -1491,10 +1635,7 @@
         if (data.variant) applyVariant(data.variant);
       }
 
-      // In browser/external-server mode, subscribe via SSE. In Tauri mode, native IPC (`agy:state`)
-      // pushes directly without duplicating traffic over a second EventSource connection.
       if (!isTauri && bridgeOrigin && typeof EventSource !== "undefined") {
-        // Probe /api/health once before opening EventSource to avoid noisy console 404s on static servers
         fetch(`${bridgeOrigin}/api/health`, { cache: "no-store" })
           .then((r) => (r.ok ? r.json() : null))
           .then((info) => {
@@ -1511,7 +1652,6 @@
           .catch(() => setBridgeUi(false));
       }
 
-      // Tauri v2 Native Overlay IPC: global cursor gaze + per-pixel alpha click-through + tray commands + direct state push
       if (isTauri) {
         let lastIgnoreCursor = null;
         const hudToggleEl = document.getElementById("hudToggle");
@@ -1529,10 +1669,7 @@
           if (moveUnlocked || pointerDown) return true;
           const hudVisible = !document.body.classList.contains("hud-hidden");
           if (hudVisible) {
-            if (
-              pointInVisibleRect(controlPanelEl, clientX, clientY) ||
-              pointInVisibleRect(statusDot.parentElement, clientX, clientY)
-            ) {
+            if (pointInVisibleRect(controlPanelEl, clientX, clientY)) {
               return true;
             }
             if (pointInVisibleRect(seGripEl, clientX, clientY, 4)) return true;
@@ -1602,11 +1739,10 @@
           } else if (cmd.type === "blink") {
             rig.triggerBlink();
           } else if (cmd.type === "notify" && cmd.text) {
-            showBubble(cmd.text, { statusStyle: true, durationMs: 4200 });
+            showBubble(cmd.text, { statusStyle: true, accentColor: "#4F8BFF", durationMs: 4200 });
           }
         });
 
-        // Push initial state snapshot & sync tray checkmarks
         tauriInvoke("get_bridge_state").then((snap) => {
           if (snap && snap.state) {
             setBridgeUi(true);
@@ -1615,7 +1751,6 @@
         }).catch(() => {});
       }
 
-      // Public external API for Bridge, Tauri v2, & postMessage integration
       window.MechaSharkWidget = {
         setState: (st, detail = "", bubble = "", bubbles = null) =>
           applyState(st, detail, bubble, false, bubbles),
@@ -1673,9 +1808,6 @@
         if (msg.type === "agy:pointer") rig.setGlobalPointer(msg.dxNorm ?? 0, msg.dyNorm ?? 0, msg.distPx ?? 0);
       });
 
-      // Render loop with automatic background-tab / inactive-desktop pause & adaptive FPS throttling:
-      // 60 fps (or user 30 Eco) when active/hovering/HUD open, stepping down to 30 fps in quiet idle,
-      // 24 fps in drowsy, 15 fps in sleeping, and 0 fps when hidden or on another virtual desktop.
       let lastTime = performance.now();
       let lastWallTime = Date.now();
       let lastDraw = 0;
@@ -1764,7 +1896,9 @@
         fpsFrames++;
         fpsAccum += dt;
         if (fpsAccum >= 0.4) {
-          fpsLabel.textContent = `${Math.round(fpsFrames / fpsAccum)} fps`;
+          currentFpsDisplay = `${Math.round(fpsFrames / fpsAccum)} fps`;
+          fpsLabel.textContent = currentFpsDisplay;
+          refreshHeaderBadgeTooltip();
           fpsFrames = 0;
           fpsAccum = 0;
           syncCompanionTestUi();

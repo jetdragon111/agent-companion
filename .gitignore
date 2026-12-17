@@ -19,6 +19,7 @@ assets/qa_preview/
 # Local dev / agent docs & helper scripts
 AGENTS.md
 PLAN.md
+UI_GUIDELINES.md
 optimization_and_next_brief.md
 scripts/dev_ops.ps1
 

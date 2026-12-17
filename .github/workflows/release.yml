@@ -87,12 +87,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $PSNativeCommandUseErrorActionPreference = $false
           $keep = @(
             "Mecha-Shark-Companion-windows-x64-recommended.zip",
             "Mecha-Shark-Companion-windows-x64-webview2-fallback.zip"
           )
           $existing = gh release view "${{ github.ref_name }}" --json assets --jq ".assets[].name" 2>$null
-          if ($LASTEXITCODE -eq 0 -and $existing) {
+          if ($LASTEXITCODE -ne 0) {
+            $global:LASTEXITCODE = 0
+            exit 0
+          }
+          if ($existing) {
             foreach ($asset in @($existing)) {
               $name = $asset.Trim()
               if ($name -and ($keep -notcontains $name)) {

@@ -15,7 +15,8 @@ use crate::rig::{HitResult, LayerPose, RigController};
 use crate::sfx::{SfxEngine, SfxMode};
 use crate::skins::{self, ExternalSkin};
 use crate::ui::{
-    build_overlay_ui, configure_egui_style_and_fonts, rgb_f32_to_color32, UiAction, UiState,
+    build_overlay_ui, configure_egui_style_and_fonts, semantic_state_color, UiAction, UiState,
+    ACCENT_ACTIVE,
 };
 use crate::uia_watcher;
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -260,6 +261,16 @@ impl NativeApp {
         ui_state.current_cam = prefs.camera_preset.clone();
         ui_state.sfx_mode = sfx_mode;
         ui_state.sfx_volume = prefs.sfx_volume;
+        ui_state.last_active_sfx_mode = if sfx_mode == SfxMode::Mute {
+            SfxMode::Alerts
+        } else {
+            sfx_mode
+        };
+        ui_state.last_nonzero_volume = if prefs.sfx_volume > 0.005 {
+            prefs.sfx_volume
+        } else {
+            0.55
+        };
         ui_state.target_fps = if prefs.target_fps <= 30 { 30 } else { 60 };
         ui_state.backdrop = prefs.backdrop.clone();
         ui_state.suit_smooth = prefs.suit_smooth;
@@ -367,12 +378,7 @@ impl NativeApp {
     }
 
     fn state_accent(&self, key: &str) -> egui::Color32 {
-        self.rig
-            .manifest
-            .states
-            .get(key)
-            .map(|s| rgb_f32_to_color32(s.eye_color))
-            .unwrap_or(egui::Color32::from_rgb(44, 230, 255))
+        semantic_state_color(key)
     }
 
     fn apply_state(&mut self, key: &str, detail: &str, bubble: &str, force: bool, bubbles: &[String]) {
@@ -458,7 +464,7 @@ impl NativeApp {
                 };
                 self.ui_state.bubbles.push_single(
                     msg,
-                    egui::Color32::from_rgb(250, 180, 50),
+                    semantic_state_color("working"),
                     true,
                     false,
                     3.2,
@@ -628,7 +634,7 @@ impl NativeApp {
                 };
                 self.ui_state.bubbles.push_single(
                     &msg,
-                    egui::Color32::from_rgb(56, 210, 255),
+                    ACCENT_ACTIVE,
                     true,
                     false,
                     2.6,
@@ -645,12 +651,18 @@ impl NativeApp {
             UiAction::SetSfxMode(m) => {
                 self.sfx.set_mode(m);
                 self.ui_state.sfx_mode = m;
+                if m != SfxMode::Mute {
+                    self.ui_state.last_active_sfx_mode = m;
+                }
                 self.prefs.sfx_mode = m.as_str().to_string();
                 save_prefs(&self.prefs);
             }
             UiAction::SetSfxVolume(v) => {
                 self.sfx.set_volume(v);
                 self.ui_state.sfx_volume = v;
+                if v > 0.005 {
+                    self.ui_state.last_nonzero_volume = v;
+                }
                 self.prefs.sfx_volume = v;
                 self.mark_prefs_dirty();
             }
@@ -795,7 +807,7 @@ impl NativeApp {
                     (false, true) => "Now visible on all virtual desktops.",
                     (false, false) => "Confined to the current virtual desktop.",
                 };
-                self.ui_state.bubbles.push_single(msg, egui::Color32::from_rgb(56, 210, 255), true, false, 4.0);
+                self.ui_state.bubbles.push_single(msg, ACCENT_ACTIVE, true, false, 4.0);
             }
             "reset_pos" => {
                 self.prefs.window_size = None;
@@ -830,7 +842,7 @@ impl NativeApp {
                 if let Some(ref tray) = self.tray {
                     tray.autostart_item.set_checked(is_autostart_enabled());
                 }
-                self.ui_state.bubbles.push_single(&msg, egui::Color32::from_rgb(56, 210, 255), true, false, 4.0);
+                self.ui_state.bubbles.push_single(&msg, ACCENT_ACTIVE, true, false, 4.0);
             }
             "toggle_hook" => {
                 let ko = self.ui_state.lang == "ko";
@@ -850,7 +862,7 @@ impl NativeApp {
                 if let Some(ref tray) = self.tray {
                     tray.hook_item.set_checked(hook::is_global_hook_installed());
                 }
-                self.ui_state.bubbles.push_single(&msg, egui::Color32::from_rgb(56, 210, 255), true, false, 4.0);
+                self.ui_state.bubbles.push_single(&msg, ACCENT_ACTIVE, true, false, 4.0);
             }
             "quit" => self.handle_ui_action(UiAction::QuitApp),
             _ => {}

@@ -2,6 +2,18 @@
 
 All notable changes to Mecha-Shark Companion are documented in this file.
 
+## v1.2.2
+
+### Character-Agnostic Studio Graphite UI/UX Overhaul (Native `wgpu` + WebGL2/Tauri 1:1 Parity)
+- Redesigned both the pure-Rust `egui` HUD (`native/src/ui.rs`) and the WebGL2/Tauri HUD (`viewer/index.html`, `viewer/style.css`) with a neutral **Studio Graphite** dark matte palette, surface elevation over borders, and zero neon glow or hardcoded cyan chrome so the interface fits any character colorway.
+- Reorganized the HUD by usage frequency: integrated Character Title + live flat-dot status badge into the panel header (removing the floating top-left status pill), unified SFX Mute / Volume Slider / Alerts Only into one synchronized audio block, separated Camera Framing segmented presets from Pan View and Move / Resize toggle switches, added formatted Character Skin labels with automatic dropdown fallback above 3 skins, grouped secondary tools (`Antigravity State` 3x3 flat-dot grid, `Backdrop & Performance`, `Companion Tests`, `Manual Rig Overrides`, `Controls & Shortcuts`) into a single hairline-divided accordion card collapsed by default, and pinned `EN / 한국어` + ghost `Quit App` to the panel footer.
+- Replaced all remaining Unicode UI glyphs with crisp DPI-independent vector icons (`egui::Painter` paths in native and inline `<svg>` in WebGL2/Tauri) while preserving Windows TrueType hinting and transparent click-through behavior.
+- Updated speech and status bubbles to matte Studio Graphite cards with 3px semantic state accent bars.
+
+### Antigravity `waiting` Prompt Detection & Audio Polish
+- Fixed `Waiting for user input..` multi-question (`ask_question`) prompts occasionally dropping into `working`: added prefix matching for `Waiting for user input`, `Asking N questions`, `Other (...)`, and `Submit ...`, prioritized active `waiting` prompts over mid-turn text streaming, and guarded `PostInvocation` fallback transitions from overwriting an active `waiting` state across both Rust and Python bridges.
+- Removed the repeating 2.6-second `work_tick` loop during `working`, gated `thinking`/`working` transition cues to play once per active turn (while preserving immediate playback on manual HUD clicks), softened `state_thinking`/`state_working` tones, and added a 6-second cooldown on `state_responding` cues so multi-step tool turns stay quiet and non-intrusive in `All` SFX mode.
+
 ## v1.2.1
 
 ### Native `wgpu` HUD, Typography & Click-Through Fixes

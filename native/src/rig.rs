@@ -218,7 +218,8 @@ pub struct RigController {
     reaction: ReactionOverlay,
     pat_sfx_cooldown: f32,
     rub_sfx_cooldown: f32,
-    work_tick_accum: f32,
+    work_sfx_played_in_turn: bool,
+    responding_sfx_cooldown: f32,
 
     smooth_nod_y: f32,
     smooth_crouch: f32,
@@ -342,7 +343,8 @@ impl RigController {
             reaction: ReactionOverlay::default(),
             pat_sfx_cooldown: 0.0,
             rub_sfx_cooldown: 0.0,
-            work_tick_accum: 0.0,
+            work_sfx_played_in_turn: false,
+            responding_sfx_cooldown: 0.0,
             smooth_nod_y: 0.0,
             smooth_crouch: 0.0,
             smooth_arm_lift_y: 0.0,
@@ -454,6 +456,10 @@ impl RigController {
             self.sleepy_factor = 0.0;
         }
 
+        if matches!(name, "idle" | "drowsy" | "sleeping" | "done" | "waiting" | "error") {
+            self.work_sfx_played_in_turn = false;
+        }
+
         if !changed && !force_effects {
             self.compute_overheat_and_blush();
             return;
@@ -490,9 +496,24 @@ impl RigController {
                 self.vfx.burst_waiting_prompt(8);
                 self.emit_sfx("state_waiting", false);
             }
-            "working" => self.emit_sfx("state_working", false),
-            "thinking" => self.emit_sfx("state_thinking", false),
-            "responding" => self.emit_sfx("state_responding", false),
+            "working" => {
+                if force_effects || !self.work_sfx_played_in_turn {
+                    self.work_sfx_played_in_turn = true;
+                    self.emit_sfx("state_working", false);
+                }
+            }
+            "thinking" => {
+                if force_effects || !self.work_sfx_played_in_turn {
+                    self.work_sfx_played_in_turn = true;
+                    self.emit_sfx("state_thinking", false);
+                }
+            }
+            "responding" => {
+                if force_effects || self.responding_sfx_cooldown <= 0.0 {
+                    self.responding_sfx_cooldown = 6.0;
+                    self.emit_sfx("state_responding", false);
+                }
+            }
             _ => {}
         }
         self.compute_overheat_and_blush();
@@ -1133,15 +1154,9 @@ impl RigController {
         self.state_time += real_dt;
         self.pat_sfx_cooldown = (self.pat_sfx_cooldown - safe_dt).max(0.0);
         self.rub_sfx_cooldown = (self.rub_sfx_cooldown - safe_dt).max(0.0);
+        self.responding_sfx_cooldown = (self.responding_sfx_cooldown - real_dt).max(0.0);
 
         self.advance_wall_clock(real_dt);
-        if self.state_name == "working" {
-            self.work_tick_accum += safe_dt;
-            if self.work_tick_accum >= 2.6 {
-                self.work_tick_accum = 0.0;
-                self.emit_sfx("work_tick", false);
-            }
-        }
 
         if self.happiness > 25.0 {
             self.happiness = (self.happiness - real_dt * 0.06).max(25.0);
@@ -1654,5 +1669,43 @@ mod tests {
 
         rig.advance_wall_clock(240.0);
         assert_eq!(rig.cumulative_work_sec, 0.0);
+    }
+
+    #[test]
+    fn working_and_thinking_sfx_plays_once_per_turn_without_periodic_ticks() {
+        let (mut rig, mut poses) = make_rig();
+        rig.pending_sfx.clear();
+
+        // Turn start: idle -> thinking plays once
+        rig.set_state("thinking", false);
+        assert_eq!(rig.pending_sfx.len(), 1);
+        assert_eq!(rig.pending_sfx[0].event, "state_thinking");
+        rig.pending_sfx.clear();
+
+        // Mid-turn loops (thinking <-> working) stay silent, and sustained working emits zero work_tick
+        rig.set_state("working", false);
+        for _ in 0..100 {
+            rig.update(0.05, 0.05, None, &mut poses);
+        }
+        rig.set_state("thinking", false);
+        rig.set_state("working", false);
+        assert!(
+            rig.pending_sfx.is_empty(),
+            "expected no repeated work/thinking SFX in same turn, got {:?}",
+            rig.pending_sfx.iter().map(|c| c.event).collect::<Vec<_>>()
+        );
+
+        // Manual HUD clicks (force_effects = true) still preview immediately
+        rig.set_state("working", true);
+        assert_eq!(rig.pending_sfx.len(), 1);
+        assert_eq!(rig.pending_sfx[0].event, "state_working");
+        rig.pending_sfx.clear();
+
+        // Finishing turn resets gate so next turn plays once again
+        rig.set_state("done", false);
+        rig.pending_sfx.clear();
+        rig.set_state("thinking", false);
+        assert_eq!(rig.pending_sfx.len(), 1);
+        assert_eq!(rig.pending_sfx[0].event, "state_thinking");
     }
 }

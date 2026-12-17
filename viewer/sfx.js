@@ -129,10 +129,10 @@ export class MechaSharkSFX {
         this._playThinking(now);
         break;
       case "state_working":
-        this._playWorking(now, 0.22);
+        this._playWorking(now, 0.13);
         break;
       case "work_tick":
-        this._playWorking(now, 0.09);
+        this._playWorking(now, 0.06);
         break;
       case "state_responding":
         this._playResponding(now);
@@ -206,15 +206,15 @@ export class MechaSharkSFX {
   }
 
   _playThinking(now) {
-    // Low warm sonar ping
-    this._tone(now, 0.34, 240, 195, "sine", 0.22, 0.025);
-    this._tone(now + 0.04, 0.28, 480, 390, "triangle", 0.08, 0.02);
+    // Soft warm sonar ping
+    this._tone(now, 0.30, 225, 190, "sine", 0.14, 0.032);
+    this._tone(now + 0.04, 0.24, 450, 380, "triangle", 0.045, 0.028);
   }
 
   _playWorking(now, gain) {
-    // Crisp high-tech data micro-tick
-    this._tone(now, 0.045, 920, 1280, "triangle", gain, 0.004);
-    this._tone(now + 0.04, 0.038, 1340, 1120, "sine", gain * 0.7, 0.004);
+    // Gentle low-fatigue data micro-tick
+    this._tone(now, 0.048, 740, 960, "sine", gain, 0.008);
+    this._tone(now + 0.042, 0.042, 980, 860, "sine", gain * 0.62, 0.008);
   }
 
   _playResponding(now) {
