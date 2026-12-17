@@ -10,8 +10,8 @@ Interactive 2.5D desktop companion overlay for Windows. Runs standalone with tra
 
 Get the latest Windows build from [Releases](../../releases):
 
-- **`Mecha-Shark-Companion-windows-x64-recommended.zip` (Recommended)**: Native Rust (`wgpu` / DirectX 12) single-process build. Lowest memory usage and no WebView2 required. Extract and run `Mecha-Shark-Companion.exe`.
-- **`Mecha-Shark-Companion-windows-x64-webview2-fallback.zip` (Fallback / Heavier)**: Tauri v2 + Edge WebView2 build. Only needed if your GPU or VM does not support DirectX 12.
+- **`Mecha-Shark-Companion-windows-x64-recommended.zip` (Recommended)**: Tauri v2 + WebView2 build. Most stable, actively developed primary build across Windows 10/11 GPUs and VMs. Extract and run `Mecha-Shark-Companion.exe`.
+- **`Mecha-Shark-Companion-windows-x64-native-experimental.zip` (Experimental)**: Pure-Rust (`wgpu` / DirectX 12) single-process build without WebView2. Frozen experimental build; may have GPU driver, DPI, or input quirks.
 
 > Unsigned open-source build. If Windows SmartScreen appears on first launch, click **More info > Run anyway**, or build from source below.
 
@@ -50,13 +50,13 @@ Prerequisites: Windows 10/11, Visual Studio C++ Build Tools, Rust (stable MSVC),
 > Close any running `Mecha-Shark-Companion.exe` (or `mecha-shark-companion.exe`) instance before rebuilding so Windows does not lock the target binary during linking.
 
 ```powershell
-# Pure-Rust wgpu native overlay (single process, zero WebView2)
-node scripts/stage_frontend.mjs
-cargo build --release --manifest-path native/Cargo.toml
-
-# Tauri v2 (WebView2 + NSIS/MSI installers)
+# Tauri v2 (Recommended, WebView2 + NSIS/MSI installers)
 npm install
 npm run build
+
+# Pure-Rust wgpu native overlay (Experimental / frozen at v1.2.2)
+node scripts/stage_frontend.mjs
+cargo build --release --manifest-path native/Cargo.toml
 ```
 
 Browser-only dev server (Python 3):

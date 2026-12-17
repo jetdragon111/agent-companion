@@ -37,11 +37,11 @@ jobs:
       - name: Stage runtime frontend & assets
         run: node scripts/stage_frontend.mjs
 
-      - name: Build Pure-Rust wgpu native overlay (Recommended)
-        run: cargo build --release --manifest-path native/Cargo.toml
-
-      - name: Build Tauri v2 WebView2 fallback binary
+      - name: Build Tauri v2 desktop overlay (Recommended)
         run: npx tauri build --no-bundle
+
+      - name: Build Pure-Rust wgpu native overlay (Experimental)
+        run: cargo build --release --manifest-path native/Cargo.toml
 
       - name: Package Release ZIPs
         shell: pwsh
@@ -55,23 +55,23 @@ jobs:
             "4. Hold Shift + Drag (or Alt + Drag) on the character to move the window."
           )
 
-          $stageNative = "release_portable_native"
-          New-Item -ItemType Directory -Force -Path $stageNative | Out-Null
-          Copy-Item "native\target\release\mecha-shark-companion.exe" "$stageNative\Mecha-Shark-Companion.exe"
-          Copy-Item "LICENSE" "$stageNative\LICENSE.txt"
-          Copy-Item "LICENSE-ASSETS" "$stageNative\LICENSE-ASSETS.txt"
-          Copy-Item "CREDITS.md" "$stageNative\CREDITS.md"
-          ($readmeLines -join "`r`n") | Set-Content -Encoding UTF8 "$stageNative\README-PORTABLE.txt"
-          Compress-Archive -Path "$stageNative\*" -DestinationPath "Mecha-Shark-Companion-windows-x64-recommended.zip" -Force
+          $stageRecommended = "release_portable_recommended"
+          New-Item -ItemType Directory -Force -Path $stageRecommended | Out-Null
+          Copy-Item "src-tauri\target\release\mecha-shark-companion.exe" "$stageRecommended\Mecha-Shark-Companion.exe"
+          Copy-Item "LICENSE" "$stageRecommended\LICENSE.txt"
+          Copy-Item "LICENSE-ASSETS" "$stageRecommended\LICENSE-ASSETS.txt"
+          Copy-Item "CREDITS.md" "$stageRecommended\CREDITS.md"
+          ($readmeLines -join "`r`n") | Set-Content -Encoding UTF8 "$stageRecommended\README-PORTABLE.txt"
+          Compress-Archive -Path "$stageRecommended\*" -DestinationPath "Mecha-Shark-Companion-windows-x64-recommended.zip" -Force
 
-          $stageFallback = "release_portable_fallback"
-          New-Item -ItemType Directory -Force -Path $stageFallback | Out-Null
-          Copy-Item "src-tauri\target\release\mecha-shark-companion.exe" "$stageFallback\Mecha-Shark-Companion.exe"
-          Copy-Item "LICENSE" "$stageFallback\LICENSE.txt"
-          Copy-Item "LICENSE-ASSETS" "$stageFallback\LICENSE-ASSETS.txt"
-          Copy-Item "CREDITS.md" "$stageFallback\CREDITS.md"
-          ($readmeLines -join "`r`n") | Set-Content -Encoding UTF8 "$stageFallback\README-PORTABLE.txt"
-          Compress-Archive -Path "$stageFallback\*" -DestinationPath "Mecha-Shark-Companion-windows-x64-webview2-fallback.zip" -Force
+          $stageExperimental = "release_portable_native_experimental"
+          New-Item -ItemType Directory -Force -Path $stageExperimental | Out-Null
+          Copy-Item "native\target\release\mecha-shark-companion.exe" "$stageExperimental\Mecha-Shark-Companion.exe"
+          Copy-Item "LICENSE" "$stageExperimental\LICENSE.txt"
+          Copy-Item "LICENSE-ASSETS" "$stageExperimental\LICENSE-ASSETS.txt"
+          Copy-Item "CREDITS.md" "$stageExperimental\CREDITS.md"
+          ($readmeLines -join "`r`n") | Set-Content -Encoding UTF8 "$stageExperimental\README-PORTABLE.txt"
+          Compress-Archive -Path "$stageExperimental\*" -DestinationPath "Mecha-Shark-Companion-windows-x64-native-experimental.zip" -Force
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -79,7 +79,7 @@ jobs:
           name: mecha-shark-windows-x64
           path: |
             Mecha-Shark-Companion-windows-x64-recommended.zip
-            Mecha-Shark-Companion-windows-x64-webview2-fallback.zip
+            Mecha-Shark-Companion-windows-x64-native-experimental.zip
 
       - name: Remove stale release assets if re-publishing tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -90,7 +90,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false
           $keep = @(
             "Mecha-Shark-Companion-windows-x64-recommended.zip",
-            "Mecha-Shark-Companion-windows-x64-webview2-fallback.zip"
+            "Mecha-Shark-Companion-windows-x64-native-experimental.zip"
           )
           $existing = gh release view "${{ github.ref_name }}" --json assets --jq ".assets[].name" 2>$null
           if ($LASTEXITCODE -ne 0) {
@@ -112,8 +112,8 @@ jobs:
         run: |
           @'
           ### Downloads
-          - **`Mecha-Shark-Companion-windows-x64-recommended.zip` (Recommended)**: Native Rust (`wgpu` / DirectX 12) single-process build. Lowest memory usage, no WebView2 required.
-          - **`Mecha-Shark-Companion-windows-x64-webview2-fallback.zip` (Fallback)**: Tauri v2 + WebView2 build. Use only if DirectX 12 is unavailable on your GPU or VM.
+          - **`Mecha-Shark-Companion-windows-x64-recommended.zip` (Recommended)**: Tauri v2 + WebView2 build. Most stable, actively developed primary build across Windows 10/11 GPUs and VMs.
+          - **`Mecha-Shark-Companion-windows-x64-native-experimental.zip` (Experimental)**: Pure-Rust (`wgpu` / DirectX 12) single-process build without WebView2. Frozen experimental build.
 
           > Portable Windows 10/11 build (unsigned). If Windows SmartScreen appears, click **More info > Run anyway**.
           '@ | Set-Content -Encoding UTF8 "release_notes.md"
@@ -128,7 +128,7 @@ jobs:
           body_path: release_notes.md
           files: |
             Mecha-Shark-Companion-windows-x64-recommended.zip
-            Mecha-Shark-Companion-windows-x64-webview2-fallback.zip
+            Mecha-Shark-Companion-windows-x64-native-experimental.zip
 
       - name: Sync release description on tag re-publish
         if: startsWith(github.ref, 'refs/tags/v')

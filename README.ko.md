@@ -10,8 +10,8 @@ Windows용 인터랙티브 2.5D 데스크톱 컴패니언 오버레이입니다.
 
 [Releases](../../releases)에서 최신 Windows 빌드를 받을 수 있습니다.
 
-- **`Mecha-Shark-Companion-windows-x64-recommended.zip` (권장)**: 순수 Rust (`wgpu` / DirectX 12) 단일 프로세스 빌드. 메모리 사용량이 가장 낮고 WebView2가 필요 없습니다. 압축을 풀고 `Mecha-Shark-Companion.exe`를 실행하세요.
-- **`Mecha-Shark-Companion-windows-x64-webview2-fallback.zip` (대체용 / 무거움)**: Tauri v2 + Edge WebView2 빌드. GPU나 가상 머신에서 DirectX 12를 쓸 수 없는 경우에만 사용하세요.
+- **`Mecha-Shark-Companion-windows-x64-recommended.zip` (권장)**: Tauri v2 + Edge WebView2 빌드. 가장 안정적이며 주력으로 개발되는 기본 빌드입니다. 압축을 풀고 `Mecha-Shark-Companion.exe`를 실행하세요.
+- **`Mecha-Shark-Companion-windows-x64-native-experimental.zip` (실험적)**: 순수 Rust (`wgpu` / DirectX 12) 단일 프로세스 빌드 (WebView2 미사용). v1.2.2 기준 동결된 실험적 빌드로, 환경에 따라 GPU 드라이버·DPI·입력 호환성 이슈가 있을 수 있습니다.
 
 > 코드 서명이 없는 오픈소스 빌드입니다. 첫 실행 시 Windows SmartScreen 경고가 뜨면 **추가 정보 > 실행**을 누르거나 아래 안내대로 직접 빌드할 수 있습니다.
 
@@ -50,13 +50,13 @@ Windows용 인터랙티브 2.5D 데스크톱 컴패니언 오버레이입니다.
 > 빌드 전 실행 중인 `Mecha-Shark-Companion.exe` (또는 `mecha-shark-companion.exe`) 프로세스를 먼저 종료해 주세요. 실행 중이면 Windows 파일 잠금으로 링크 단계에서 덮어쓰기가 실패할 수 있습니다.
 
 ```powershell
-# 순수 Rust wgpu 네이티브 오버레이 (단일 프로세스, WebView2 미사용)
-node scripts/stage_frontend.mjs
-cargo build --release --manifest-path native/Cargo.toml
-
-# Tauri v2 (WebView2 + NSIS/MSI 설치 파일)
+# Tauri v2 (권장, WebView2 + NSIS/MSI 설치 파일)
 npm install
 npm run build
+
+# 순수 Rust wgpu 네이티브 오버레이 (실험적 / v1.2.2 동결)
+node scripts/stage_frontend.mjs
+cargo build --release --manifest-path native/Cargo.toml
 ```
 
 브라우저 전용 개발 서버 (Python 3):

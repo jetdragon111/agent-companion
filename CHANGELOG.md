@@ -10,6 +10,9 @@ All notable changes to Mecha-Shark Companion are documented in this file.
 - Replaced all remaining Unicode UI glyphs with crisp DPI-independent vector icons (`egui::Painter` paths in native and inline `<svg>` in WebGL2/Tauri) while preserving Windows TrueType hinting and transparent click-through behavior.
 - Updated speech and status bubbles to matte Studio Graphite cards with 3px semantic state accent bars.
 
+### Release Channel Priority
+- Promoted the optimized Tauri v2 + WebGL2 build (`Mecha-Shark-Companion-windows-x64-recommended.zip`) back to the primary recommended Windows release, and demoted the pure-Rust `wgpu` build (`Mecha-Shark-Companion-windows-x64-native-experimental.zip`) to an experimental frozen build as active development focuses on Tauri v2.
+
 ### Antigravity `waiting` Prompt Detection & Audio Polish
 - Fixed `Waiting for user input..` multi-question (`ask_question`) prompts occasionally dropping into `working`: added prefix matching for `Waiting for user input`, `Asking N questions`, `Other (...)`, and `Submit ...`, prioritized active `waiting` prompts over mid-turn text streaming, and guarded `PostInvocation` fallback transitions from overwriting an active `waiting` state across both Rust and Python bridges.
 - Removed the repeating 2.6-second `work_tick` loop during `working`, gated `thinking`/`working` transition cues to play once per active turn (while preserving immediate playback on manual HUD clicks), softened `state_thinking`/`state_working` tones, and added a 6-second cooldown on `state_responding` cues so multi-step tool turns stay quiet and non-intrusive in `All` SFX mode.
