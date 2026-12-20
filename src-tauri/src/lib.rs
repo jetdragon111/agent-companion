@@ -1,3 +1,4 @@
+mod ambient_rim;
 mod bridge;
 pub mod hook;
 mod skins;
@@ -53,6 +54,8 @@ struct AppState {
     move_unlocked: Arc<AtomicBool>,
     all_desktops: Arc<AtomicBool>,
     lang_ko: Arc<AtomicBool>,
+    ambient_rim_enabled: Arc<AtomicBool>,
+    ambient_rim_rgb: Arc<Mutex<[f32; 3]>>,
     allow_exit: Arc<AtomicBool>,
     last_skins_fp: Arc<Mutex<String>>,
     move_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
@@ -145,6 +148,58 @@ fn write_lang_ko_pref(is_ko: bool) {
     if let Some(dir) = app_data_dir() {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join("lang.txt"), if is_ko { "ko\n" } else { "en\n" });
+    }
+}
+
+fn read_ambient_rim_pref() -> bool {
+    let Some(dir) = app_data_dir() else {
+        return true;
+    };
+    let raw = std::fs::read_to_string(dir.join("ambient_rim.txt")).unwrap_or_default();
+    if raw.trim().is_empty() {
+        return true;
+    }
+    !matches!(raw.trim(), "0" | "false" | "no")
+}
+
+fn write_ambient_rim_pref(enabled: bool) {
+    if let Some(dir) = app_data_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("ambient_rim.txt"), if enabled { "1\n" } else { "0\n" });
+    }
+}
+
+#[tauri::command]
+fn set_ambient_rim(state: State<'_, AppState>, enabled: bool) -> ambient_rim::AmbientRimPayload {
+    state.ambient_rim_enabled.store(enabled, Ordering::Relaxed);
+    write_ambient_rim_pref(enabled);
+    let rgb = state
+        .ambient_rim_rgb
+        .lock()
+        .map(|g| *g)
+        .unwrap_or([0.65, 0.78, 0.92]);
+    let lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+    ambient_rim::AmbientRimPayload {
+        r: rgb[0],
+        g: rgb[1],
+        b: rgb[2],
+        lum,
+    }
+}
+
+#[tauri::command]
+fn get_ambient_rim(state: State<'_, AppState>) -> ambient_rim::AmbientRimPayload {
+    let rgb = state
+        .ambient_rim_rgb
+        .lock()
+        .map(|g| *g)
+        .unwrap_or([0.65, 0.78, 0.92]);
+    let lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+    ambient_rim::AmbientRimPayload {
+        r: rgb[0],
+        g: rgb[1],
+        b: rgb[2],
+        lum,
     }
 }
 
@@ -654,7 +709,12 @@ impl Drop for VirtualDesktopProbe {
     }
 }
 
-fn spawn_global_cursor_poller(app: AppHandle, hub: Arc<StateHub>, all_desktops: Arc<AtomicBool>) {
+fn spawn_global_cursor_poller(
+    app: AppHandle,
+    hub: Arc<StateHub>,
+    all_desktops: Arc<AtomicBool>,
+    window_visible: Arc<AtomicBool>,
+) {
     std::thread::spawn(move || {
         #[cfg(windows)]
         let desktop_probe = VirtualDesktopProbe::new();
@@ -699,6 +759,7 @@ fn spawn_global_cursor_poller(app: AppHandle, hub: Arc<StateHub>, all_desktops: 
             let effective_visible = win_visible && on_current_desktop;
             if effective_visible != last_visible_state {
                 last_visible_state = effective_visible;
+                window_visible.store(effective_visible, Ordering::Relaxed);
                 let _ = win.emit("window:visibility", json!({ "visible": effective_visible }));
             }
             if !effective_visible {
@@ -777,8 +838,15 @@ pub fn run() {
     let move_unlocked = Arc::new(AtomicBool::new(false));
     let all_desktops = Arc::new(AtomicBool::new(read_all_desktops_pref()));
     let lang_ko = Arc::new(AtomicBool::new(read_lang_ko_pref()));
+    let ambient_rim_enabled = Arc::new(AtomicBool::new(read_ambient_rim_pref()));
+    let ambient_rim_rgb = Arc::new(Mutex::new([0.65f32, 0.78f32, 0.92f32]));
+    let window_visible = Arc::new(AtomicBool::new(true));
     let setup_all_desktops = Arc::clone(&all_desktops);
     let poller_all_desktops = Arc::clone(&all_desktops);
+    let poller_visible = Arc::clone(&window_visible);
+    let rim_enabled_worker = Arc::clone(&ambient_rim_enabled);
+    let rim_visible_worker = Arc::clone(&window_visible);
+    let rim_rgb_worker = Arc::clone(&ambient_rim_rgb);
     let poller_hub = Arc::clone(&hub);
     let allow_exit = Arc::new(AtomicBool::new(false));
     let win_allow_exit = Arc::clone(&allow_exit);
@@ -792,6 +860,8 @@ pub fn run() {
             move_unlocked: Arc::clone(&move_unlocked),
             all_desktops: Arc::clone(&all_desktops),
             lang_ko: Arc::clone(&lang_ko),
+            ambient_rim_enabled: Arc::clone(&ambient_rim_enabled),
+            ambient_rim_rgb: Arc::clone(&ambient_rim_rgb),
             allow_exit: Arc::clone(&allow_exit),
             last_skins_fp,
             move_item: Mutex::new(None),
@@ -837,6 +907,8 @@ pub fn run() {
             open_skins_folder,
             reload_skins,
             set_language,
+            set_ambient_rim,
+            get_ambient_rim,
             log_frontend_event,
             quit_app
         ])
@@ -1180,8 +1252,19 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // 4. Start adaptive Win32 cursor gaze & virtual-desktop poller + OS-native skins watcher
-            spawn_global_cursor_poller(app_handle.clone(), poller_hub, poller_all_desktops);
+            // 4. Start adaptive Win32 cursor gaze & virtual-desktop poller + ambient rim sampler + OS-native skins watcher
+            spawn_global_cursor_poller(
+                app_handle.clone(),
+                poller_hub,
+                poller_all_desktops,
+                poller_visible,
+            );
+            ambient_rim::spawn_ambient_rim_sampler(
+                app_handle.clone(),
+                rim_enabled_worker,
+                rim_visible_worker,
+                rim_rgb_worker,
+            );
             spawn_skins_watcher(app_handle, watcher_skins_fp);
 
             Ok(())

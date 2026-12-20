@@ -13,6 +13,7 @@
 </head>
 <body>
   <canvas id="stage"></canvas>
+  <canvas id="debugOverlay" aria-hidden="true"></canvas>
 
   <div class="bubble-stack" id="bubbleStack"></div>
   <div class="move-banner" id="moveBanner" title="Drag to move window, drag edges/corners to resize, press Esc to lock">
@@ -155,6 +156,14 @@
               <span data-i18n="fps30">30 fps Eco</span>
               <span class="switch-pill" aria-hidden="true"></span>
             </button>
+            <button class="switch-row" id="swAmbientRim" role="switch" aria-checked="true" title="Tint armor edges with surrounding desktop colors (~3 Hz)">
+              <span data-i18n="ambientRim">Ambient Rim Light</span>
+              <span class="switch-pill" aria-hidden="true"></span>
+            </button>
+            <div class="slider-group" id="rimIntensityGroup">
+              <div class="slider-head"><span data-i18n="slRimIntensity">Rim Intensity</span><span id="valRimIntensity">55%</span></div>
+              <input type="range" class="graphite-slider" id="slRimIntensity" min="0" max="1" step="0.05" value="0.55" />
+            </div>
           </div>
         </details>
 
@@ -276,10 +285,11 @@
 
   <script type="module">
     import { WebGL2RigEngine } from "./engine.js";
-    import { MechaSharkRig } from "./rig.js";
+    import { MechaSharkRig, evalTorsoDeform } from "./rig.js";
     import { MechaSharkSFX } from "./sfx.js";
 
     const canvas = document.getElementById("stage");
+    const debugCanvas = document.getElementById("debugOverlay");
     const bubbleStackEl = document.getElementById("bubbleStack");
     const charTitleEl = document.getElementById("charTitle");
     const headerStateBadge = document.getElementById("headerStateBadge");
@@ -411,6 +421,8 @@
           bgStudio: "Studio",
           bgChecker: "Checker",
           fps30: "30 fps Eco",
+          ambientRim: "Ambient Rim Light",
+          slRimIntensity: "Rim Intensity",
           secTests: "Companion Tests",
           btnBubble: "Bubble",
           btnHeat1: "Heat T1",
@@ -480,6 +492,8 @@
           bgStudio: "스튜디오",
           bgChecker: "체커보드",
           fps30: "30 fps 절전",
+          ambientRim: "주변광 림 라이팅",
+          slRimIntensity: "림 라이팅 강도",
           secTests: "테스트 기능",
           btnBubble: "말풍선",
           btnHeat1: "과열 1단계",
@@ -670,6 +684,9 @@
           entry.typeTimer = setInterval(() => {
             i = Math.min(clean.length, i + step);
             el.textContent = clean.slice(0, i);
+            if (!isWaiting && i > 0) {
+              rig.pushSpeechTextChar(clean[i - 1]);
+            }
             if (i >= clean.length) {
               clearInterval(entry.typeTimer);
               entry.typeTimer = null;
@@ -1064,6 +1081,17 @@
       document.getElementById("hudToggle").addEventListener("click", () => {
         bumpRenderActivity();
         document.body.classList.toggle("hud-hidden");
+      });
+
+      // Keep expanded accordion content visible inside scrollable HUD on small windows
+      document.querySelectorAll("details.acc-item").forEach((det) => {
+        det.addEventListener("toggle", () => {
+          if (det.open) {
+            requestAnimationFrame(() => {
+              det.scrollIntoView({ block: "nearest", behavior: "smooth" });
+            });
+          }
+        });
       });
 
       // Manual override sliders
@@ -1508,6 +1536,58 @@
         applyFpsCap(targetFps <= 30 ? 60 : 30, true);
       });
 
+      // Ambient Screen-Edge Rim Lighting (Phase 7-1: UI_GUIDELINES.md compliant toggle + intensity slider)
+      const swAmbientRim = document.getElementById("swAmbientRim");
+      const rimIntensityGroup = document.getElementById("rimIntensityGroup");
+      const slRimIntensity = document.getElementById("slRimIntensity");
+      const valRimIntensity = document.getElementById("valRimIntensity");
+      const DEFAULT_RIM_INTENSITY = 0.55;
+
+      function applyAmbientRim(enabled, intensity = engine.rimIntensity, persist = true) {
+        const on = Boolean(enabled);
+        const inten = Math.max(0, Math.min(1, Number(intensity)));
+        engine.rimEnabled = on;
+        engine.rimIntensity = Number.isNaN(inten) ? DEFAULT_RIM_INTENSITY : inten;
+        swAmbientRim.setAttribute("aria-checked", on ? "true" : "false");
+        rimIntensityGroup.style.opacity = on ? "1" : "0.4";
+        slRimIntensity.value = engine.rimIntensity;
+        valRimIntensity.textContent = `${Math.round(engine.rimIntensity * 100)}%`;
+        paintSliderTrack(slRimIntensity);
+        if (persist) {
+          try {
+            localStorage.setItem("mechaShark.ambientRim", on ? "1" : "0");
+            localStorage.setItem("mechaShark.rimIntensity", String(engine.rimIntensity));
+          } catch (_) {}
+        }
+        if (isTauri) {
+          tauriInvoke("set_ambient_rim", { enabled: on })
+            .then((p) => {
+              if (p && typeof p.r === "number") engine.setAmbientRimColor(p.r, p.g, p.b);
+            })
+            .catch(() => {});
+        }
+      }
+
+      {
+        let initRimOn = true;
+        let initRimInt = DEFAULT_RIM_INTENSITY;
+        try {
+          const savedOn = localStorage.getItem("mechaShark.ambientRim");
+          if (savedOn === "0" || savedOn === "false") initRimOn = false;
+          const savedInt = parseFloat(localStorage.getItem("mechaShark.rimIntensity"));
+          if (!Number.isNaN(savedInt)) initRimInt = savedInt;
+        } catch (_) {}
+        applyAmbientRim(initRimOn, initRimInt, false);
+      }
+
+      swAmbientRim.addEventListener("click", () => {
+        applyAmbientRim(!engine.rimEnabled, engine.rimIntensity, true);
+      });
+      slRimIntensity.addEventListener("input", () => {
+        const v = parseFloat(slRimIntensity.value);
+        applyAmbientRim(v > 0.005 ? true : engine.rimEnabled, v, true);
+      });
+
       const params = new URLSearchParams(window.location.search);
       let savedFps = 60;
       try {
@@ -1557,6 +1637,145 @@
       if (params.get("hud") === "0") document.body.classList.add("hud-hidden");
       if (params.get("hud") === "1") document.body.classList.remove("hud-hidden");
       if (params.get("fps")) applyFpsCap(Number(params.get("fps")));
+
+      // Phase C (P3-8): ?debugSeams=1 live socket/seam marker overlay (URL query or console API only)
+      let debugSeamsEnabled = params.get("debugSeams") === "1";
+      let debugCtx = null;
+
+      function setDebugSeams(on) {
+        debugSeamsEnabled = Boolean(on);
+        if (debugCanvas) {
+          debugCanvas.style.display = debugSeamsEnabled ? "block" : "none";
+          if (debugSeamsEnabled && !debugCtx) {
+            debugCtx = debugCanvas.getContext("2d");
+          }
+        }
+        if (debugSeamsEnabled) bumpRenderActivity();
+      }
+      if (debugSeamsEnabled) setDebugSeams(true);
+
+      function evaluateSeamMarkers() {
+        const torsoLayer = engine.layerMap.get("torso_base");
+        const legsLayer = engine.layerMap.get("legs_base");
+        const jawLayer = engine.layerMap.get("jaw_lower");
+        const sockets = manifest.rigConfig?.sockets || {};
+        const shL = sockets.shoulderLeft || [1226, 631];
+        const shR = sockets.shoulderRight || [526, 631];
+        const nk = sockets.neck || [876, 480];
+        const tp = torsoLayer?.pose?.deformParams || [0, 0, 0, 0];
+        const lp = legsLayer?.pose?.deformParams || [0, 0, 0, 0];
+
+        const [shLDx, shLDy] = torsoLayer ? evalTorsoDeform(shL[0], shL[1], torsoLayer, tp[0], tp[1], tp[2]) : [0, 0];
+        const [shRDx, shRDy] = torsoLayer ? evalTorsoDeform(shR[0], shR[1], torsoLayer, tp[0], tp[1], tp[2]) : [0, 0];
+        const [nkDx, nkDy] = torsoLayer ? evalTorsoDeform(nk[0], nk[1], torsoLayer, tp[0], tp[1], tp[2]) : [0, 0];
+
+        const armLPiv = engine.layerMap.get("arm_left")?.pivotPx || shL;
+        const armRPiv = engine.layerMap.get("arm_right")?.pivotPx || shR;
+        const torsoPiv = torsoLayer?.pivotPx || [876, 1440];
+        const jawBb = jawLayer?.def?.bbox || [725, 250, 1027, 465];
+        const jawHingeY = Math.max(0, jawBb[1] - 16) + (Math.min(engine.canvasHeight, jawBb[3] + 16) - Math.max(0, jawBb[1] - 16)) * 0.36;
+        const jawHingeX = engine.canvasWidth * 0.5;
+
+        const pairs = [
+          {
+            id: "shoulderL",
+            parent: engine.transformLayerPoint("torso_base", shL[0] + shLDx, shL[1] + shLDy),
+            child: engine.transformLayerPoint("arm_left", armLPiv[0], armLPiv[1]),
+          },
+          {
+            id: "shoulderR",
+            parent: engine.transformLayerPoint("torso_base", shR[0] + shRDx, shR[1] + shRDy),
+            child: engine.transformLayerPoint("arm_right", armRPiv[0], armRPiv[1]),
+          },
+          {
+            id: "neck",
+            parent: engine.transformLayerPoint("torso_base", nk[0] + nkDx, nk[1] + nkDy),
+            child: engine.transformLayerPoint("neck_collar", nk[0], nk[1]),
+          },
+          {
+            id: "hipSeam",
+            parent: engine.transformLayerPoint("legs_base", torsoPiv[0] + lp[0], torsoPiv[1] + lp[1]),
+            child: engine.transformLayerPoint("torso_base", torsoPiv[0], torsoPiv[1]),
+          },
+          {
+            id: "jawHinge",
+            parent: engine.transformLayerPoint("head_base", jawHingeX, jawHingeY),
+            child: engine.transformLayerPoint("jaw_lower", jawHingeX, jawHingeY),
+          },
+        ];
+        for (const m of pairs) {
+          m.errPx = Math.hypot(m.child.x - m.parent.x, m.child.y - m.parent.y);
+        }
+        return pairs;
+      }
+
+      function renderDebugSeams() {
+        if (!debugSeamsEnabled || !debugCanvas || !debugCtx) return;
+        const rect = canvas.getBoundingClientRect();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.max(1, Math.round(rect.width * dpr));
+        const h = Math.max(1, Math.round(rect.height * dpr));
+        if (debugCanvas.width !== w || debugCanvas.height !== h) {
+          debugCanvas.width = w;
+          debugCanvas.height = h;
+        }
+        const ctx = debugCtx;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, rect.width, rect.height);
+
+        const markers = evaluateSeamMarkers();
+        let maxErr = 0;
+        ctx.font = "11px ui-monospace, SFMono-Regular, Consolas, monospace";
+        ctx.textBaseline = "middle";
+
+        for (const m of markers) {
+          if (m.errPx > maxErr) maxErr = m.errPx;
+          const p = engine.canvasToStage(m.parent.x, m.parent.y);
+          const c = engine.canvasToStage(m.child.x, m.child.y);
+          const ok = m.errPx <= 4.5;
+
+          // Drift connector line
+          ctx.strokeStyle = ok ? "rgba(34, 197, 94, 0.85)" : "rgba(239, 68, 68, 0.95)";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(p.x, p.y);
+          ctx.lineTo(c.x, c.y);
+          ctx.stroke();
+
+          // Parent socket crosshair (green)
+          ctx.strokeStyle = "#22C55E";
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(p.x - 6, p.y);
+          ctx.lineTo(p.x + 6, p.y);
+          ctx.moveTo(p.x, p.y - 6);
+          ctx.lineTo(p.x, p.y + 6);
+          ctx.stroke();
+
+          // Child joint ring (amber)
+          ctx.strokeStyle = "#F59E0B";
+          ctx.beginPath();
+          ctx.arc(c.x, c.y, 4.5, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Label badge
+          const label = `${m.id} ${m.errPx.toFixed(1)}px`;
+          const tw = ctx.measureText(label).width + 8;
+          ctx.fillStyle = "rgba(18, 20, 24, 0.86)";
+          ctx.fillRect(p.x + 9, p.y - 8, tw, 16);
+          ctx.fillStyle = ok ? "#F2F4F8" : "#FCA5A5";
+          ctx.fillText(label, p.x + 13, p.y);
+        }
+
+        // Compact top-left diagnostics pill
+        const tailP = engine.layerMap.get("tail_back")?.pose?.deformParams || [0, 0, 0, 0];
+        const summary = `SEAMS max=${maxErr.toFixed(2)}px | st=${rig.stateName} | yaw=${rig.springs.headX.x.toFixed(2)} | tail=[${tailP[0].toFixed(2)},${tailP[1].toFixed(2)},${tailP[2].toFixed(2)}]`;
+        const sw = ctx.measureText(summary).width + 14;
+        ctx.fillStyle = "rgba(18, 20, 24, 0.88)";
+        ctx.fillRect(12, Math.max(12, rect.height - 32), sw, 22);
+        ctx.fillStyle = "#9AA2B1";
+        ctx.fillText(summary, 19, Math.max(23, rect.height - 21));
+      }
 
       const bridgeParam = params.get("bridge");
       const bridgeOrigin =
@@ -1712,6 +1931,13 @@
           applyBridgeStatePayload(ev.payload);
         });
 
+        tauriListen("ambient:rim", (ev) => {
+          const p = ev.payload;
+          if (p && typeof p.r === "number") {
+            engine.setAmbientRimColor(p.r, p.g, p.b);
+          }
+        });
+
         tauriListen("skins:updated", (ev) => {
           const p = ev.payload;
           if (!p) return;
@@ -1774,14 +2000,75 @@
         },
         setSuitSmooth: (v) => applySuitFinish(v, engine.suitPattern, true),
         setSuitPattern: (v) => applySuitFinish(engine.suitSmooth, v, true),
+        setAmbientRim: (enabled, intensity = engine.rimIntensity) => applyAmbientRim(enabled, intensity, true),
+        setRimColor: (r, g, b) => engine.setAmbientRimColor(r, g, b),
         setGlobalPointer: (dxNorm, dyNorm, distPx = 0) => rig.setGlobalPointer(dxNorm, dyNorm, distPx),
         setAudioAmplitude: (v) => {
           rig.externalAudioAmp = v === null ? null : Number(v);
         },
+        pushSpeechChar: (ch) => rig.pushSpeechTextChar(ch),
         isOpaqueAt: (x, y) => engine.isOpaqueAt(x, y),
         simulateIdleTime: (sec) => rig.simulateIdleTime(sec),
         simulateWorkTime: (sec) => rig.simulateWorkTime(sec),
         triggerBlink: () => rig.triggerBlink(),
+        setDeterministicSeed: (seed) => rig.setDeterministicSeed(seed),
+        setDebugSeams,
+        getSeamDiagnostics: () => evaluateSeamMarkers(),
+        stepFixed: (frames = 1, dt = 1 / 60) => {
+          const n = Math.max(0, Math.floor(Number(frames) || 0));
+          const stepDt = Number(dt) > 0 ? Number(dt) : 1 / 60;
+          for (let i = 0; i < n; i++) {
+            rig.update(stepDt, stepDt);
+          }
+          engine.render(stepDt);
+          if (debugSeamsEnabled) renderDebugSeams();
+          return {
+            time: rig.time,
+            state: rig.stateName,
+            blink: rig.blinkValue,
+            jaw: rig.springs.jaw.x,
+          };
+        },
+        captureQaMatrix: (opts = {}) => {
+          const seed = opts.seed ?? 1337;
+          const states = Array.isArray(opts.states) ? opts.states : STATE_ORDER;
+          const gazes = Array.isArray(opts.gazes) ? opts.gazes : [-0.8, 0, 0.8];
+          const settleFrames = Math.max(1, Math.floor(opts.settleFrames ?? 45));
+          const includeDataUrls = Boolean(opts.dataUrls);
+          const prevState = rig.stateName;
+          const prevGazeX = rig.overrides.gazeX;
+          const results = [];
+          rig.setDeterministicSeed(seed);
+          for (const st of states) {
+            if (!manifest.states[st]) continue;
+            rig.setState(st);
+            for (const gx of gazes) {
+              rig.overrides.gazeX = gx;
+              for (let i = 0; i < settleFrames; i++) {
+                rig.update(1 / 60, 1 / 60);
+              }
+              engine.render(1 / 60);
+              if (debugSeamsEnabled) renderDebugSeams();
+              const seams = evaluateSeamMarkers();
+              const sL = engine.layerMap.get("eye_sclera_l")?.pose?.sx ?? 1;
+              const sR = engine.layerMap.get("eye_sclera_r")?.pose?.sx ?? 1;
+              const jawP = engine.layerMap.get("jaw_lower")?.pose?.deformParams || [0, 0, 0, 0];
+              const lidArch = engine.layerMap.get("eyelid_l")?.pose?.deformParams?.[0] ?? 0;
+              results.push({
+                state: st,
+                gazeX: gx,
+                maxSeamErrPx: Math.max(...seams.map((m) => m.errPx)),
+                scleraSx: [sL, sR],
+                jawParams: [...jawP],
+                eyelidArch: lidArch,
+                ...(includeDataUrls ? { dataUrl: canvas.toDataURL("image/png") } : {}),
+              });
+            }
+          }
+          rig.overrides.gazeX = prevGazeX;
+          rig.setState(prevState);
+          return results;
+        },
         getState: () => rig.stateName,
         isBridgeConnected: () => bridgeConnected,
       };
@@ -1892,6 +2179,7 @@
 
         rig.update(dt, wallDt);
         engine.render(dt);
+        if (debugSeamsEnabled) renderDebugSeams();
 
         fpsFrames++;
         fpsAccum += dt;
@@ -1910,6 +2198,9 @@
 
     boot().catch((err) => {
       console.error(err);
+      if (isTauri) {
+        tauriInvoke("log_frontend_event", { kind: "boot_error", detail: String(err?.stack || err?.message || err) }).catch(() => {});
+      }
       showError(`Viewer failed to start:\n${err.message}\n\nMake sure you serve the project root via HTTP (e.g. python -m http.server 8000).`);
     });
   </script>

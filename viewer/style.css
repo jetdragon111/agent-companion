@@ -201,13 +201,19 @@ body.hud-hidden .panel {
 
 .panel-scroll {
   flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 14px;
   display: flex;
   flex-direction: column;
   gap: 14px;
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+}
+
+.panel-scroll > * {
+  flex-shrink: 0;
 }
 
 .panel-scroll::-webkit-scrollbar {
@@ -595,6 +601,7 @@ input[type="range"].graphite-slider::-moz-range-thumb {
 
 /* 5.6 Unified Grouped Accordion Card */
 .accordion-card {
+  flex-shrink: 0;
   border-radius: 10px;
   background: var(--surface-card);
   overflow: hidden;
@@ -603,6 +610,7 @@ input[type="range"].graphite-slider::-moz-range-thumb {
 }
 
 details.acc-item {
+  flex-shrink: 0;
   border-top: 1px solid var(--border-subtle);
 }
 
@@ -867,6 +875,32 @@ body.tauri-overlay:not(.hud-hidden) .resize-handle[data-dir="SouthEast"]::after 
 }
 body.tauri-overlay:not(.hud-hidden) .resize-handle[data-dir="SouthEast"]:hover::after {
   border-color: var(--text-primary);
+}
+
+/* Debug seam overlay (?debugSeams=1 only; hidden by default) */
+#debugOverlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  right: 320px;
+  width: calc(100% - 320px);
+  height: 100%;
+  pointer-events: none;
+  z-index: 21;
+  display: none;
+}
+
+body.hud-hidden #debugOverlay {
+  right: 0;
+  width: 100%;
+}
+
+@media (max-width: 720px) {
+  #debugOverlay {
+    right: 0;
+    width: 100%;
+  }
 }
 
 /* Error overlay */

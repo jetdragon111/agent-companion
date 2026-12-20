@@ -1,0 +1,1451 @@
+#!/usr/bin/env node
+/**
+ * qa_mesh_deform.mjs - Zero-dependency CPU QA suite for WebGL2 rigging safety & Phase A checks.
+ *
+ * Verifies:
+ *   1. Triangle signed-area inversion & collapse sweep (area > 0, area / area0 >= 0.15)
+ *      1A: Live MechaSharkRig simulation across all 9 states x physicsStrength x gaze + pokes
+ *      1B: Analytical extremes across all 6 active deform modes (real baked aSoftWeight)
+ *   2. Socket-seam weld accuracy (<= 0.01 px) for shoulders, neck, and upper pelvis
+ *   3. 120Hz fixed-timestep determinism & FPS-invariance (60 fps vs 30 fps)
+ *   4. Staggered facial reaction timing (gaze -> brow/lid -> jaw) & continuous pet elapsed preservation
+ *   5. Yaw-coupled foreshortening & head_base eye-socket cutout bleed coverage
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import { fileURLToPath } from "node:url";
+import { MechaSharkRig, evalTorsoDeform } from "../viewer/rig.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.dirname(__dirname);
+const MANIFEST_PATH = path.join(ROOT, "assets", "manifest.json");
+const ASSETS_DIR = path.join(ROOT, "assets");
+
+const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+const MIN_AREA_RATIO = 0.15;
+const MAX_SEAM_ERROR_PX = 0.01;
+const MESH_PAD = 16;
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function smoothstep(e0, e1, x) {
+  const t = clamp((x - e0) / (e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function mix(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function paeth(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+function decodeRgbaPng(buf) {
+  if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIG)) {
+    throw new Error("Invalid PNG signature");
+  }
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let interlace = 0;
+  const idatChunks = [];
+
+  while (offset + 12 <= buf.length) {
+    const len = buf.readUInt32BE(offset);
+    const type = buf.toString("ascii", offset + 4, offset + 8);
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > buf.length) {
+      throw new Error("Truncated PNG chunk");
+    }
+    if (type === "IHDR") {
+      width = buf.readUInt32BE(dataStart);
+      height = buf.readUInt32BE(dataStart + 4);
+      bitDepth = buf[dataStart + 8];
+      colorType = buf[dataStart + 9];
+      interlace = buf[dataStart + 12];
+    } else if (type === "IDAT") {
+      idatChunks.push(buf.subarray(dataStart, dataEnd));
+    } else if (type === "IEND") {
+      break;
+    }
+    offset = dataEnd + 4;
+  }
+
+  if (width <= 0 || height <= 0 || bitDepth !== 8 || colorType !== 6 || interlace !== 0) {
+    throw new Error(`Unsupported PNG format: ${width}x${height} depth=${bitDepth} color=${colorType}`);
+  }
+
+  const raw = zlib.inflateSync(Buffer.concat(idatChunks));
+  const bpp = 4;
+  const stride = width * bpp;
+  if (raw.length < (stride + 1) * height) {
+    throw new Error("Corrupted IDAT length");
+  }
+
+  const rgba = new Uint8Array(width * height * bpp);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    const srcOff = y * (stride + 1) + 1;
+    const dstOff = y * stride;
+    const prevOff = (y - 1) * stride;
+    if (filter === 0) {
+      rgba.set(raw.subarray(srcOff, srcOff + stride), dstOff);
+    } else if (filter === 1) {
+      for (let i = 0; i < stride; i++) {
+        const a = i >= bpp ? rgba[dstOff + i - bpp] : 0;
+        rgba[dstOff + i] = (raw[srcOff + i] + a) & 0xff;
+      }
+    } else if (filter === 2) {
+      for (let i = 0; i < stride; i++) {
+        const b = y > 0 ? rgba[prevOff + i] : 0;
+        rgba[dstOff + i] = (raw[srcOff + i] + b) & 0xff;
+      }
+    } else if (filter === 3) {
+      for (let i = 0; i < stride; i++) {
+        const a = i >= bpp ? rgba[dstOff + i - bpp] : 0;
+        const b = y > 0 ? rgba[prevOff + i] : 0;
+        rgba[dstOff + i] = (raw[srcOff + i] + ((a + b) >>> 1)) & 0xff;
+      }
+    } else if (filter === 4) {
+      for (let i = 0; i < stride; i++) {
+        const a = i >= bpp ? rgba[dstOff + i - bpp] : 0;
+        const b = y > 0 ? rgba[prevOff + i] : 0;
+        const c = y > 0 && i >= bpp ? rgba[prevOff + i - bpp] : 0;
+        rgba[dstOff + i] = (raw[srcOff + i] + paeth(a, b, c)) & 0xff;
+      }
+    } else {
+      throw new Error(`Unsupported PNG filter: ${filter}`);
+    }
+  }
+  return { width, height, rgba };
+}
+
+function loadLayerPng(manifest, layerId) {
+  const def = manifest.layers.find((l) => l.id === layerId);
+  if (!def) throw new Error(`Layer not found in manifest: ${layerId}`);
+  const fullPath = path.join(ASSETS_DIR, def.file);
+  return decodeRgbaPng(fs.readFileSync(fullPath));
+}
+
+function buildSampleMap(img, def) {
+  const scale = 4;
+  const bb = def.bbox;
+  const pad = def.mesh?.softMuscle ? 28 : 20;
+  const rx0 = Math.max(0, Math.floor(bb[0]) - pad);
+  const ry0 = Math.max(0, Math.floor(bb[1]) - pad);
+  const rx1 = Math.min(img.width, Math.ceil(bb[2]) + 1 + pad);
+  const ry1 = Math.min(img.height, Math.ceil(bb[3]) + 1 + pad);
+  const rw = Math.max(1, rx1 - rx0);
+  const rh = Math.max(1, ry1 - ry0);
+  const sw = Math.max(1, Math.round(rw / scale));
+  const sh = Math.max(1, Math.round(rh / scale));
+  const data = new Uint8Array(sw * sh * 4);
+
+  // Box-average 4x4 downsampling matching canvas drawImage closely
+  for (let sy = 0; sy < sh; sy++) {
+    const py0 = ry0 + Math.floor((sy * rh) / sh);
+    const py1 = Math.max(py0 + 1, ry0 + Math.floor(((sy + 1) * rh) / sh));
+    for (let sx = 0; sx < sw; sx++) {
+      const px0 = rx0 + Math.floor((sx * rw) / sw);
+      const px1 = Math.max(px0 + 1, rx0 + Math.floor(((sx + 1) * rw) / sw));
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
+      let count = 0;
+      for (let y = py0; y < py1 && y < img.height; y++) {
+        const row = y * img.width * 4;
+        for (let x = px0; x < px1 && x < img.width; x++) {
+          const i = row + x * 4;
+          const av = img.rgba[i + 3];
+          r += img.rgba[i] * av;
+          g += img.rgba[i + 1] * av;
+          b += img.rgba[i + 2] * av;
+          a += av;
+          count++;
+        }
+      }
+      const out = (sy * sw + sx) * 4;
+      if (a > 0) {
+        data[out] = Math.round(r / a);
+        data[out + 1] = Math.round(g / a);
+        data[out + 2] = Math.round(b / a);
+      }
+      data[out + 3] = Math.round(a / Math.max(1, count));
+    }
+  }
+  return { offsetX: rx0, offsetY: ry0, width: sw, height: sh, scale, channels: 4, data };
+}
+
+function sampleMuscleSoftness(manifest, sampleMap, px, py, layerId) {
+  if (!sampleMap) return 0.0;
+  const cw = manifest.canvas.width;
+  const ch = manifest.canvas.height;
+  const smCfg = manifest.rigConfig?.softMuscle || {};
+  const bounds = smCfg.bounds?.[layerId];
+  const nx = px / cw;
+  const ny = py / ch;
+  if (bounds) {
+    if (typeof bounds.minNormY === "number" && ny <= bounds.minNormY) return 0.0;
+    if (typeof bounds.maxNormY === "number" && ny >= bounds.maxNormY) return 0.0;
+    if (typeof bounds.minNormX === "number" && nx < bounds.minNormX) return 0.0;
+    if (typeof bounds.maxNormX === "number" && nx > bounds.maxNormX) return 0.0;
+    if (typeof bounds.minPxX === "number" && px < bounds.minPxX) return 0.0;
+    if (typeof bounds.maxPxX === "number" && px > bounds.maxPxX) return 0.0;
+  }
+  const [lumLo, lumHi] = smCfg.lumRange || [78, 108];
+  const [steelLo, steelHi] = smCfg.coolSteelRange || [8, 14];
+  const [inkLo, inkHi] = smCfg.pureInkRange || [14, 26];
+
+  const { offsetX, offsetY, width, height, scale, data } = sampleMap;
+  const cx = Math.round((px - offsetX) / scale);
+  const cy = Math.round((py - offsetY) / scale);
+  const radius = 4;
+  let sumW = 0;
+  let sumSoft = 0;
+
+  for (let dy = -radius; dy <= radius; dy++) {
+    const sy = cy + dy;
+    if (sy < 0 || sy >= height) continue;
+    for (let dx = -radius; dx <= radius; dx++) {
+      const sx = cx + dx;
+      if (sx < 0 || sx >= width) continue;
+      const idx = (sy * width + sx) * 4;
+      const a = data[idx + 3];
+      if (a < 36) continue;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const coolSteel = b - r;
+      const darkScore = 1.0 - smoothstep(lumLo, lumHi, lum);
+      const notSteelTint = 1.0 - smoothstep(steelLo, steelHi, coolSteel);
+      const notPureInk = smoothstep(inkLo, inkHi, lum);
+      const soft = darkScore * notSteelTint * (0.20 + 0.80 * notPureInk);
+      const w = a / 255.0;
+      sumSoft += soft * w;
+      sumW += w;
+    }
+  }
+  return sumW > 0.001 ? sumSoft / sumW : 0.0;
+}
+
+const DEFORM_MODE_MAP = {
+  rigid: 0,
+  torso_breath: 1,
+  tail_bend: 2,
+  arm_pendulum: 3,
+  legs_anchor: 4,
+  jaw_open: 5,
+  neck_soft: 6,
+  eyelid_curve: 7,
+};
+
+function computeLocalizedPoke(fx, fy, softImpulse) {
+  const dx = fx - softImpulse[2];
+  const dy = fy - softImpulse[3];
+  const dist2 = dx * dx + dy * dy;
+  const falloff = Math.exp(-dist2 * 16.0);
+  return [softImpulse[0] * falloff, softImpulse[1] * falloff];
+}
+
+/**
+ * Exact CPU mirror of VERT_SRC applyLocalDeform in viewer/engine.js.
+ */
+function applyLocalDeform(
+  mode,
+  px,
+  py,
+  fx,
+  fy,
+  softW,
+  pivotPx,
+  canvasSize,
+  deformParams,
+  softJiggle,
+  softJiggleAux,
+  pelvisSoft,
+  softImpulse
+) {
+  const rawPoke = computeLocalizedPoke(fx, fy, softImpulse);
+  const pokeX = rawPoke[0] * softW;
+  const pokeY = rawPoke[1] * softW;
+  const aux = softJiggleAux || [0, 0, 0, 0];
+
+  if (mode === 1) {
+    // torso_breath
+    const breath = deformParams[0];
+    const lean = deformParams[1];
+    const chestPuff = deformParams[2];
+    const upperW = smoothstep(0.84, 0.14, fy);
+    const midChest = Math.sin(clamp((0.84 - fy) / 0.84, 0.0, 1.0) * 3.14159);
+    const dx =
+      (px - pivotPx[0]) * ((breath * 0.011 + chestPuff * 0.014) * midChest) +
+      Math.sin(lean) * (pivotPx[1] - py) * upperW;
+    const dy =
+      -(breath * 9.0 + chestPuff * 10.0) * upperW +
+      (1.0 - Math.cos(lean)) * (pivotPx[1] - py) * 0.35 * upperW;
+
+    const edgeSafeX = smoothstep(0.06, 0.18, fx) * smoothstep(0.94, 0.82, fx);
+    const edgeSafeTop = smoothstep(0.18, 0.30, fy);
+    const chestZone = smoothstep(0.62, 0.30, fy) * edgeSafeTop * edgeSafeX;
+    const absZone = smoothstep(0.38, 0.56, fy) * smoothstep(0.84, 0.66, fy) * edgeSafeX;
+    const groinX = smoothstep(0.24, 0.38, fx) * smoothstep(0.76, 0.62, fx);
+    const groinY = smoothstep(0.70, 0.83, fy) * smoothstep(1.0, 0.93, fy);
+    const groinZone = groinX * groinY;
+
+    const topDownGuard = smoothstep(0.21, 0.35, fy);
+    const rightSide = smoothstep(0.54, 0.46, fx);
+    const rawChestX = mix(softJiggle[0], aux[0], rightSide);
+    const rawChestY = mix(softJiggle[1], aux[1], rightSide);
+    const chestDispX = rawChestX;
+    const chestDispY = Math.min(rawChestY, 0.0) + Math.max(rawChestY, 0.0) * topDownGuard;
+    const guardedPokeX = pokeX;
+    const guardedPokeY =
+      Math.min(pokeY, 0.0) +
+      Math.max(pokeY, 0.0) * mix(topDownGuard, 1.0, smoothstep(0.34, 0.44, fy));
+
+    const mjX = (chestDispX * chestZone + softJiggle[2] * absZone + pelvisSoft[0] * groinZone) * softW;
+    const mjY = (chestDispY * chestZone + softJiggle[3] * absZone + pelvisSoft[1] * groinZone) * softW;
+    const pokeGate = Math.max(smoothstep(0.88, 0.72, fy) * edgeSafeX * edgeSafeTop, groinZone);
+    return [px + dx + mjX + guardedPokeX * pokeGate, py + dy + mjY + guardedPokeY * pokeGate];
+  }
+  if (mode === 2) {
+    // tail_bend: arc-length-preserving 3-segment spine FK + smooth LBS
+    const axisX = 0.921728;
+    const axisY = 0.387837;
+    const perpX = -0.387837;
+    const perpY = 0.921728;
+    const segL = 280.0;
+
+    const rx = px - pivotPx[0];
+    const ry = py - pivotPx[1];
+    const along = rx * axisX + ry * axisY;
+    const across = rx * perpX + ry * perpY;
+
+    const th0 = deformParams[0];
+    const th1 = th0 + deformParams[1];
+    const th2 = th1 + deformParams[2];
+
+    const T0x = Math.cos(th0), T0y = Math.sin(th0);
+    const N0x = -T0y, N0y = T0x;
+    const T1x = Math.cos(th1), T1y = Math.sin(th1);
+    const N1x = -T1y, N1y = T1x;
+    const T2x = Math.cos(th2), T2y = Math.sin(th2);
+    const N2x = -T2y, N2y = T2x;
+
+    const P1x = T0x * segL, P1y = T0y * segL;
+    const P2x = P1x + T1x * segL, P2y = P1y + T1y * segL;
+
+    const qRx = along, qRy = across;
+    const q0x = T0x * along + N0x * across;
+    const q0y = T0y * along + N0y * across;
+    const q1x = P1x + T1x * (along - segL) + N1x * across;
+    const q1y = P1y + T1y * (along - segL) + N1y * across;
+    const q2x = P2x + T2x * (along - 2.0 * segL) + N2x * across;
+    const q2y = P2y + T2y * (along - 2.0 * segL) + N2y * across;
+
+    const u = along / segL;
+    const t0 = smoothstep(-0.15, 0.55, u);
+    const t1 = smoothstep(0.55, 1.45, u);
+    const t2 = smoothstep(1.55, 2.45, u);
+    let bx = mix(qRx, q0x, t0);
+    let by = mix(qRy, q0y, t0);
+    bx = mix(bx, q1x, t1);
+    by = mix(by, q1y, t1);
+    bx = mix(bx, q2x, t2);
+    by = mix(by, q2y, t2);
+    return [pivotPx[0] + axisX * bx + perpX * by, pivotPx[1] + axisY * bx + perpY * by];
+  }
+  if (mode === 3) {
+    // arm_pendulum
+    const lag = deformParams[0];
+    const w = smoothstep(0.28, 1.0, fy);
+    const w2 = w * w;
+    const rx = px - pivotPx[0];
+    const ry = py - pivotPx[1];
+    const a = lag * w2;
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    const baseX = pivotPx[0] + (rx * c - ry * s);
+    const baseY = pivotPx[1] + (rx * s + ry * c);
+    const bicepZone = smoothstep(0.16, 0.28, fy) * smoothstep(0.62, 0.46, fy);
+    return [
+      baseX + softJiggle[0] * bicepZone * softW + pokeX * bicepZone,
+      baseY + softJiggle[1] * bicepZone * softW + pokeY * bicepZone,
+    ];
+  }
+  if (mode === 4) {
+    // legs_anchor
+    const swayX = deformParams[0];
+    const crouchY = deformParams[1];
+    const hipW = smoothstep(0.92, 0.36, fy);
+    const centerGroinCol =
+      smoothstep(0.30, 0.41, fx) * smoothstep(0.70, 0.59, fx) * smoothstep(0.48, 0.36, fy);
+    const notCenterGroin = 1.0 - centerGroinCol;
+    const pelvisZone =
+      smoothstep(0.46, 0.24, fy) *
+      smoothstep(0.06, 0.20, fy) *
+      smoothstep(0.24, 0.38, fx) *
+      smoothstep(0.76, 0.62, fx);
+    const thighZone =
+      smoothstep(0.24, 0.38, fy) * smoothstep(0.62, 0.48, fy) * notCenterGroin;
+    const backX = softJiggle[0] * 0.80;
+    const backY = Math.min(softJiggle[1], 0.0) * 0.92 + Math.max(softJiggle[1], 0.0) * 0.52;
+    const rightSide = smoothstep(0.54, 0.46, fx);
+    const rawThighX = mix(softJiggle[2], aux[0], rightSide);
+    const rawThighY = mix(softJiggle[3], aux[1], rightSide);
+    const legSoftX = (backX * pelvisZone + rawThighX * thighZone) * softW;
+    const legSoftY = (backY * pelvisZone + rawThighY * thighZone) * softW;
+    const pokeGate = smoothstep(0.64, 0.48, fy) * smoothstep(0.10, 0.22, fy) * notCenterGroin;
+    return [px + swayX * hipW + legSoftX + pokeX * pokeGate, py + crouchY * hipW + legSoftY + pokeY * pokeGate];
+  }
+  if (mode === 5) {
+    // jaw_open + pseudo-visemes
+    const open = deformParams[0];
+    const maxDrop = deformParams[1];
+    const mouthWidth = deformParams[2] || 0;
+    const cornerLift = deformParams[3] || 0;
+    const w = smoothstep(0.36, 0.90, fy);
+    const cornerX = smoothstep(0.14, 0.42, Math.abs(fx - 0.5));
+    const cornerY = smoothstep(0.36, 0.58, fy) * smoothstep(0.96, 0.68, fy);
+    const narrowX = (px - pivotPx[0]) * ((mouthWidth - open * 0.035) * w);
+    const dropY = open * maxDrop * w - cornerLift * 7.0 * cornerX * cornerY;
+    return [px + narrowX, py + dropY];
+  }
+  if (mode === 6) {
+    // neck_soft
+    const coreX = smoothstep(0.28, 0.40, fx) * smoothstep(0.72, 0.60, fx);
+    const coreY = smoothstep(0.05, 0.24, fy) * smoothstep(0.86, 0.56, fy);
+    const coreZone = coreX * coreY;
+
+    const followY = smoothstep(0.58, 0.10, fy);
+    const followX = smoothstep(0.18, 0.31, fx) * smoothstep(0.82, 0.69, fx);
+    const upperFollow = followY * followX;
+
+    const headPivotX = canvasSize[0] * 0.5;
+    const headPivotY = canvasSize[1] * 0.1648;
+    const rx = px - headPivotX;
+    const ry = py - headPivotY;
+    const a = deformParams[2] * upperFollow;
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    const rotX = headPivotX + (rx * c - ry * s);
+    const rotY = headPivotY + (rx * s + ry * c);
+    const bridgeX = (rotX - px) + deformParams[0] * upperFollow;
+    const bridgeY = (rotY - py) + deformParams[1] * upperFollow;
+
+    return [
+      px + bridgeX + (softJiggle[0] * coreZone + pokeX * coreZone) * softW,
+      py + bridgeY + (softJiggle[1] * coreZone + pokeY * coreZone) * softW,
+    ];
+  }
+  if (mode === 7) {
+    // eyelid_curve
+    const smileArch = deformParams[0];
+    const centerX = Math.sin(clamp(fx, 0.0, 1.0) * 3.14159);
+    const lowerEdge = smoothstep(0.35, 1.0, fy);
+    const archY = -smileArch * 4.5 * centerX * centerX * lowerEdge;
+    return [px, py + archY];
+  }
+  return [px, py];
+}
+
+function buildGridMesh(manifest, def, sampleMap) {
+  const cw = manifest.canvas.width;
+  const ch = manifest.canvas.height;
+  const bb = def.bbox;
+  const cols = def.mesh?.cols || 2;
+  const rows = def.mesh?.rows || 2;
+  const x0 = Math.max(0, bb[0] - MESH_PAD);
+  const y0 = Math.max(0, bb[1] - MESH_PAD);
+  const x1 = Math.min(cw, bb[2] + MESH_PAD);
+  const y1 = Math.min(ch, bb[3] + MESH_PAD);
+
+  const verts = [];
+  for (let r = 0; r <= rows; r++) {
+    const fy = r / rows;
+    const py = y0 + (y1 - y0) * fy;
+    for (let c = 0; c <= cols; c++) {
+      const fx = c / cols;
+      const px = x0 + (x1 - x0) * fx;
+      const sw = sampleMap ? sampleMuscleSoftness(manifest, sampleMap, px, py, def.id) : 0.0;
+      verts.push({ px, py, fx, fy, sw });
+    }
+  }
+
+  const tris = [];
+  const stride = cols + 1;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const i0 = r * stride + c;
+      const i1 = i0 + 1;
+      const i2 = i0 + stride;
+      const i3 = i2 + 1;
+      tris.push([i0, i1, i2], [i1, i3, i2]);
+    }
+  }
+
+  const restAreas = tris.map(([a, b, c]) => {
+    const p0 = verts[a];
+    const p1 = verts[b];
+    const p2 = verts[c];
+    return (p1.px - p0.px) * (p2.py - p0.py) - (p2.px - p0.px) * (p1.py - p0.py);
+  });
+
+  return {
+    def,
+    mode: DEFORM_MODE_MAP[def.mesh?.mode || "rigid"] ?? 0,
+    pivotPx: [def.pivot[0] * cw, def.pivot[1] * ch],
+    verts,
+    tris,
+    restAreas,
+  };
+}
+
+function evalMeshQuality(mesh, canvasSize, pose, uniformSoftOverride = null) {
+  const { mode, pivotPx, verts, tris, restAreas } = mesh;
+  const dp = pose.deformParams || [0, 0, 0, 0];
+  const sj = pose.softJiggle || [0, 0, 0, 0];
+  const sjAux = pose.softJiggleAux || [0, 0, 0, 0];
+  const ps = pose.pelvisSoft || [0, 0];
+  const si = pose.softImpulse || [0, 0, 0.5, 0.5];
+
+  const out = new Array(verts.length);
+  for (let i = 0; i < verts.length; i++) {
+    const v = verts[i];
+    const sw = uniformSoftOverride === null ? v.sw : uniformSoftOverride;
+    out[i] = applyLocalDeform(mode, v.px, v.py, v.fx, v.fy, sw, pivotPx, canvasSize, dp, sj, sjAux, ps, si);
+  }
+
+  let inverted = 0;
+  let minRatio = Infinity;
+  let worstTri = -1;
+  for (let t = 0; t < tris.length; t++) {
+    const [a, b, c] = tris[t];
+    const p0 = out[a];
+    const p1 = out[b];
+    const p2 = out[c];
+    const area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
+    const area0 = restAreas[t];
+    const ratio = area / area0;
+    if (area <= 0 || area * area0 <= 0) {
+      inverted++;
+    }
+    if (ratio < minRatio) {
+      minRatio = ratio;
+      worstTri = t;
+    }
+  }
+  return { inverted, minRatio, worstTri };
+}
+
+function createMockEngine(manifest) {
+  const cw = manifest.canvas.width;
+  const ch = manifest.canvas.height;
+  const layers = [...manifest.layers]
+    .sort((a, b) => a.z - b.z)
+    .map((def) => ({
+      def,
+      id: def.id,
+      parentId: def.parent,
+      pivotPx: [def.pivot[0] * cw, def.pivot[1] * ch],
+      deformMode: DEFORM_MODE_MAP[def.mesh?.mode || "rigid"] ?? 0,
+      pose: {
+        tx: 0,
+        ty: 0,
+        rot: 0,
+        sx: 1,
+        sy: 1,
+        opacity: 1,
+        tint: [1, 1, 1],
+        intensity: 1,
+        bloom: 0,
+        blush: 0,
+        deformParams: [0, 0, 0, 0],
+        softJiggle: [0, 0, 0, 0],
+        softJiggleAux: [0, 0, 0, 0],
+        pelvisSoft: [0, 0],
+        softImpulse: [0, 0, 0.5, 0.5],
+      },
+    }));
+  const layerMap = new Map(layers.map((l) => [l.id, l]));
+  return {
+    manifest,
+    canvasWidth: cw,
+    canvasHeight: ch,
+    layers,
+    layerMap,
+    vfx: {
+      update() {},
+      burstErrorFault() {},
+      burstDoneSparkles() {},
+      burstWaitingPrompt() {},
+      spawnHappySparkle() {},
+    },
+  };
+}
+
+function makeHit(manifest, layerId, zone, material, fracX, fracY) {
+  const def = manifest.layers.find((l) => l.id === layerId);
+  const bb = def.bbox;
+  const pad = MESH_PAD;
+  const bx0 = Math.max(0, bb[0] - pad);
+  const by0 = Math.max(0, bb[1] - pad);
+  const bx1 = Math.min(manifest.canvas.width, bb[2] + pad);
+  const by1 = Math.min(manifest.canvas.height, bb[3] + pad);
+  const x = bx0 + (bx1 - bx0) * fracX;
+  const y = by0 + (by1 - by0) * fracY;
+  return {
+    zone,
+    layerId,
+    material,
+    x,
+    y,
+    normX: x / manifest.canvas.width,
+    normY: y / manifest.canvas.height,
+    fracX,
+    fracY,
+  };
+}
+
+function assert(cond, msg) {
+  if (!cond) {
+    throw new Error(msg);
+  }
+}
+
+function snapshotRigPoses(rig) {
+  const snap = {};
+  for (const l of rig.engine.layers) {
+    const p = l.pose;
+    snap[l.id] = {
+      tx: p.tx,
+      ty: p.ty,
+      rot: p.rot,
+      sx: p.sx,
+      sy: p.sy,
+      opacity: p.opacity,
+      intensity: p.intensity,
+      bloom: p.bloom,
+      blush: p.blush,
+      deformParams: [...p.deformParams],
+      softJiggle: [...p.softJiggle],
+      softJiggleAux: [...(p.softJiggleAux || [0, 0, 0, 0])],
+      pelvisSoft: [...p.pelvisSoft],
+      softImpulse: [...p.softImpulse],
+    };
+  }
+  return snap;
+}
+
+function runSuite1A(manifest, meshes, canvasSize) {
+  const states = Object.keys(manifest.states);
+  const physVals = [1.0, 1.5];
+  const gazes = [-1, 0, 1];
+  const pokeTargets = [
+    ["torso_base", "chest", "muscle", 0.38, 0.35],
+    ["torso_base", "chest", "muscle", 0.62, 0.35],
+    ["torso_base", "abs", "muscle", 0.50, 0.58],
+    ["torso_base", "pelvis", "muscle", 0.50, 0.85],
+    ["legs_base", "pelvis", "muscle", 0.50, 0.25],
+    ["legs_base", "thighs", "muscle", 0.35, 0.42],
+    ["arm_left", "arm_left", "muscle", 0.50, 0.35],
+    ["arm_right", "arm_right", "muscle", 0.50, 0.35],
+    ["neck_collar", "neck", "muscle", 0.50, 0.45],
+    ["tail_back", "tail", "tail", 0.78, 0.55],
+  ];
+
+  let checks = 0;
+  let totalInverted = 0;
+  let worstRatio = Infinity;
+  let worstDetail = "";
+  let maxRigSeamErr = 0;
+
+  for (const phys of physVals) {
+    for (const gaze of gazes) {
+      const engine = createMockEngine(manifest);
+      const rig = new MechaSharkRig(engine, manifest, { seed: 1337 });
+      rig.overrides.physicsStrength = phys;
+      rig.overrides.gazeX = gaze;
+      rig.overrides.gazeY = gaze === 0 ? 0 : gaze * 0.6;
+
+      for (const st of states) {
+        rig.setState(st, { forceEffects: true });
+        for (let f = 0; f < 18; f++) {
+          if (f === 4) {
+            const pt = pokeTargets[(states.indexOf(st) + Math.max(0, gaze + 1)) % pokeTargets.length];
+            const hit = makeHit(manifest, pt[0], pt[1], pt[2], pt[3], pt[4]);
+            rig.handlePoke(hit, gaze * 12, f % 2 === 0 ? 18 : -18);
+          }
+          rig.update(1 / 60, 1 / 60);
+
+          for (const mesh of meshes) {
+            const layer = engine.layerMap.get(mesh.def.id);
+            const q = evalMeshQuality(mesh, canvasSize, layer.pose, null);
+            checks++;
+            totalInverted += q.inverted;
+            if (q.minRatio < worstRatio) {
+              worstRatio = q.minRatio;
+              worstDetail = `${mesh.def.id} state=${st} phys=${phys} gaze=${gaze} f=${f} tri=${q.worstTri}`;
+            }
+          }
+
+          // Check live socket seam weld error
+          const torsoLayer = engine.layerMap.get("torso_base");
+          const tp = torsoLayer.pose.deformParams;
+          const sockets = manifest.rigConfig.sockets;
+          const [expShLX, expShLY] = evalTorsoDeform(
+            sockets.shoulderLeft[0],
+            sockets.shoulderLeft[1],
+            torsoLayer,
+            tp[0],
+            tp[1],
+            tp[2]
+          );
+          const [expShRX, expShRY] = evalTorsoDeform(
+            sockets.shoulderRight[0],
+            sockets.shoulderRight[1],
+            torsoLayer,
+            tp[0],
+            tp[1],
+            tp[2]
+          );
+          const [expNkX, expNkY] = evalTorsoDeform(
+            sockets.neck[0],
+            sockets.neck[1],
+            torsoLayer,
+            tp[0],
+            tp[1],
+            tp[2]
+          );
+          const armL = engine.layerMap.get("arm_left").pose;
+          const armR = engine.layerMap.get("arm_right").pose;
+          const neck = engine.layerMap.get("neck_collar").pose;
+          const armLift = rig._smoothArmLiftY;
+          const expectedShakeX =
+            st === "error"
+              ? Math.sin(rig.time * 38.0) * 5.0 * Math.exp(-rig.stateTime * 1.3) + rig.springs.recoil.x * 5.0 * phys
+              : rig.springs.recoil.x * 3.2 * phys;
+          maxRigSeamErr = Math.max(
+            maxRigSeamErr,
+            Math.hypot(armL.tx - expShLX, armL.ty - (expShLY + armLift)),
+            Math.hypot(armR.tx - expShRX, armR.ty - (expShRY + armLift)),
+            Math.hypot(neck.tx - (expNkX + expectedShakeX * 0.2), neck.ty - expNkY)
+          );
+        }
+      }
+    }
+  }
+
+  assert(
+    totalInverted === 0,
+    `[Suite 1A] Inverted triangles detected: ${totalInverted} (worst=${worstRatio.toFixed(3)} at ${worstDetail})`
+  );
+  assert(
+    worstRatio >= MIN_AREA_RATIO,
+    `[Suite 1A] Area collapse below ${MIN_AREA_RATIO}: ${worstRatio.toFixed(3)} at ${worstDetail}`
+  );
+  assert(
+    maxRigSeamErr <= MAX_SEAM_ERROR_PX,
+    `[Suite 1A] Rig socket seam error ${maxRigSeamErr.toFixed(5)} px > ${MAX_SEAM_ERROR_PX} px`
+  );
+
+  return { checks, totalInverted, worstRatio, worstDetail, maxRigSeamErr };
+}
+
+function runSuite1B(meshes, canvasSize) {
+  const byId = new Map(meshes.map((m) => [m.def.id, m]));
+  const extremeConfigs = {
+    torso_base: () => {
+      const out = [];
+      for (const breath of [0, 1.35]) {
+        for (const lean of [-0.06, 0.06]) {
+          for (const chestPuff of [-0.45, 0.45]) {
+            for (const sj of [-16, 16]) {
+              for (const ps of [-16, 16]) {
+                for (const imp of [-15, 15]) {
+                  out.push({
+                    deformParams: [breath, lean, chestPuff, 0],
+                    softJiggle: [sj, -sj, -sj, sj],
+                    softJiggleAux: [-sj, sj, 0, 0],
+                    pelvisSoft: [ps, -ps],
+                    softImpulse: [imp, -imp, 0.5, 0.45],
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+      return out;
+    },
+    legs_base: () => {
+      const out = [];
+      for (const sway of [-20, 20]) {
+        for (const crouch of [-12, 18]) {
+          for (const sj of [-16, 16]) {
+            for (const imp of [-15, 15]) {
+              out.push({
+                deformParams: [sway, crouch, 0, 0],
+                softJiggle: [sj, -sj, -sj, sj],
+                softJiggleAux: [sj, -sj, 0, 0],
+                pelvisSoft: [0, 0],
+                softImpulse: [imp, -imp, 0.35, 0.42],
+              });
+            }
+          }
+        }
+      }
+      return out;
+    },
+    arm_left: () => {
+      const out = [];
+      for (const lag of [-0.15, 0.15]) {
+        for (const sj of [-14, 14]) {
+          for (const imp of [-15, 15]) {
+            out.push({
+              deformParams: [lag, 0, 0, 0],
+              softJiggle: [sj, -sj, 0, 0],
+              pelvisSoft: [0, 0],
+              softImpulse: [imp, -imp, 0.5, 0.35],
+            });
+          }
+        }
+      }
+      return out;
+    },
+    arm_right: () => {
+      const out = [];
+      for (const lag of [-0.15, 0.15]) {
+        for (const sj of [-14, 14]) {
+          for (const imp of [-15, 15]) {
+            out.push({
+              deformParams: [lag, 0, 0, 0],
+              softJiggle: [sj, -sj, 0, 0],
+              pelvisSoft: [0, 0],
+              softImpulse: [imp, -imp, 0.5, 0.35],
+            });
+          }
+        }
+      }
+      return out;
+    },
+    neck_collar: () => {
+      const out = [];
+      for (const tx of [-6, 6]) {
+        for (const ty of [-5, 12]) {
+          for (const tilt of [-0.14, 0.14]) {
+            for (const sj of [-9, 10]) {
+              for (const imp of [-15, 15]) {
+                out.push({
+                  deformParams: [tx, ty, tilt, 0],
+                  softJiggle: [sj, sj, 0, 0],
+                  pelvisSoft: [0, 0],
+                  softImpulse: [imp, -imp, 0.5, 0.45],
+                });
+              }
+            }
+          }
+        }
+      }
+      return out;
+    },
+    tail_back: () => {
+      const out = [];
+      for (const a0 of [-0.24, 0.24]) {
+        for (const a1 of [-0.26, 0.26]) {
+          for (const a2 of [-0.28, 0.28]) {
+            out.push({
+              deformParams: [a0, a1, a2, 0],
+              softJiggle: [0, 0, 0, 0],
+              pelvisSoft: [0, 0],
+              softImpulse: [0, 0, 0.5, 0.5],
+            });
+          }
+        }
+      }
+      return out;
+    },
+    jaw_lower: () => [
+      { deformParams: [0.0, 32.0, -0.08, -1.0] },
+      { deformParams: [0.0, 32.0, 0.07, 1.0] },
+      { deformParams: [1.1, 32.0, -0.08, -1.0] },
+      { deformParams: [1.1, 32.0, 0.07, 1.0] },
+    ],
+    mouth_inner: () => [
+      { deformParams: [0.0, 22.0, -0.08, -1.0] },
+      { deformParams: [1.1, 22.0, 0.07, 1.0] },
+    ],
+    eyelid_l: () => [
+      { deformParams: [0.0, 0, 0, 0] },
+      { deformParams: [1.0, 0, 0, 0] },
+    ],
+    eyelid_r: () => [
+      { deformParams: [0.0, 0, 0, 0] },
+      { deformParams: [1.0, 0, 0, 0] },
+    ],
+  };
+
+  let checks = 0;
+  let totalInverted = 0;
+  let worstRealRatio = Infinity;
+  let worstRealDetail = "";
+  let worstUniformRatio = Infinity;
+  let worstUniformDetail = "";
+  const perLayer = {};
+
+  for (const [id, gen] of Object.entries(extremeConfigs)) {
+    const mesh = byId.get(id);
+    if (!mesh) continue;
+    const poses = gen();
+    let layerMinReal = Infinity;
+    let layerInvReal = 0;
+    let layerMinUni = Infinity;
+    let layerInvUni = 0;
+
+    for (let i = 0; i < poses.length; i++) {
+      const p = poses[i];
+      const qReal = evalMeshQuality(mesh, canvasSize, p, null);
+      const qUni = evalMeshQuality(mesh, canvasSize, p, 1.0);
+      checks++;
+      layerInvReal += qReal.inverted;
+      layerInvUni += qUni.inverted;
+      totalInverted += qReal.inverted;
+      if (qReal.minRatio < layerMinReal) layerMinReal = qReal.minRatio;
+      if (qUni.minRatio < layerMinUni) layerMinUni = qUni.minRatio;
+      if (qReal.minRatio < worstRealRatio) {
+        worstRealRatio = qReal.minRatio;
+        worstRealDetail = `${id} case=${i} tri=${qReal.worstTri} dp=${JSON.stringify(p.deformParams)} sj=${JSON.stringify(p.softJiggle)} imp=${JSON.stringify(p.softImpulse)}`;
+      }
+      if (qUni.minRatio < worstUniformRatio) {
+        worstUniformRatio = qUni.minRatio;
+        worstUniformDetail = `${id} case=${i} tri=${qUni.worstTri}`;
+      }
+    }
+    perLayer[id] = { cases: poses.length, layerInvReal, layerMinReal, layerInvUni, layerMinUni };
+  }
+
+  assert(
+    totalInverted === 0,
+    `[Suite 1B] Inverted triangles (real aSoftWeight): ${totalInverted} (worst=${worstRealRatio.toFixed(3)} at ${worstRealDetail})`
+  );
+  assert(
+    worstRealRatio >= MIN_AREA_RATIO,
+    `[Suite 1B] Area ratio below ${MIN_AREA_RATIO} (real aSoftWeight): ${worstRealRatio.toFixed(3)} at ${worstRealDetail}`
+  );
+
+  return { checks, totalInverted, worstRealRatio, worstRealDetail, worstUniformRatio, worstUniformDetail, perLayer };
+}
+
+function runSuite2Seams(manifest) {
+  const cw = manifest.canvas.width;
+  const ch = manifest.canvas.height;
+  const torsoDef = manifest.layers.find((l) => l.id === "torso_base");
+  const legsDef = manifest.layers.find((l) => l.id === "legs_base");
+  const torsoLayer = {
+    def: torsoDef,
+    pivotPx: [torsoDef.pivot[0] * cw, torsoDef.pivot[1] * ch],
+  };
+  const legsPivot = [legsDef.pivot[0] * cw, legsDef.pivot[1] * ch];
+  const sockets = manifest.rigConfig.sockets;
+  let maxErr = 0;
+
+  for (const breath of [0, 0.5, 1.0, 1.35]) {
+    for (const lean of [-0.06, 0, 0.06]) {
+      for (const puff of [-0.45, 0, 0.45]) {
+        for (const key of ["shoulderLeft", "shoulderRight", "neck"]) {
+          const [sx, sy] = sockets[key];
+          const [ex, ey] = evalTorsoDeform(sx, sy, torsoLayer, breath, lean, puff);
+          const bb = torsoDef.bbox;
+          const x0 = Math.max(0, bb[0] - MESH_PAD);
+          const y0 = Math.max(0, bb[1] - MESH_PAD);
+          const x1 = Math.min(cw, bb[2] + MESH_PAD);
+          const y1 = Math.min(ch, bb[3] + MESH_PAD);
+          const fx = (sx - x0) / Math.max(1, x1 - x0);
+          const fy = (sy - y0) / Math.max(1, y1 - y0);
+          const [gx, gy] = applyLocalDeform(
+            1,
+            sx,
+            sy,
+            fx,
+            fy,
+            0.0,
+            torsoLayer.pivotPx,
+            [cw, ch],
+            [breath, lean, puff, 0],
+            [0, 0, 0, 0],
+            [0, 0, 0, 0],
+            [0, 0],
+            [0, 0, 0.5, 0.5]
+          );
+          const err = Math.hypot((gx - sx) - ex, (gy - sy) - ey);
+          if (err > maxErr) maxErr = err;
+        }
+      }
+    }
+  }
+
+  // Verify legs_anchor upper pelvic border (frac.y <= 0.36) matches torso_base (hipSwayPx, crouchPx) 100%
+  const lbb = legsDef.bbox;
+  const ly0 = Math.max(0, lbb[1] - MESH_PAD);
+  const ly1 = Math.min(ch, lbb[3] + MESH_PAD);
+  for (const sway of [-18, 0, 18]) {
+    for (const crouch of [-10, 0, 16]) {
+      for (const fy of [0.0, 0.18, 0.36]) {
+        const py = ly0 + (ly1 - ly0) * fy;
+        const [gx, gy] = applyLocalDeform(
+          4,
+          cw * 0.5,
+          py,
+          0.5,
+          fy,
+          0.0,
+          legsPivot,
+          [cw, ch],
+          [sway, crouch, 0, 0],
+          [0, 0, 0, 0],
+          [0, 0, 0, 0],
+          [0, 0],
+          [0, 0, 0.5, 0.5]
+        );
+        const err = Math.hypot((gx - cw * 0.5) - sway, (gy - py) - crouch);
+        if (err > maxErr) maxErr = err;
+      }
+    }
+  }
+
+  assert(maxErr <= MAX_SEAM_ERROR_PX, `[Suite 2] Max seam error ${maxErr.toFixed(6)} px > ${MAX_SEAM_ERROR_PX} px`);
+  return { maxErr };
+}
+
+function runSuite3Determinism(manifest) {
+  const runSeeded = () => {
+    const engine = createMockEngine(manifest);
+    const rig = new MechaSharkRig(engine, manifest, { seed: 42 });
+    const hit = makeHit(manifest, "torso_base", "chest", "muscle", 0.5, 0.32);
+    rig.setState("error", { forceEffects: true });
+    rig.handlePoke(hit, 0, 0);
+    for (let i = 0; i < 60; i++) {
+      rig.update(1 / 60, 1 / 60);
+    }
+    return { snap: snapshotRigPoses(rig), blinkTimer: rig.blinkTimer, randNext: rig._rand() };
+  };
+
+  const a = runSeeded();
+  const b = runSeeded();
+  assert(a.blinkTimer === b.blinkTimer, `[Suite 3] blinkTimer mismatch: ${a.blinkTimer} vs ${b.blinkTimer}`);
+  assert(a.randNext === b.randNext, `[Suite 3] PRNG mismatch: ${a.randNext} vs ${b.randNext}`);
+  assert(JSON.stringify(a.snap) === JSON.stringify(b.snap), "[Suite 3] Seeded rig poses are not bit-identical");
+
+  // 60 fps (120 frames x 1/60s) vs 30 fps (60 frames x 1/30s) constant-target spring invariance
+  const runFps = (frames, dt) => {
+    const engine = createMockEngine(manifest);
+    const rig = new MechaSharkRig(engine, manifest, { seed: 99 });
+    rig.overrides.gazeX = 0.7;
+    rig.overrides.gazeY = -0.3;
+    rig.overrides.jaw = 0.65;
+    rig.overrides.headTilt = 0.08;
+    const hit = makeHit(manifest, "torso_base", "chest", "muscle", 0.42, 0.35);
+    rig.handlePoke(hit, 10, 14);
+    rig.springs.recoil.impulse(2.0);
+    for (let i = 0; i < frames; i++) {
+      rig.update(dt, dt);
+    }
+    return {
+      headX: rig.springs.headX.x,
+      headY: rig.springs.headY.x,
+      recoil: rig.springs.recoil.x,
+      jaw: rig.springs.jaw.x,
+      pokeX: rig.pokeSprings.torso_base.sx.x,
+      pokeY: rig.pokeSprings.torso_base.sy.x,
+    };
+  };
+
+  const r60 = runFps(120, 1 / 60);
+  const r30 = runFps(60, 1 / 30);
+  let maxFpsDiff = 0;
+  for (const key of Object.keys(r60)) {
+    maxFpsDiff = Math.max(maxFpsDiff, Math.abs(r60[key] - r30[key]));
+  }
+  assert(
+    maxFpsDiff < 1e-9,
+    `[Suite 3] 60fps vs 30fps spring divergence ${maxFpsDiff.toExponential(3)} >= 1e-9`
+  );
+  return { maxFpsDiff };
+}
+
+function runSuite4StaggeredTiming(manifest) {
+  const makeRig = () => {
+    const engine = createMockEngine(manifest);
+    const rig = new MechaSharkRig(engine, manifest, { seed: 7 });
+    rig.blinkTimer = 100; // Suppress random blink during timing check
+    return rig;
+  };
+
+  const base = makeRig();
+  const poked = makeRig();
+  const pelvisHit = makeHit(manifest, "legs_base", "pelvis", "muscle", 0.5, 0.25);
+  poked.handlePoke(pelvisHit, 0, 12);
+
+  // Frame 1 (16.7 ms): gaze lead active, brow/lid & jaw reaction delta === 0
+  base.update(1 / 60, 1 / 60);
+  poked.update(1 / 60, 1 / 60);
+  const irisBase = base.engine.layerMap.get("eye_iris_l").pose;
+  const irisPoked = poked.engine.layerMap.get("eye_iris_l").pose;
+  const gazeDx1 = Math.hypot(irisPoked.tx - irisBase.tx, irisPoked.ty - irisBase.ty);
+  const browDiff1 = Math.abs(poked.engine.layerMap.get("brow_l").pose.rot - base.engine.layerMap.get("brow_l").pose.rot);
+  const lidDiff1 = Math.abs(poked.blinkValue - base.blinkValue);
+  const jawDiff1 = Math.abs(poked.springs.jaw.x - base.springs.jaw.x);
+  assert(gazeDx1 > 0.1, `[Suite 4] Frame 1 gaze lead too small: ${gazeDx1.toFixed(4)}`);
+  assert(browDiff1 === 0 && lidDiff1 === 0 && jawDiff1 === 0, `[Suite 4] Frame 1 delayed channels fired early: brow=${browDiff1} lid=${lidDiff1} jaw=${jawDiff1}`);
+
+  // Frame 4 (66.7 ms): brow & eyelid active, jaw reaction delta === 0
+  for (let i = 0; i < 3; i++) {
+    base.update(1 / 60, 1 / 60);
+    poked.update(1 / 60, 1 / 60);
+  }
+  const browDiff4 = Math.abs(poked.engine.layerMap.get("brow_l").pose.rot - base.engine.layerMap.get("brow_l").pose.rot);
+  const lidDiff4 = Math.abs(poked.blinkValue - base.blinkValue);
+  const jawDiff4 = Math.abs(poked.springs.jaw.x - base.springs.jaw.x);
+  assert(browDiff4 > 0 && lidDiff4 > 0, `[Suite 4] Frame 4 brow/lid did not engage: brow=${browDiff4} lid=${lidDiff4}`);
+  assert(jawDiff4 === 0, `[Suite 4] Frame 4 jaw fired early: ${jawDiff4}`);
+
+  // Frame 7 (116.7 ms): jaw active
+  for (let i = 0; i < 3; i++) {
+    base.update(1 / 60, 1 / 60);
+    poked.update(1 / 60, 1 / 60);
+  }
+  const jawDiff7 = Math.abs(poked.springs.jaw.x - base.springs.jaw.x);
+  assert(jawDiff7 > 0, `[Suite 4] Frame 7 jaw did not engage: ${jawDiff7}`);
+
+  // Continuous handlePet every 30ms for 300ms: verify elapsed is preserved so brow/squint engage
+  const petBase = makeRig();
+  const petRig = makeRig();
+  const headHit = makeHit(manifest, "head_base", "head", "armor", 0.5, 0.35);
+  for (let i = 0; i < 10; i++) {
+    petRig.handlePet(headHit, 6, 0);
+    petBase.update(0.03, 0.03);
+    petRig.update(0.03, 0.03);
+  }
+  const petBrowDiff = Math.abs(petRig.engine.layerMap.get("brow_l").pose.rot - petBase.engine.layerMap.get("brow_l").pose.rot);
+  const petLidDiff = Math.abs(petRig.blinkValue - petBase.blinkValue);
+  assert(petBrowDiff > 0.01 && petLidDiff > 0.05, `[Suite 4] Continuous pet failed to engage brow/lid: brow=${petBrowDiff.toFixed(4)} lid=${petLidDiff.toFixed(4)}`);
+
+  return { gazeDx1, browDiff4, lidDiff4, jawDiff7, petBrowDiff, petLidDiff };
+}
+
+function getOpaqueXRange(img, y0, y1, x0, x1, threshold = 20) {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (let y = y0; y < y1; y++) {
+    const row = y * img.width * 4;
+    for (let x = x0; x < x1; x++) {
+      if (img.rgba[row + x * 4 + 3] > threshold) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+    }
+  }
+  return [minX, maxX];
+}
+
+function getEyeHoleXRange(headImg, scleraImg, y0, y1, x0, x1) {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (let y = y0; y < y1; y++) {
+    const row = y * headImg.width * 4;
+    for (let x = x0; x < x1; x++) {
+      if (scleraImg.rgba[row + x * 4 + 3] > 20 && headImg.rgba[row + x * 4 + 3] < 128) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+    }
+  }
+  return [minX, maxX];
+}
+
+function runSuite5YawAndBleed(manifest) {
+  const headImg = loadLayerPng(manifest, "head_base");
+  const scleraLImg = loadLayerPng(manifest, "eye_sclera_l");
+  const scleraRImg = loadLayerPng(manifest, "eye_sclera_r");
+
+  const sLBounds = getOpaqueXRange(scleraLImg, 220, 300, 920, 1010);
+  const sRBounds = getOpaqueXRange(scleraRImg, 220, 300, 745, 830);
+  const holeL = getEyeHoleXRange(headImg, scleraLImg, 220, 300, 920, 1010);
+  const holeR = getEyeHoleXRange(headImg, scleraRImg, 220, 300, 745, 830);
+
+  const settleAtGaze = (gazeX) => {
+    const engine = createMockEngine(manifest);
+    const rig = new MechaSharkRig(engine, manifest, { seed: 5 });
+    rig.overrides.gazeX = gazeX;
+    for (let i = 0; i < 240; i++) {
+      rig.update(1 / 60, 1 / 60);
+    }
+    return engine;
+  };
+
+  const e0 = settleAtGaze(0.0);
+  const ePos = settleAtGaze(1.0);
+  const eNeg = settleAtGaze(-1.0);
+
+  for (const id of ["eye_sclera_l", "eye_sclera_r", "eye_iris_l", "eye_iris_r", "brow_l", "brow_r"]) {
+    const sx0 = e0.layerMap.get(id).pose.sx;
+    assert(Math.abs(sx0 - 1.0) < 1e-3, `[Suite 5] Expected ${id}.sx == 1.0 at gazeX=0, got ${sx0}`);
+  }
+
+  // Far shrink / near expand symmetry checks
+  assert(ePos.layerMap.get("eye_sclera_l").pose.sx < 1.0, "[Suite 5] eye_sclera_l should shrink at gazeX=+1");
+  assert(ePos.layerMap.get("eye_sclera_r").pose.sx > 1.0, "[Suite 5] eye_sclera_r should expand at gazeX=+1");
+  assert(ePos.layerMap.get("eye_iris_l").pose.sx < ePos.layerMap.get("eye_iris_r").pose.sx, "[Suite 5] eye_iris_l should be narrower than eye_iris_r at gazeX=+1");
+  assert(ePos.layerMap.get("brow_l").pose.sx < ePos.layerMap.get("brow_r").pose.sx, "[Suite 5] brow_l should be narrower than brow_r at gazeX=+1");
+
+  assert(eNeg.layerMap.get("eye_sclera_r").pose.sx < 1.0, "[Suite 5] eye_sclera_r should shrink at gazeX=-1");
+  assert(eNeg.layerMap.get("eye_sclera_l").pose.sx > 1.0, "[Suite 5] eye_sclera_l should expand at gazeX=-1");
+  assert(eNeg.layerMap.get("eye_iris_r").pose.sx < eNeg.layerMap.get("eye_iris_l").pose.sx, "[Suite 5] eye_iris_r should be narrower than eye_iris_l at gazeX=-1");
+  assert(eNeg.layerMap.get("brow_r").pose.sx < eNeg.layerMap.get("brow_l").pose.sx, "[Suite 5] brow_r should be narrower than brow_l at gazeX=-1");
+
+  let minBleedMargin = Infinity;
+  for (const [label, eng] of [["gaze=-1", eNeg], ["gaze=0", e0], ["gaze=+1", ePos]]) {
+    const sL = eng.layerMap.get("eye_sclera_l");
+    const sR = eng.layerMap.get("eye_sclera_r");
+    const xformX = (layer, x) => layer.pivotPx[0] + layer.pose.tx + (x - layer.pivotPx[0]) * layer.pose.sx;
+
+    const lMin = xformX(sL, sLBounds[0]);
+    const lMax = xformX(sL, sLBounds[1]);
+    const rMin = xformX(sR, sRBounds[0]);
+    const rMax = xformX(sR, sRBounds[1]);
+
+    const margins = [
+      holeL[0] - lMin,
+      lMax - holeL[1],
+      holeR[0] - rMin,
+      rMax - holeR[1],
+    ];
+    for (const m of margins) {
+      if (m < minBleedMargin) minBleedMargin = m;
+    }
+    assert(
+      lMin <= holeL[0] && lMax >= holeL[1],
+      `[Suite 5] eye_sclera_l gap at ${label}: sclera=[${lMin.toFixed(2)}, ${lMax.toFixed(2)}] hole=[${holeL[0]}, ${holeL[1]}]`
+    );
+    assert(
+      rMin <= holeR[0] && rMax >= holeR[1],
+      `[Suite 5] eye_sclera_r gap at ${label}: sclera=[${rMin.toFixed(2)}, ${rMax.toFixed(2)}] hole=[${holeR[0]}, ${holeR[1]}]`
+    );
+  }
+
+  return {
+    holeL,
+    holeR,
+    minBleedMargin,
+    posIrisCombinedL: ePos.layerMap.get("eye_sclera_l").pose.sx * ePos.layerMap.get("eye_iris_l").pose.sx,
+    posIrisCombinedR: ePos.layerMap.get("eye_sclera_r").pose.sx * ePos.layerMap.get("eye_iris_r").pose.sx,
+  };
+}
+
+function runSuite6PhaseB(manifest) {
+  const cw = manifest.canvas.width;
+  const ch = manifest.canvas.height;
+
+  // 1) P2-5: Independent L/R chest & thigh springs + reverse torso acceleration inertia
+  const eChest = createMockEngine(manifest);
+  const rChest = new MechaSharkRig(eChest, manifest, { seed: 11 });
+  const leftChestHit = makeHit(manifest, "torso_base", "chest", "muscle", 0.65, 0.34); // normX > 0.5 -> char Left
+  rChest.handlePoke(leftChestHit, 0, 18);
+  rChest.update(1 / 60, 1 / 60);
+  rChest.update(1 / 60, 1 / 60);
+  const chestL = Math.abs(rChest.springs.chestLSoftY.x);
+  const chestR = Math.abs(rChest.springs.chestRSoftY.x);
+  assert(chestL > chestR * 3.0, `[Suite 6] Left chest poke should dominate L vs R: L=${chestL.toFixed(3)}, R=${chestR.toFixed(3)}`);
+
+  const eThigh = createMockEngine(manifest);
+  const rThigh = new MechaSharkRig(eThigh, manifest, { seed: 12 });
+  const rightThighHit = makeHit(manifest, "legs_base", "thighs", "muscle", 0.30, 0.42); // normX < 0.5 -> char Right
+  rThigh.handlePoke(rightThighHit, 0, 18);
+  rThigh.update(1 / 60, 1 / 60);
+  rThigh.update(1 / 60, 1 / 60);
+  const thighL = Math.abs(rThigh.springs.thighLSoftY.x);
+  const thighR = Math.abs(rThigh.springs.thighRSoftY.x);
+  assert(thighR > thighL * 3.0, `[Suite 6] Right thigh poke should dominate R vs L: R=${thighR.toFixed(3)}, L=${thighL.toFixed(3)}`);
+
+  // 2) P2-6: 3-segment spine FK arc-length preservation & root lock
+  const tailDef = manifest.layers.find((l) => l.id === "tail_back");
+  const tailPivot = [tailDef.pivot[0] * cw, tailDef.pivot[1] * ch];
+  const axisX = 0.921728;
+  const axisY = 0.387837;
+  const segL = 280.0;
+  const testAngles = [0.22, -0.18, 0.25, 0];
+  const evalSpine = (along) => {
+    const px = tailPivot[0] + axisX * along;
+    const py = tailPivot[1] + axisY * along;
+    return applyLocalDeform(2, px, py, 0.5, 0.5, 0, tailPivot, [cw, ch], testAngles, [0, 0, 0, 0], [0, 0, 0, 0], [0, 0], [0, 0, 0.5, 0.5]);
+  };
+  const pRoot = evalSpine(-60);
+  const rootDrift = Math.hypot(pRoot[0] - (tailPivot[0] - axisX * 60), pRoot[1] - (tailPivot[1] - axisY * 60));
+  assert(rootDrift < 1e-4, `[Suite 6] Tail pelvic root drifted: ${rootDrift}`);
+  const p0 = evalSpine(0);
+  const p1 = evalSpine(segL);
+  const p2 = evalSpine(2 * segL);
+  const p3 = evalSpine(3 * segL);
+  const len0 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+  const len1 = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+  const len2 = Math.hypot(p3[0] - p2[0], p3[1] - p2[1]);
+  const maxArcErr = Math.max(Math.abs(len0 - segL), Math.abs(len1 - segL), Math.abs(len2 - segL));
+  assert(maxArcErr < 12.0, `[Suite 6] Tail spine arc-length drift too high: ${maxArcErr.toFixed(2)}px`);
+
+  // 3) P2-7: Hangul/English pseudo-visemes + cornerLift + smileArch
+  const evalViseme = (ch) => {
+    const eng = createMockEngine(manifest);
+    const rig = new MechaSharkRig(eng, manifest, { seed: 13 });
+    rig.setState("responding");
+    for (let i = 0; i < 12; i++) {
+      rig.pushSpeechTextChar(ch);
+      rig.update(1 / 60, 1 / 60);
+    }
+    const jp = eng.layerMap.get("jaw_lower").pose.deformParams;
+    return { jaw: jp[0], width: jp[2], corner: jp[3] };
+  };
+  const vA = evalViseme("아");
+  const vU = evalViseme("우");
+  const vI = evalViseme("이");
+  assert(vA.jaw > vI.jaw + 0.25, `[Suite 6] Viseme '아' jaw (${vA.jaw.toFixed(3)}) should exceed '이' (${vI.jaw.toFixed(3)})`);
+  assert(vU.width < -0.04, `[Suite 6] Viseme '우' width should be negative, got ${vU.width.toFixed(4)}`);
+  assert(vI.width > 0.04, `[Suite 6] Viseme '이' width should be positive, got ${vI.width.toFixed(4)}`);
+
+  const eDone = createMockEngine(manifest);
+  const rDone = new MechaSharkRig(eDone, manifest, { seed: 14 });
+  rDone.setState("done");
+  for (let i = 0; i < 45; i++) rDone.update(1 / 60, 1 / 60);
+  const doneCorner = eDone.layerMap.get("jaw_lower").pose.deformParams[3];
+  const doneArch = eDone.layerMap.get("eyelid_l").pose.deformParams[0];
+  assert(doneCorner > 0.6 && doneArch > 0.7, `[Suite 6] Done smile too weak: corner=${doneCorner.toFixed(3)}, arch=${doneArch.toFixed(3)}`);
+
+  const eErr = createMockEngine(manifest);
+  const rErr = new MechaSharkRig(eErr, manifest, { seed: 15 });
+  rErr.setState("error");
+  for (let i = 0; i < 45; i++) rErr.update(1 / 60, 1 / 60);
+  const errCorner = eErr.layerMap.get("jaw_lower").pose.deformParams[3];
+  const errArch = eErr.layerMap.get("eyelid_l").pose.deformParams[0];
+  assert(errCorner < -0.5 && errArch < 0.05, `[Suite 6] Error expression mismatch: corner=${errCorner.toFixed(3)}, arch=${errArch.toFixed(3)}`);
+
+  return { chestRatio: chestL / Math.max(1e-6, chestR), thighRatio: thighR / Math.max(1e-6, thighL), maxArcErr, vA, vU, vI, doneCorner, doneArch, errCorner };
+}
+
+function runSuite7QaMatrix(manifest, meshes, canvasSize) {
+  const states = Object.keys(manifest.states);
+  const gazes = [-0.8, 0, 0.8];
+  const runMatrix = () => {
+    const engine = createMockEngine(manifest);
+    const rig = new MechaSharkRig(engine, manifest, { seed: 1337 });
+    const cells = [];
+    let inverted = 0;
+    let minRatio = Infinity;
+    let maxHipSeamErr = 0;
+
+    for (const st of states) {
+      rig.setState(st);
+      for (const gx of gazes) {
+        rig.overrides.gazeX = gx;
+        for (let i = 0; i < 45; i++) {
+          rig.update(1 / 60, 1 / 60);
+        }
+        for (const mesh of meshes) {
+          const layer = engine.layerMap.get(mesh.def.id);
+          const q = evalMeshQuality(mesh, canvasSize, layer.pose, null);
+          inverted += q.inverted;
+          if (q.minRatio < minRatio) minRatio = q.minRatio;
+        }
+        const legsP = engine.layerMap.get("legs_base").pose.deformParams;
+        const torsoP = engine.layerMap.get("torso_base").pose;
+        const hipErr = Math.hypot(torsoP.tx - legsP[0], torsoP.ty - legsP[1]);
+        if (hipErr > maxHipSeamErr) maxHipSeamErr = hipErr;
+
+        cells.push({
+          st,
+          gx,
+          jaw: Number(engine.layerMap.get("jaw_lower").pose.deformParams[0].toFixed(4)),
+          scleraL: Number(engine.layerMap.get("eye_sclera_l").pose.sx.toFixed(4)),
+          scleraR: Number(engine.layerMap.get("eye_sclera_r").pose.sx.toFixed(4)),
+        });
+      }
+    }
+    return { cells, inverted, minRatio, maxHipSeamErr };
+  };
+
+  const m1 = runMatrix();
+  const m2 = runMatrix();
+  assert(m1.inverted === 0, `[Suite 7] Matrix inverted triangles: ${m1.inverted}`);
+  assert(m1.minRatio >= MIN_AREA_RATIO, `[Suite 7] Matrix minAreaRatio ${m1.minRatio.toFixed(3)} < ${MIN_AREA_RATIO}`);
+  assert(m1.maxHipSeamErr <= MAX_SEAM_ERROR_PX, `[Suite 7] Matrix hip seam err ${m1.maxHipSeamErr.toFixed(5)}px > ${MAX_SEAM_ERROR_PX}px`);
+  assert(JSON.stringify(m1.cells) === JSON.stringify(m2.cells), "[Suite 7] 27-pose matrix is not deterministic across runs");
+
+  return { poses: m1.cells.length, inverted: m1.inverted, minRatio: m1.minRatio, maxHipSeamErr: m1.maxHipSeamErr };
+}
+
+function main() {
+  const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf-8"));
+  const canvasSize = [manifest.canvas.width, manifest.canvas.height];
+
+  const deformableDefs = manifest.layers.filter((l) => (l.mesh?.mode || "rigid") !== "rigid");
+  const meshes = deformableDefs.map((def) => {
+    let sampleMap = null;
+    if (def.mesh?.softMuscle) {
+      const img = loadLayerPng(manifest, def.id);
+      sampleMap = buildSampleMap(img, def);
+    }
+    return buildGridMesh(manifest, def, sampleMap);
+  });
+
+  const s1a = runSuite1A(manifest, meshes, canvasSize);
+  const s1b = runSuite1B(meshes, canvasSize);
+  const s2 = runSuite2Seams(manifest);
+  const s3 = runSuite3Determinism(manifest);
+  const s4 = runSuite4StaggeredTiming(manifest);
+  const s5 = runSuite5YawAndBleed(manifest);
+  const s6 = runSuite6PhaseB(manifest);
+  const s7 = runSuite7QaMatrix(manifest, meshes, canvasSize);
+
+  console.log("[QA PASS] Mesh Deform & Phase A/B/C Verification");
+  console.log(
+    `  1A Live rig sweep : ${s1a.checks} checks, inverted=${s1a.totalInverted}, minAreaRatio=${s1a.worstRatio.toFixed(3)}, maxSeamErr=${s1a.maxRigSeamErr.toFixed(5)}px`
+  );
+  console.log(
+    `  1B Extreme sweep  : ${s1b.checks} checks, inverted=${s1b.totalInverted}, minAreaRatio(real)=${s1b.worstRealRatio.toFixed(3)}, minAreaRatio(uniform1)=${s1b.worstUniformRatio.toFixed(3)}`
+  );
+  for (const [id, st] of Object.entries(s1b.perLayer)) {
+    console.log(
+      `     - ${id.padEnd(12)}: cases=${String(st.cases).padStart(2)} realMin=${st.layerMinReal.toFixed(3)} (inv=${st.layerInvReal}) uniformMin=${st.layerMinUni.toFixed(3)} (inv=${st.layerInvUni})`
+    );
+  }
+  console.log(`  2  Socket seams   : maxErr=${s2.maxErr.toFixed(6)}px (limit ${MAX_SEAM_ERROR_PX}px)`);
+  console.log(`  3  120Hz & PRNG   : bit-identical seed=42, 60fps-vs-30fps maxDiff=${s3.maxFpsDiff.toExponential(2)}`);
+  console.log(
+    `  4  Stagger timing : f1 gazeDx=${s4.gazeDx1.toFixed(2)}px | f4 brow=${s4.browDiff4.toFixed(4)} lid=${s4.lidDiff4.toFixed(4)} | f7 jaw=${s4.jawDiff7.toFixed(4)} | pet brow=${s4.petBrowDiff.toFixed(4)} lid=${s4.petLidDiff.toFixed(4)}`
+  );
+  console.log(
+    `  5  Yaw & eye bleed: minBleedMargin=${s5.minBleedMargin.toFixed(2)}px, irisWorldSX@+1=[L:${s5.posIrisCombinedL.toFixed(3)}, R:${s5.posIrisCombinedR.toFixed(3)}]`
+  );
+  console.log(
+    `  6  Phase B physics: L/R chest=${s6.chestRatio.toFixed(1)}x thigh=${s6.thighRatio.toFixed(1)}x | tailArcErr=${s6.maxArcErr.toFixed(2)}px | viseme w[우:${s6.vU.width.toFixed(3)}, 이:${s6.vI.width.toFixed(3)}] | done[c:${s6.doneCorner.toFixed(2)}, arch:${s6.doneArch.toFixed(2)}]`
+  );
+  console.log(
+    `  7  QA matrix (P3) : ${s7.poses} poses (9 states x 3 gazes), inverted=${s7.inverted}, minAreaRatio=${s7.minRatio.toFixed(3)}, hipSeamErr=${s7.maxHipSeamErr.toFixed(5)}px, deterministic=OK`
+  );
+}
+
+main();

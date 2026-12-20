@@ -19,9 +19,10 @@ uniform vec4 uMaskRect;       // (mx0, my0, mw, mh) canonical pixel rect of clip
 uniform mat3 uViewProj;       // Camera ortho projection (pixel space -> clip space)
 uniform vec2 uCanvasSize;     // (1752.0, 2336.0)
 uniform vec2 uPivotPx;        // Layer pivot in pixel space
-uniform int  uDeformMode;     // 0=rigid, 1=torso_breath, 2=tail_bend, 3=arm_pendulum, 4=legs_anchor, 5=jaw_open, 6=neck_soft
+uniform int  uDeformMode;     // 0=rigid, 1=torso_breath, 2=tail_bend, 3=arm_pendulum, 4=legs_anchor, 5=jaw_open, 6=neck_soft, 7=eyelid_curve
 uniform vec4 uDeformParams;   // Mode-specific deform parameters
 uniform vec4 uSoftJiggle;     // (primaryX, primaryY, secondaryX, secondaryY) in px
+uniform vec4 uSoftJiggleAux;  // Independent right-side soft-body pair (chestRX, chestRY / thighRX, thighRY) in px
 uniform vec2 uPelvisSoft;     // (pelvisX, pelvisY) in px for torso_base groin musculature
 uniform vec4 uSoftImpulse;    // (pokeDx, pokeDy, pokeFracX, pokeFracY) localized elastic bounce
 
@@ -64,9 +65,12 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
 
     // Extra downward guard near upper chest rim so downward chest pulls stay under neck_collar while upward pushes remain lively
     float topDownGuard = smoothstep(0.21, 0.35, frac.y);
+    // Independent left/right chest soft-body blend (screen-left = char right via uSoftJiggleAux.xy, screen-right = char left via uSoftJiggle.xy)
+    float rightSide = smoothstep(0.54, 0.46, frac.x);
+    vec2 rawChest = mix(uSoftJiggle.xy, uSoftJiggleAux.xy, rightSide);
     vec2 chestDisp = vec2(
-      uSoftJiggle.x,
-      min(uSoftJiggle.y, 0.0) + max(uSoftJiggle.y, 0.0) * topDownGuard
+      rawChest.x,
+      min(rawChest.y, 0.0) + max(rawChest.y, 0.0) * topDownGuard
     );
     vec2 guardedPoke = vec2(
       poke.x,
@@ -82,17 +86,43 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
     return pos + vec2(dx, dy) + muscleJiggle + guardedPoke * pokeGate;
   }
   if (uDeformMode == 2) {
-    // tail_bend: smooth quadratic whip bend increasing from tail root to caudal fin tip
-    float bend = uDeformParams.x;
-    float wave = uDeformParams.y;
+    // tail_bend: arc-length-preserving 3-segment spine FK + smooth LBS (zero shear, locked pelvic root)
+    // uDeformParams.xyz = (a0, a1, a2) incremental segment bend angles in radians
+    const vec2 axis = vec2(0.921728, 0.387837);
+    const vec2 perp = vec2(-0.387837, 0.921728);
+    const float segL = 280.0;
+
     vec2 rel = pos - uPivotPx;
-    float dist = clamp(length(rel) / 960.0, 0.0, 1.25);
-    float bendFactor = dist * dist;
-    float angle = bend * bendFactor + sin(wave - dist * 2.4) * uDeformParams.z * bendFactor;
-    float c = cos(angle);
-    float s = sin(angle);
-    vec2 rotRel = vec2(rel.x * c - rel.y * s, rel.x * s + rel.y * c);
-    return uPivotPx + rotRel;
+    float along = dot(rel, axis);
+    float across = dot(rel, perp);
+
+    float th0 = uDeformParams.x;
+    float th1 = th0 + uDeformParams.y;
+    float th2 = th1 + uDeformParams.z;
+
+    vec2 T0 = vec2(cos(th0), sin(th0));
+    vec2 N0 = vec2(-T0.y, T0.x);
+    vec2 T1 = vec2(cos(th1), sin(th1));
+    vec2 N1 = vec2(-T1.y, T1.x);
+    vec2 T2 = vec2(cos(th2), sin(th2));
+    vec2 N2 = vec2(-T2.y, T2.x);
+
+    vec2 P1 = T0 * segL;
+    vec2 P2 = P1 + T1 * segL;
+
+    vec2 qR = vec2(along, across);
+    vec2 q0 = T0 * along + N0 * across;
+    vec2 q1 = P1 + T1 * (along - segL) + N1 * across;
+    vec2 q2 = P2 + T2 * (along - 2.0 * segL) + N2 * across;
+
+    float u = along / segL;
+    float t0 = smoothstep(-0.15, 0.55, u);
+    float t1 = smoothstep(0.55, 1.45, u);
+    float t2 = smoothstep(1.55, 2.45, u);
+    vec2 blended = mix(qR, q0, t0);
+    blended = mix(blended, q1, t1);
+    blended = mix(blended, q2, t2);
+    return uPivotPx + axis * blended.x + perp * blended.y;
   }
   if (uDeformMode == 3) {
     // arm_pendulum: subtle forearm/hand inertial lag below elbow + soft inner-bicep muscle bounce ONLY
@@ -127,18 +157,24 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
       uSoftJiggle.x * 0.80,
       min(uSoftJiggle.y, 0.0) * 0.92 + max(uSoftJiggle.y, 0.0) * 0.52
     );
-    vec2 legSoft = (backingPelvis * pelvisZone + uSoftJiggle.zw * thighZone) * softW;
+    float rightSide = smoothstep(0.54, 0.46, frac.x);
+    vec2 rawThigh = mix(uSoftJiggle.zw, uSoftJiggleAux.xy, rightSide);
+    vec2 legSoft = (backingPelvis * pelvisZone + rawThigh * thighZone) * softW;
     float pokeGate = smoothstep(0.64, 0.48, frac.y) * smoothstep(0.10, 0.22, frac.y) * notCenterGroin;
     return pos + vec2(swayX * hipW, crouchY * hipW) + legSoft + poke * pokeGate;
   }
   if (uDeformMode == 5) {
     // jaw_open: pin upper cheek hinges (frac.y <= 0.36) rigidly under head_base cheeks while
-    // smoothly dropping chin & lower teeth with slight 3D perspective foreshortening
+    // smoothly dropping chin & lower teeth + pseudo-viseme mouth width (z) & corner lift (w)
     float open = uDeformParams.x;
     float maxDrop = uDeformParams.y;
+    float mouthWidth = uDeformParams.z;
+    float cornerLift = uDeformParams.w;
     float w = smoothstep(0.36, 0.90, frac.y);
-    float narrowX = -(pos.x - uPivotPx.x) * (open * 0.035 * w);
-    float dropY = open * maxDrop * w;
+    float cornerX = smoothstep(0.14, 0.42, abs(frac.x - 0.5));
+    float cornerY = smoothstep(0.36, 0.58, frac.y) * smoothstep(0.96, 0.68, frac.y);
+    float narrowX = (pos.x - uPivotPx.x) * ((mouthWidth - open * 0.035) * w);
+    float dropY = open * maxDrop * w - cornerLift * 7.0 * cornerX * cornerY;
     return pos + vec2(narrowX, dropY);
   }
   if (uDeformMode == 6) {
@@ -162,6 +198,14 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
     vec2 headBridge = (rotPos - pos) + uDeformParams.xy * upperFollow;
 
     return pos + headBridge + (uSoftJiggle.xy * coreZone + poke * coreZone) * softW;
+  }
+  if (uDeformMode == 7) {
+    // eyelid_curve: subtle upward central arch on lower eyelid edge for satisfied smile (done / pet_happy)
+    float smileArch = uDeformParams.x;
+    float centerX = sin(clamp(frac.x, 0.0, 1.0) * 3.14159);
+    float lowerEdge = smoothstep(0.35, 1.0, frac.y);
+    float archY = -smileArch * 4.5 * centerX * centerX * lowerEdge;
+    return pos + vec2(0.0, archY);
   }
   return pos;
 }
@@ -205,6 +249,8 @@ uniform float uSuitPattern;
 uniform vec4  uPatternBounds;     // (minX, minY, maxX, maxY) in master canvas px for suit pattern
 uniform float uGroinPatternScale; // 1.0 for standard, lower (~0.42) for non-standard variations on groin
 uniform float uHipSeamFeather;    // 1.0 on torso_base to smoothly blend lower lateral hip-armor cut into legs_base
+uniform vec3  uRimColor;          // Ambient screen-edge rim light RGB (0..1)
+uniform float uRimIntensity;      // 0..1 user rim intensity (0 when disabled or on emissive eyes)
 
 out vec4 outColor;
 
@@ -406,6 +452,32 @@ void main() {
     rgb = mix(rgb, vec3(1.0, 0.32, 0.46), blushAmt);
   }
 
+  if (uRimIntensity > 0.002 && uIsBloom == 0) {
+    // Ambient screen-edge rim lighting weighted toward metallic armor silhouettes & top-left desktop light
+    float rimLod = clamp(log2(max(pxFootprint, 1.0)), 0.0, 2.5);
+    vec2 stepUv = 7.5 * uTexelSize;
+    float aL  = textureLod(uTex, vTexCoord + vec2(-1.0,  0.0) * stepUv, rimLod).a;
+    float aTL = textureLod(uTex, vTexCoord + vec2(-0.7071, -0.7071) * stepUv, rimLod).a;
+    float aT  = textureLod(uTex, vTexCoord + vec2( 0.0, -1.0) * stepUv, rimLod).a;
+    float aTR = textureLod(uTex, vTexCoord + vec2( 0.7071, -0.7071) * stepUv, rimLod).a;
+    float aR  = textureLod(uTex, vTexCoord + vec2( 1.0,  0.0) * stepUv, rimLod).a;
+    float rimEdge = clamp(
+      max(0.0, tex.a - aL) * 0.95 +
+      max(0.0, tex.a - aTL) * 1.05 +
+      max(0.0, tex.a - aT) * 0.85 +
+      max(0.0, tex.a - aTR) * 0.60 +
+      max(0.0, tex.a - aR) * 0.45,
+      0.0,
+      1.0
+    );
+    rimEdge = smoothstep(0.08, 0.72, rimEdge);
+    float armorWeight = 1.0 - muscleToneWeight(tex.rgb) * 0.65;
+    float rimLum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
+    float notInk = smoothstep(0.04, 0.14, rimLum);
+    float rimAmt = rimEdge * armorWeight * notInk * uRimIntensity * 0.52;
+    rgb = clamp(rgb + uRimColor * rimAmt, 0.0, 1.0);
+  }
+
   if (uIsBloom == 1) {
     // Only bloom bright parts of the iris (keeps dark shark slit pupil dark!)
     float lum = max(tex.r, max(tex.g, tex.b));
@@ -507,6 +579,7 @@ const DEFORM_MODE_MAP = {
   legs_anchor: 4,
   jaw_open: 5,
   neck_soft: 6,
+  eyelid_curve: 7,
 };
 
 function smoothstepJS(e0, e1, x) {
@@ -549,6 +622,10 @@ export class WebGL2RigEngine {
     this.transparentBg = false;
     this.suitSmooth = 0.78;
     this.suitPattern = 0.65;
+    this.rimEnabled = true;
+    this.rimIntensity = 0.55;
+    this.rimColor = [0.65, 0.78, 0.92];
+    this.rimColorTarget = [0.65, 0.78, 0.92];
     this.vfx = new WebGL2ParticleVFX(this.gl);
     this._identityMat = mat3Identity();
     this._lastViewProj = mat3Identity();
@@ -620,6 +697,7 @@ export class WebGL2RigEngine {
       deformMode: gl.getUniformLocation(prog, "uDeformMode"),
       deformParams: gl.getUniformLocation(prog, "uDeformParams"),
       softJiggle: gl.getUniformLocation(prog, "uSoftJiggle"),
+      softJiggleAux: gl.getUniformLocation(prog, "uSoftJiggleAux"),
       pelvisSoft: gl.getUniformLocation(prog, "uPelvisSoft"),
       softImpulse: gl.getUniformLocation(prog, "uSoftImpulse"),
       tex: gl.getUniformLocation(prog, "uTex"),
@@ -640,7 +718,15 @@ export class WebGL2RigEngine {
       patternBounds: gl.getUniformLocation(prog, "uPatternBounds"),
       groinPatternScale: gl.getUniformLocation(prog, "uGroinPatternScale"),
       hipSeamFeather: gl.getUniformLocation(prog, "uHipSeamFeather"),
+      rimColor: gl.getUniformLocation(prog, "uRimColor"),
+      rimIntensity: gl.getUniformLocation(prog, "uRimIntensity"),
     };
+  }
+
+  setAmbientRimColor(r, g, b) {
+    this.rimColorTarget[0] = Math.max(0, Math.min(1, Number(r) || 0));
+    this.rimColorTarget[1] = Math.max(0, Math.min(1, Number(g) || 0));
+    this.rimColorTarget[2] = Math.max(0, Math.min(1, Number(b) || 0));
   }
 
   _computeDesiredCropRect(def) {
@@ -772,6 +858,7 @@ export class WebGL2RigEngine {
           blush: 0,
           deformParams: [0, 0, 0, 0],
           softJiggle: [0, 0, 0, 0],
+          softJiggleAux: [0, 0, 0, 0],
           pelvisSoft: [0, 0],
           softImpulse: [0, 0, 0.5, 0.5],
         },
@@ -1242,6 +1329,33 @@ export class WebGL2RigEngine {
   }
 
   /**
+   * Convert master canvas pixel coordinates (px, py) into stage-local CSS pixels (for ?debugSeams=1 overlay).
+   */
+  canvasToStage(px, py) {
+    const rect = this.canvas.getBoundingClientRect();
+    const vp = this._lastViewProj;
+    const ndcX = vp[0] * px + vp[3] * py + vp[6];
+    const ndcY = vp[1] * px + vp[4] * py + vp[7];
+    return {
+      x: ((ndcX + 1) * 0.5) * rect.width,
+      y: ((1 - ndcY) * 0.5) * rect.height,
+    };
+  }
+
+  /**
+   * Transform a local pixel point on a layer into world master-canvas coordinates using its evaluated worldMat.
+   */
+  transformLayerPoint(layerId, lx, ly) {
+    const layer = this.layerMap.get(layerId);
+    if (!layer) return { x: lx, y: ly };
+    const m = layer.worldMat;
+    return {
+      x: m[0] * lx + m[3] * ly + m[6],
+      y: m[1] * lx + m[4] * ly + m[7],
+    };
+  }
+
+  /**
    * Ultra-fast per-pixel alpha check (zero GPU readPixels stall) for Tauri v2 click-through.
    */
   isOpaqueAt(clientX, clientY, alphaThreshold = 24) {
@@ -1503,11 +1617,15 @@ export class WebGL2RigEngine {
     if (this.contextLost) return;
     this.resize();
 
-    // Smooth camera interpolation
+    // Smooth camera & ambient rim color interpolation (zero allocations)
     const k = 1 - Math.exp(-8.5 * Math.min(dt, 0.05));
     this.camera.centerX += (this.cameraTarget.centerX - this.camera.centerX) * k;
     this.camera.centerY += (this.cameraTarget.centerY - this.camera.centerY) * k;
     this.camera.zoom += (this.cameraTarget.zoom - this.camera.zoom) * k;
+    const kRim = 1 - Math.exp(-4.5 * Math.min(dt, 0.05));
+    this.rimColor[0] += (this.rimColorTarget[0] - this.rimColor[0]) * kRim;
+    this.rimColor[1] += (this.rimColorTarget[1] - this.rimColor[1]) * kRim;
+    this.rimColor[2] += (this.rimColorTarget[2] - this.rimColor[2]) * kRim;
 
     this._updateHierarchy();
 
@@ -1526,6 +1644,7 @@ export class WebGL2RigEngine {
     gl.uniform2f(this.uniforms.blushCenterL, this.blushCfg.leftCenter[0], this.blushCfg.leftCenter[1]);
     gl.uniform2f(this.uniforms.blushRadius, this.blushCfg.radius[0], this.blushCfg.radius[1]);
     gl.uniform2f(this.uniforms.blushMouthFadeY, this.blushCfg.mouthFadeY[0], this.blushCfg.mouthFadeY[1]);
+    gl.uniform3f(this.uniforms.rimColor, this.rimColor[0], this.rimColor[1], this.rimColor[2]);
     gl.uniform1i(this.uniforms.tex, 0);
     gl.uniform1i(this.uniforms.maskTex, 1);
 
@@ -1583,6 +1702,13 @@ export class WebGL2RigEngine {
         p.softJiggle[2],
         p.softJiggle[3]
       );
+      gl.uniform4f(
+        this.uniforms.softJiggleAux,
+        p.softJiggleAux ? p.softJiggleAux[0] : 0,
+        p.softJiggleAux ? p.softJiggleAux[1] : 0,
+        p.softJiggleAux ? p.softJiggleAux[2] : 0,
+        p.softJiggleAux ? p.softJiggleAux[3] : 0
+      );
       gl.uniform2f(
         this.uniforms.pelvisSoft,
         p.pelvisSoft ? p.pelvisSoft[0] : 0,
@@ -1608,6 +1734,8 @@ export class WebGL2RigEngine {
       gl.uniform1f(this.uniforms.suitSmooth, isTorso ? this.suitSmooth : 0.0);
       gl.uniform1f(this.uniforms.suitPattern, hasSuitPattern ? this.suitPattern : 0.0);
       gl.uniform1f(this.uniforms.hipSeamFeather, isTorso ? 1.0 : 0.0);
+      const allowRim = this.rimEnabled && !layer.emissive && !layer.clipMaskId && layer.id !== "eye_sclera_l" && layer.id !== "eye_sclera_r";
+      gl.uniform1f(this.uniforms.rimIntensity, allowRim ? this.rimIntensity : 0.0);
       if (hasSuitPattern && layer.patternBounds) {
         const bounds = layer.patternBounds;
         gl.uniform4f(this.uniforms.patternBounds, bounds[0], bounds[1], bounds[2], bounds[3]);
@@ -1644,6 +1772,7 @@ export class WebGL2RigEngine {
         gl.uniform1i(this.uniforms.isBloom, 1);
         gl.uniform1f(this.uniforms.suitSmooth, 0.0);
         gl.uniform1f(this.uniforms.suitPattern, 0.0);
+        gl.uniform1f(this.uniforms.rimIntensity, 0.0);
         gl.drawElements(gl.TRIANGLES, layer.mesh.count, gl.UNSIGNED_SHORT, 0);
       }
     }

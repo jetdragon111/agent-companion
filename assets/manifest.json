@@ -29,6 +29,18 @@
       "clampX": [-13.0, 13.0],
       "clampY": [-7.0, 9.0]
     },
+    "yawForeshorten": {
+      "scleraParallax": 0.12,
+      "scleraShrink": 0.020,
+      "scleraExpand": 0.015,
+      "scleraFarParallaxDamp": 0.095,
+      "irisShrink": 0.095,
+      "irisExpand": 0.020,
+      "browParallax": 0.38,
+      "browShrink": 0.105,
+      "browExpand": 0.030,
+      "browFarParallaxDamp": 0.09
+    },
     "blush": {
       "rightCenter": [784.0, 298.0],
       "leftCenter": [968.0, 298.0],
@@ -396,7 +408,7 @@
       "z": 98,
       "pivot": [0.5525, 0.0993],
       "bbox": [941, 232, 995, 280],
-      "mesh": { "cols": 2, "rows": 4, "mode": "rigid" },
+      "mesh": { "cols": 4, "rows": 4, "mode": "eyelid_curve" },
       "parallax": 0.55
     },
     {
@@ -407,7 +419,7 @@
       "z": 99,
       "pivot": [0.4486, 0.0993],
       "bbox": [759, 232, 814, 281],
-      "mesh": { "cols": 2, "rows": 4, "mode": "rigid" },
+      "mesh": { "cols": 4, "rows": 4, "mode": "eyelid_curve" },
       "parallax": 0.55
     },
     {
