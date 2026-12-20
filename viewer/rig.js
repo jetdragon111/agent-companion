@@ -443,7 +443,7 @@ export class MechaSharkRig {
     const h = clamp(Number(high) || 0, 0, 1);
     const bt = clamp(Number(beat) || 0, 0, 1);
     const r = clamp(Number(rhythm) || 0, 0, 1);
-    const thz = clamp(Number(tempoHz) || 0.9, 0.55, 1.20);
+    const thz = clamp(Number(tempoHz) || 0.9, 0.42, 1.20);
     this.audioEnergy.bass = b;
     this.audioEnergy.mid = m;
     this.audioEnergy.high = h;
@@ -1317,7 +1317,7 @@ export class MechaSharkRig {
     );
     const rhythmConf = smoothstep(0.18, 0.68, this._smoothAudioRhythm);
 
-    const targetTempoHz = clamp(this.audioEnergy.tempoHz || 0.9, 0.55, 1.20);
+    const targetTempoHz = clamp(this.audioEnergy.tempoHz || 0.9, 0.42, 1.20);
     this._smoothAudioTempoHz = lerp(
       this._smoothAudioTempoHz,
       targetTempoHz,

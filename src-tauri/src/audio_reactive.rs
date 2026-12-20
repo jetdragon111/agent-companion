@@ -14,11 +14,11 @@ const SILENCE_RMS_THRESHOLD: f32 = 0.0012;
 const SILENCE_HOLD_MS: u64 = 900;
 
 const ENV_HZ: f32 = 25.0; // Fixed 40ms onset hop for sample-rate-independent tempo analysis
-const ONSET_RING_LEN: usize = 128; // ~5.12s history (512 bytes)
-const MIN_LAG: usize = 10; // 2.50 Hz = 150 BPM
-const MAX_LAG: usize = 25; // 1.00 Hz = 60 BPM
-const CORR_BASE_LAG: usize = MIN_LAG - 1; // 9 (padding for parabolic peak interpolation)
-const CORR_LEN: usize = (MAX_LAG + 1) - CORR_BASE_LAG + 1; // lags 9..=26 (18 entries)
+const ONSET_RING_LEN: usize = 160; // ~6.40s history (640 bytes)
+const MIN_LAG: usize = 8; // 3.125 Hz = 187.5 BPM (covers fast DnB / Hardstyle EDM)
+const MAX_LAG: usize = 36; // 0.694 Hz = 41.7 BPM (covers slow ballads & half-time EDM)
+const CORR_BASE_LAG: usize = MIN_LAG - 1; // 7 (padding for parabolic peak interpolation)
+const CORR_LEN: usize = (MAX_LAG + 1) - CORR_BASE_LAG + 1; // lags 7..=37 (31 entries)
 const DEFAULT_TEMPO_HZ: f32 = 0.90; // Calm visual cycle default (~108 BPM half-cycle)
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -62,10 +62,13 @@ pub struct ThreeBandAnalyzer {
     // Fixed-40ms onset accumulator & periodicity ring buffer
     hop_samples: usize,
     hop_accum_samples: usize,
+    hop_sum_all_sq: f64,
     hop_sum_bass_sq: f64,
     hop_sum_mid_sq: f64,
+    hop_loudness_ref: f32,
     prev_hop_bass: f32,
     prev_hop_mid: f32,
+    hop_bass_base: f32,
     onset_env: f32,
     onset_ring: [f32; ONSET_RING_LEN],
     onset_pos: usize,
@@ -97,10 +100,13 @@ impl ThreeBandAnalyzer {
             beat_pulse: 0.0,
             hop_samples,
             hop_accum_samples: 0,
+            hop_sum_all_sq: 0.0,
             hop_sum_bass_sq: 0.0,
             hop_sum_mid_sq: 0.0,
+            hop_loudness_ref: 0.0,
             prev_hop_bass: 0.0,
             prev_hop_mid: 0.0,
+            hop_bass_base: 0.0,
             onset_env: 0.0,
             onset_ring: [0.0; ONSET_RING_LEN],
             onset_pos: 0,
@@ -120,10 +126,13 @@ impl ThreeBandAnalyzer {
         self.smooth_high = 0.0;
         self.beat_pulse = 0.0;
         self.hop_accum_samples = 0;
+        self.hop_sum_all_sq = 0.0;
         self.hop_sum_bass_sq = 0.0;
         self.hop_sum_mid_sq = 0.0;
+        self.hop_loudness_ref = 0.0;
         self.prev_hop_bass = 0.0;
         self.prev_hop_mid = 0.0;
+        self.hop_bass_base = 0.0;
         self.onset_env = 0.0;
         self.onset_ring.fill(0.0);
         self.onset_pos = 0;
@@ -138,24 +147,40 @@ impl ThreeBandAnalyzer {
             return;
         }
         let inv_n = 1.0 / (self.hop_accum_samples as f64);
+        let rms_all = (self.hop_sum_all_sq * inv_n).sqrt() as f32;
         let rms_b = (self.hop_sum_bass_sq * inv_n).sqrt() as f32;
         let rms_m = (self.hop_sum_mid_sq * inv_n).sqrt() as f32;
         self.hop_accum_samples = 0;
+        self.hop_sum_all_sq = 0.0;
         self.hop_sum_bass_sq = 0.0;
         self.hop_sum_mid_sq = 0.0;
 
-        let norm = 1.0 / self.agc_peak.max(0.025);
-        let bass_n = (rms_b * norm).min(2.0);
-        let mid_n = (rms_m * norm).min(2.0);
+        // Slow ~1.6s per-hop loudness reference (chunk-size independent; adapts to track volume
+        // without canceling out 0.3..1.4s beat/sidechain pumping like fast AGC does).
+        let target_ref = rms_all.max(0.025);
+        if self.hop_loudness_ref <= 0.0 {
+            self.hop_loudness_ref = target_ref;
+        } else {
+            self.hop_loudness_ref += (target_ref - self.hop_loudness_ref) * 0.025;
+        }
+        let norm = 1.0 / self.hop_loudness_ref.max(0.025);
+        let bass_n = (rms_b * norm).min(2.5);
+        let mid_n = (rms_m * norm).min(2.5);
 
-        // Positive spectral flux weighted toward low-end kick/bass beats.
-        // Deadband (0.045) rejects tiny hop-window aliasing ripple from steady hums/sines.
+        // Positive spectral flux + local bass-swell modulation (catches both punchy kicks
+        // and compressed/sidechain-pumped EDM basslines, while deadbands reject 40ms steady-sine ripple).
         let flux_b = (bass_n - self.prev_hop_bass - 0.045).max(0.0);
         let flux_m = (mid_n - self.prev_hop_mid - 0.045).max(0.0);
+        if self.onset_count == 0 {
+            self.hop_bass_base = bass_n;
+        } else {
+            self.hop_bass_base += (bass_n - self.hop_bass_base) * 0.14;
+        }
+        let pump_b = ((bass_n - self.hop_bass_base).abs() - 0.045).max(0.0);
         self.prev_hop_bass = bass_n;
         self.prev_hop_mid = mid_n;
 
-        let raw_onset = (flux_b * 1.15 + flux_m * 0.25).min(2.5);
+        let raw_onset = (flux_b * 1.15 + pump_b * 1.10 + flux_m * 0.25).min(2.5);
         self.onset_env = self.onset_env * 0.45 + raw_onset;
         self.onset_ring[self.onset_pos] = self.onset_env;
         self.onset_pos = (self.onset_pos + 1) % ONSET_RING_LEN;
@@ -163,7 +188,7 @@ impl ThreeBandAnalyzer {
             self.onset_count += 1;
         }
 
-        if self.onset_count < 40 {
+        if self.onset_count < 48 {
             self.smooth_rhythm *= 0.90;
             return;
         }
@@ -193,7 +218,7 @@ impl ThreeBandAnalyzer {
         }
 
         let variance = energy / (n as f32);
-        if variance < 0.004 {
+        if variance < 0.0018 {
             // Silence or steady constant hum (no significant rhythmic onset modulation)
             self.smooth_rhythm *= 0.85;
             if self.smooth_rhythm < 0.005 {
@@ -202,10 +227,10 @@ impl ThreeBandAnalyzer {
             return;
         }
 
-        // Normalized Pearson autocorrelation over lags 9..=26 (core beat search: 10..=25 = 60..150 BPM)
+        // Normalized Pearson autocorrelation over lags 7..=37 (core beat search: 8..=36 = 41.7..187.5 BPM)
         let mut corrs = [0.0f32; CORR_LEN];
         for (idx, lag) in (CORR_BASE_LAG..=(MAX_LAG + 1)).enumerate() {
-            if lag >= n {
+            if lag + 16 >= n {
                 continue;
             }
             let mut dot = 0.0f32;
@@ -237,31 +262,36 @@ impl ThreeBandAnalyzer {
         }
         let avg_r = sum_r / lag_span;
 
-        // Avoid locking onto the 2x double-period when the fundamental beat lag is also strong
-        if best_lag >= MIN_LAG * 2 - 1 {
-            let half = best_lag / 2;
-            let lo = half.saturating_sub(1).max(MIN_LAG);
-            let hi = (half + 1).min(MAX_LAG);
-            let mut fund_lag = lo;
-            let mut fund_r = -1.0f32;
-            for lag in lo..=hi {
-                let r = corrs[lag - CORR_BASE_LAG];
-                if r > fund_r {
-                    fund_r = r;
-                    fund_lag = lag;
+        // Avoid locking onto 2x or 3x subharmonic when the fundamental beat lag is also strong
+        for div in [3usize, 2usize] {
+            if best_lag >= MIN_LAG * div - 1 {
+                let sub = best_lag / div;
+                let lo = sub.saturating_sub(1).max(MIN_LAG);
+                let hi = (sub + 1).min(MAX_LAG);
+                let mut fund_lag = lo;
+                let mut fund_r = -1.0f32;
+                for lag in lo..=hi {
+                    let r = corrs[lag - CORR_BASE_LAG];
+                    if r > fund_r {
+                        fund_r = r;
+                        fund_lag = lag;
+                    }
                 }
-            }
-            if fund_r >= 0.38 && fund_r >= best_r * 0.62 {
-                best_lag = fund_lag;
-                best_r = fund_r;
+                if fund_r >= 0.38 && fund_r >= best_r * 0.62 {
+                    best_lag = fund_lag;
+                    best_r = fund_r;
+                    break;
+                }
             }
         }
 
-        // Periodicity confidence combines peak correlation and peak-vs-mean contrast
+        // Periodicity confidence combines peak correlation and peak-vs-mean contrast.
+        // Slow lags (> 1.0s, 42..58 BPM) use a stricter floor so ~1.3s speech clause cadence never false-triggers.
         let contrast = (best_r - avg_r).max(0.0);
         let score = best_r * 0.65 + contrast * 0.35;
-        let raw_rhythm = ((score - 0.28) / 0.34).clamp(0.0, 1.0);
-        let k_r = if raw_rhythm > self.smooth_rhythm { 0.055 } else { 0.042 };
+        let (floor, span) = if best_lag > 25 { (0.45, 0.32) } else { (0.30, 0.34) };
+        let raw_rhythm = ((score - floor) / span).clamp(0.0, 1.0);
+        let k_r = if raw_rhythm > self.smooth_rhythm { 0.055 } else { 0.045 };
         self.smooth_rhythm += (raw_rhythm - self.smooth_rhythm) * k_r;
         if self.smooth_rhythm < 0.005 {
             self.smooth_rhythm = 0.0;
@@ -280,10 +310,14 @@ impl ThreeBandAnalyzer {
                 0.0
             };
             let exact_lag = (best_lag as f32 + delta).clamp(MIN_LAG as f32, MAX_LAG as f32);
-            // Beat frequency (1.0..2.5 Hz = 60..150 BPM) -> half-cycle visual frequency (0.55..1.20 Hz)
-            // so 1 full sine wave = left on beat 1, right on beat 2 (never frantic!).
+            // Beat frequency (0.69..3.12 Hz = 41.7..187.5 BPM) -> calm half-cycle visual frequency (0.42..1.20 Hz)
+            // Fast EDM (> 144 BPM) folds cleanly to half-time groove so motion stays calm and rhythmic.
             let beat_hz = ENV_HZ / exact_lag;
-            let target_tempo_hz = (beat_hz * 0.5).clamp(0.55, 1.20);
+            let mut target_tempo_hz = beat_hz * 0.5;
+            if target_tempo_hz > 1.20 {
+                target_tempo_hz *= 0.5;
+            }
+            target_tempo_hz = target_tempo_hz.clamp(0.42, 1.20);
             self.smooth_tempo_hz += (target_tempo_hz - self.smooth_tempo_hz) * 0.08;
         }
     }
@@ -307,13 +341,15 @@ impl ThreeBandAnalyzer {
             let m = self.lp_mid - self.lp_bass;
             let h = x - self.lp_mid;
 
+            let x2 = (x as f64) * (x as f64);
             let b2 = (b as f64) * (b as f64);
             let m2 = (m as f64) * (m as f64);
-            sum_all += (x as f64) * (x as f64);
+            sum_all += x2;
             sum_b += b2;
             sum_m += m2;
             sum_h += (h as f64) * (h as f64);
 
+            self.hop_sum_all_sq += x2;
             self.hop_sum_bass_sq += b2;
             self.hop_sum_mid_sq += m2;
             self.hop_accum_samples += 1;
@@ -797,6 +833,85 @@ mod tests {
         assert!(
             out_hum.rhythm < 0.05,
             "steady hum must not register as rhythmic beat: {out_hum:?}"
+        );
+    }
+
+    #[test]
+    fn slow_tempo_and_sidechain_compressed_edm_lock_rhythm() {
+        let sr = 48_000usize;
+        let total = sr * 7; // 7 seconds (fills full 6.4s ring buffer)
+
+        // 1) Slow 52 BPM / half-time EDM (beat every ~1.154s)
+        let slow_beat_samples = (sr as f32 * 60.0 / 52.0) as usize;
+        let mut slow_wave = vec![0.0f32; total];
+        for i in 0..total {
+            let phase = (i % slow_beat_samples) as f32 / (sr as f32);
+            let env = (-phase * 14.0).exp();
+            let t = (i as f32) / (sr as f32);
+            slow_wave[i] = (2.0 * std::f32::consts::PI * 58.0 * t).sin() * env * 0.72
+                + (2.0 * std::f32::consts::PI * 330.0 * t).sin() * 0.12;
+        }
+        let mut a_slow = ThreeBandAnalyzer::new(sr as u32);
+        let mut out_slow = AudioEnergyPayload::default();
+        for chunk in slow_wave.chunks(1024) {
+            out_slow = a_slow.process_mono(chunk).0;
+        }
+        assert!(
+            out_slow.rhythm > 0.55,
+            "expected slow 52 BPM beat to lock rhythm: {out_slow:?}"
+        );
+        assert!(
+            (0.42..=0.58).contains(&out_slow.tempo_hz),
+            "expected slow calm tempo_hz near 0.43 Hz for 52 BPM, got {out_slow:?}"
+        );
+
+        // 2) Loud brickwall-compressed / sidechain-pumped 128 BPM EDM (continuous sub-bass that ducks 35% on beat and swells smoothly)
+        let edm_beat_samples = (sr as f32 * 60.0 / 128.0) as usize;
+        let mut edm_wave = vec![0.0f32; total];
+        for i in 0..total {
+            let u = (i % edm_beat_samples) as f32 / (edm_beat_samples as f32);
+            // Smooth sidechain duck (0.58 -> 1.00 over ~45% of beat) over continuous loud 62 Hz sub + 520 Hz supersaw
+            let sidechain = 0.58 + 0.42 * (u * 2.2).min(1.0);
+            let t = (i as f32) / (sr as f32);
+            edm_wave[i] = (2.0 * std::f32::consts::PI * 62.0 * t).sin() * 0.55 * sidechain
+                + (2.0 * std::f32::consts::PI * 520.0 * t).sin() * 0.35 * sidechain;
+        }
+        let mut a_edm = ThreeBandAnalyzer::new(sr as u32);
+        let mut out_edm = AudioEnergyPayload::default();
+        for chunk in edm_wave.chunks(1024) {
+            out_edm = a_edm.process_mono(chunk).0;
+        }
+        assert!(
+            out_edm.rhythm > 0.55,
+            "expected compressed sidechain 128 BPM EDM to lock rhythm: {out_edm:?}"
+        );
+        assert!(
+            (0.92..=1.20).contains(&out_edm.tempo_hz),
+            "expected calm tempo_hz near 1.07 Hz for 128 BPM EDM, got {out_edm:?}"
+        );
+
+        // 3) Fast 172 BPM Drum & Bass EDM (folds cleanly to half-time ~0.72 Hz groove)
+        let dnb_beat_samples = (sr as f32 * 60.0 / 172.0) as usize;
+        let mut dnb_wave = vec![0.0f32; total];
+        for i in 0..total {
+            let phase = (i % dnb_beat_samples) as f32 / (sr as f32);
+            let kick_env = (-phase * 32.0).exp();
+            let t = (i as f32) / (sr as f32);
+            dnb_wave[i] = (2.0 * std::f32::consts::PI * 72.0 * t).sin() * kick_env * 0.72
+                + (2.0 * std::f32::consts::PI * 640.0 * t).sin() * 0.10;
+        }
+        let mut a_dnb = ThreeBandAnalyzer::new(sr as u32);
+        let mut out_dnb = AudioEnergyPayload::default();
+        for chunk in dnb_wave.chunks(1024) {
+            out_dnb = a_dnb.process_mono(chunk).0;
+        }
+        assert!(
+            out_dnb.rhythm > 0.50,
+            "expected fast 172 BPM DnB beat to lock rhythm: {out_dnb:?}"
+        );
+        assert!(
+            (0.60..=0.88).contains(&out_dnb.tempo_hz),
+            "expected fast 172 BPM EDM to fold to calm half-time ~0.72 Hz, got {out_dnb:?}"
         );
     }
 }
