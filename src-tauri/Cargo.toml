@@ -1,6 +1,6 @@
 [package]
 name = "mecha-shark-companion"
-version = "1.2.2"
+version = "1.3.0"
 description = "Mecha-Shark Antigravity WebGL2 2.5D Desktop Companion"
 authors = ["Antigravity Community"]
 edition = "2021"

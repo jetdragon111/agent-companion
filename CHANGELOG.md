@@ -2,7 +2,7 @@
 
 All notable changes to Mecha-Shark Companion are documented in this file.
 
-## Unreleased
+## v1.3.0
 
 ### Rigging Physics, Expressions & QA Upgrades (WebGL2 / Tauri v2)
 - Added a coupled 120Hz fixed-timestep spring accumulator and optional seeded Mulberry32 PRNG (`setDeterministicSeed`, `stepFixed`) in `viewer/rig.js` so spring feel stays identical across 60/30/24/15 fps adaptive modes and supports deterministic QA replay.
