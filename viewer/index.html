@@ -180,8 +180,8 @@
               <span class="switch-pill" aria-hidden="true"></span>
             </button>
             <div class="slider-group" id="audioSensGroup">
-              <div class="slider-head"><span data-i18n="slAudioSens">Audio Sensitivity</span><span id="valAudioSens">65%</span></div>
-              <input type="range" class="graphite-slider" id="slAudioSens" min="0" max="1.5" step="0.05" value="0.65" />
+              <div class="slider-head"><span data-i18n="slAudioSens">Audio Sensitivity</span><span id="valAudioSens">100%</span></div>
+              <input type="range" class="graphite-slider" id="slAudioSens" min="0" max="1.5" step="0.05" value="1.0" />
             </div>
           </div>
         </details>
@@ -1618,7 +1618,7 @@
       const audioSensGroup = document.getElementById("audioSensGroup");
       const slAudioSens = document.getElementById("slAudioSens");
       const valAudioSens = document.getElementById("valAudioSens");
-      const DEFAULT_AUDIO_SENS = 0.65;
+      const DEFAULT_AUDIO_SENS = 1.0;
 
       function applyAudioReactive(enabled, sensitivity = rig.audioSensitivity, persist = true, syncBackend = true) {
         const on = Boolean(enabled);

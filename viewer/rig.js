@@ -228,7 +228,7 @@ export class MechaSharkRig {
 
     // Phase 7-2: WASAPI Loopback rhythm-only audio reactivity (default OFF; never moves jaw)
     this.audioReactiveEnabled = false;
-    this.audioSensitivity = 0.65;
+    this.audioSensitivity = 1.0;
     this.audioEnergy = { bass: 0, mid: 0, high: 0, beat: 0, rhythm: 0, tempoHz: 0.9, timer: 0 };
     this._smoothAudioBass = 0;
     this._smoothAudioMid = 0;
@@ -458,7 +458,7 @@ export class MechaSharkRig {
       this.stateName !== "error";
     if (allowed && r > 0.35 && bt > 0.36 && this._audioBeatCooldown <= 0) {
       const stateScale = this.stateName === "drowsy" || this.stateName === "thinking" ? 0.4 : 1.0;
-      const sens = clamp(this.audioSensitivity, 0, 1.5) * stateScale;
+      const sens = clamp(this.audioSensitivity, 0, 1.5) * 1.5 * stateScale;
       const sign = this._audioBeatSign;
       this._audioBeatSign = -sign;
       this._audioBeatCooldown = 0.38;
@@ -1298,7 +1298,7 @@ export class MechaSharkRig {
     const audioStateScale =
       this.stateName === "drowsy" || this.stateName === "thinking" ? 0.35 : 1.0;
     const audioGate = audioActive
-      ? smoothstep(0, 0.12, this.audioEnergy.timer) * clamp(this.audioSensitivity, 0, 1.5) * audioStateScale
+      ? smoothstep(0, 0.12, this.audioEnergy.timer) * clamp(this.audioSensitivity, 0, 1.5) * 1.5 * audioStateScale
       : 0.0;
     const kAudioUp = 1 - Math.exp(-16.0 * safeDt);
     const kAudioDn = 1 - Math.exp(-6.5 * safeDt);
@@ -1335,8 +1335,8 @@ export class MechaSharkRig {
     );
     const musicPresence = this._smoothMusicPresence;
 
-    // Apply user sensitivity ONCE cleanly (never squared across blend * amplitude)
-    const rawMusicGroove = clamp(musicPresence * audioGate, 0, 1.35);
+    // Apply user sensitivity ONCE cleanly (100% default = calibrated lively groove; headroom up to 150%)
+    const rawMusicGroove = clamp(musicPresence * audioGate, 0, 1.65);
     this._smoothAudioGroove = lerp(
       this._smoothAudioGroove,
       rawMusicGroove,
@@ -1352,7 +1352,7 @@ export class MechaSharkRig {
     const tailBobTarget = clamp(
       musicPresence * audioGate * (0.86 + this.audioEnergy.bass * 0.18),
       0,
-      1.35
+      1.65
     );
     this._audioTailBob = lerp(
       this._audioTailBob,
