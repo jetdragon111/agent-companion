@@ -68,7 +68,7 @@ function smoothstep(edge0, edge1, x) {
  * Exact CPU mirror of the GLSL `torso_breath` vertex deformation (including chestPuff)
  * so child joints (`arm_left`, `arm_right`, `neck_collar`) stay welded with zero seam.
  */
-export function evalTorsoDeform(px, py, torsoLayer, breath, lean, chestPuff = 0) {
+export function evalTorsoDeformInto(px, py, torsoLayer, breath, lean, chestPuff = 0, out) {
   const pad = 16;
   const bb = torsoLayer.def.bbox;
   const y0 = Math.max(0, bb[1] - pad);
@@ -80,13 +80,17 @@ export function evalTorsoDeform(px, py, torsoLayer, breath, lean, chestPuff = 0)
   const pivX = torsoLayer.pivotPx[0];
   const pivY = torsoLayer.pivotPx[1];
 
-  const dx =
+  out[0] =
     (px - pivX) * ((breath * 0.011 + chestPuff * 0.014) * midChest) +
     Math.sin(lean) * (pivY - py) * upperW;
-  const dy =
+  out[1] =
     -(breath * 9.0 + chestPuff * 10.0) * upperW +
     (1.0 - Math.cos(lean)) * (pivY - py) * 0.35 * upperW;
-  return [dx, dy];
+  return out;
+}
+
+export function evalTorsoDeform(px, py, torsoLayer, breath, lean, chestPuff = 0) {
+  return evalTorsoDeformInto(px, py, torsoLayer, breath, lean, chestPuff, [0, 0]);
 }
 
 // Per-zone interaction tuning for hidden `overload` & `happiness` meters (realistic, gradual buildup)
@@ -310,6 +314,15 @@ export class MechaSharkRig {
         fracY: 0.5,
       };
     }
+    this._pokeList = Object.values(this.pokeSprings);
+    this._torsoDefOut = [0, 0];
+    this._vfxCtx = {
+      state: "idle",
+      overheatTier: 0,
+      overheatScale: 1.0,
+      sleepy: 0,
+      happiness: 25,
+    };
   }
 
   setDeterministicSeed(seed) {
@@ -1604,7 +1617,7 @@ export class MechaSharkRig {
     }
 
     const sp = this.springs;
-    const pokeList = Object.values(this.pokeSprings);
+    const pokeList = this._pokeList;
     for (let step = 0; step < physSteps; step++) {
       // 1) Primary head & chestPuff springs (head tracks wider yaw/pitch while irises stay anti-side-eye clamped)
       sp.headX.stepFixed(headGoalX, FIXED_PHYSICS_DT, physStr);
@@ -1746,7 +1759,9 @@ export class MechaSharkRig {
     const sleepyDim = 1.0 - this.sleepyFactor * 0.10;
     const eyeIntensity = s.eyeIntensity * pulse * sleepyDim * this.overrides.eyeGlow;
     const eyeBloom = clamp(0.46 * eyeIntensity, 0.0, 0.95);
-    const eyeTint = [s.eyeColor[0], s.eyeColor[1], s.eyeColor[2]];
+    const eyeR = s.eyeColor[0];
+    const eyeG = s.eyeColor[1];
+    const eyeB = s.eyeColor[2];
 
     // 9. Error recoil micro-shake
     const shakeX =
@@ -1754,21 +1769,18 @@ export class MechaSharkRig {
         ? Math.sin(this.time * 38.0) * 5.0 * Math.exp(-this.stateTime * 1.3) + recoil * 5.0 * physStr
         : recoil * 3.2 * physStr;
 
-    // 10. Apply poses to all 18 layers
-    const set = (id, fn) => {
-      const layer = this.engine.layerMap.get(id);
-      if (layer) fn(layer.pose, layer);
-    };
-
-    const getPokeVec = (id) => {
+    // 10. Apply poses to all 18 layers (zero per-frame closures or array allocations)
+    const lm = this.engine.layerMap;
+    const writePoke = (dst, id) => {
       const ps = this.pokeSprings[id];
-      if (!ps) return [0, 0, 0.5, 0.5];
-      return [
-        clamp(ps.sx.x * physStr, -15, 15),
-        clamp(ps.sy.x * physStr, -15, 15),
-        ps.fracX,
-        ps.fracY,
-      ];
+      if (!ps) {
+        dst[0] = 0; dst[1] = 0; dst[2] = 0.5; dst[3] = 0.5;
+        return;
+      }
+      dst[0] = clamp(ps.sx.x * physStr, -15, 15);
+      dst[1] = clamp(ps.sy.x * physStr, -15, 15);
+      dst[2] = ps.fracX;
+      dst[3] = ps.fracY;
     };
 
     // Smooth posture interpolation (eliminates abrupt head/body jumps when entering thinking/working/done)
@@ -1839,66 +1851,67 @@ export class MechaSharkRig {
       this._prevTorsoY = crouchPx;
     }
 
-    set("legs_base", (p) => {
-      p.tx = 0;
-      p.ty = 0;
-      p.rot = 0;
-      p.deformParams = [hipSwayPx, crouchPx, 0, 0];
-      p.softJiggle = [pelvisSX, pelvisSY, thighLSX, thighLSY];
-      p.softJiggleAux = [thighRSX, thighRSY, 0, 0];
-      p.softImpulse = getPokeVec("legs_base");
-    });
+    const legsLayer = lm.get("legs_base");
+    if (legsLayer) {
+      const p = legsLayer.pose;
+      p.tx = 0; p.ty = 0; p.rot = 0;
+      p.deformParams[0] = hipSwayPx; p.deformParams[1] = crouchPx; p.deformParams[2] = 0; p.deformParams[3] = 0;
+      p.softJiggle[0] = pelvisSX; p.softJiggle[1] = pelvisSY; p.softJiggle[2] = thighLSX; p.softJiggle[3] = thighLSY;
+      p.softJiggleAux[0] = thighRSX; p.softJiggleAux[1] = thighRSY; p.softJiggleAux[2] = 0; p.softJiggleAux[3] = 0;
+      writePoke(p.softImpulse, "legs_base");
+    }
 
     // Tail: root-led hybrid armored arc for base wag & music bob + 3-segment FK touch follow-through
-    set("tail_back", (p) => {
-      p.tx = hipSwayPx;
-      p.ty = crouchPx;
-      p.rot = tailA0 * 0.85;
-      p.deformParams = [tailA0, tailA1, tailA2, 0];
-    });
+    const tailLayer = lm.get("tail_back");
+    if (tailLayer) {
+      const p = tailLayer.pose;
+      p.tx = hipSwayPx; p.ty = crouchPx; p.rot = tailA0 * 0.85;
+      p.deformParams[0] = tailA0; p.deformParams[1] = tailA1; p.deformParams[2] = tailA2; p.deformParams[3] = 0;
+    }
 
     // Torso: welded to legs_base pelvis + chestPuff + independent L/R chest, abs, and groin soft-muscle jiggle
-    const torsoLayer = this.engine.layerMap.get("torso_base");
-    set("torso_base", (p) => {
-      p.tx = hipSwayPx;
-      p.ty = crouchPx;
-      p.rot = 0;
-      p.deformParams = [breath, torsoLean, chestPuff, 0];
-      p.softJiggle = [chestLSX, chestLSY, absSX, absSY];
-      p.softJiggleAux = [chestRSX, chestRSY, 0, 0];
-      p.pelvisSoft = [pelvisSX, pelvisSY];
-      p.softImpulse = getPokeVec("torso_base");
-    });
+    const torsoLayer = lm.get("torso_base");
+    if (torsoLayer) {
+      const p = torsoLayer.pose;
+      p.tx = hipSwayPx; p.ty = crouchPx; p.rot = 0;
+      p.deformParams[0] = breath; p.deformParams[1] = torsoLean; p.deformParams[2] = chestPuff; p.deformParams[3] = 0;
+      p.softJiggle[0] = chestLSX; p.softJiggle[1] = chestLSY; p.softJiggle[2] = absSX; p.softJiggle[3] = absSY;
+      p.softJiggleAux[0] = chestRSX; p.softJiggleAux[1] = chestRSY; p.softJiggleAux[2] = 0; p.softJiggleAux[3] = 0;
+      p.pelvisSoft[0] = pelvisSX; p.pelvisSoft[1] = pelvisSY;
+      writePoke(p.softImpulse, "torso_base");
+    }
 
     // Arms: track exact deformed shoulder socket points on torso_base + proud `done` shoulder lift
-    const sockets = this.rigConfig.sockets || {};
-    const shLPt = sockets.shoulderLeft || [1226, 631];
-    const shRPt = sockets.shoulderRight || [526, 631];
-    const nkPt = sockets.neck || [876, 480];
+    const sockets = this.rigConfig.sockets;
+    const shLPt = sockets?.shoulderLeft;
+    const shRPt = sockets?.shoulderRight;
+    const nkPt = sockets?.neck;
+    const defOut = this._torsoDefOut;
 
-    const [shLX, shLY] = torsoLayer
-      ? evalTorsoDeform(shLPt[0], shLPt[1], torsoLayer, breath, torsoLean, chestPuff)
-      : [0, 0];
-    const [shRX, shRY] = torsoLayer
-      ? evalTorsoDeform(shRPt[0], shRPt[1], torsoLayer, breath, torsoLean, chestPuff)
-      : [0, 0];
+    let shLX = 0, shLY = 0, shRX = 0, shRY = 0;
+    if (torsoLayer) {
+      evalTorsoDeformInto(shLPt ? shLPt[0] : 1226, shLPt ? shLPt[1] : 631, torsoLayer, breath, torsoLean, chestPuff, defOut);
+      shLX = defOut[0]; shLY = defOut[1];
+      evalTorsoDeformInto(shRPt ? shRPt[0] : 526, shRPt ? shRPt[1] : 631, torsoLayer, breath, torsoLean, chestPuff, defOut);
+      shRX = defOut[0]; shRY = defOut[1];
+    }
 
-    set("arm_left", (p) => {
-      p.tx = shLX;
-      p.ty = shLY + this._smoothArmLiftY;
-      p.rot = armLRot;
-      p.deformParams = [this.springs.armL.v * 0.055 * physStr, 0, 0, 0];
-      p.softJiggle = [armLSX, armLSY, 0, 0];
-      p.softImpulse = getPokeVec("arm_left");
-    });
-    set("arm_right", (p) => {
-      p.tx = shRX;
-      p.ty = shRY + this._smoothArmLiftY;
-      p.rot = armRRot;
-      p.deformParams = [this.springs.armR.v * 0.055 * physStr, 0, 0, 0];
-      p.softJiggle = [armRSX, armRSY, 0, 0];
-      p.softImpulse = getPokeVec("arm_right");
-    });
+    const armLLayer = lm.get("arm_left");
+    if (armLLayer) {
+      const p = armLLayer.pose;
+      p.tx = shLX; p.ty = shLY + this._smoothArmLiftY; p.rot = armLRot;
+      p.deformParams[0] = sp.armL.v * 0.055 * physStr; p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
+      p.softJiggle[0] = armLSX; p.softJiggle[1] = armLSY; p.softJiggle[2] = 0; p.softJiggle[3] = 0;
+      writePoke(p.softImpulse, "arm_left");
+    }
+    const armRLayer = lm.get("arm_right");
+    if (armRLayer) {
+      const p = armRLayer.pose;
+      p.tx = shRX; p.ty = shRY + this._smoothArmLiftY; p.rot = armRRot;
+      p.deformParams[0] = sp.armR.v * 0.055 * physStr; p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
+      p.softJiggle[0] = armRSX; p.softJiggle[1] = armRSY; p.softJiggle[2] = 0; p.softJiggle[3] = 0;
+      writePoke(p.softImpulse, "arm_right");
+    }
 
     // Head base & neck collar: head follows upper body naturally without dropping abruptly on bass kicks
     const parallaxX = headX * 16.0;
@@ -1906,82 +1919,89 @@ export class MechaSharkRig {
     const headTx = clamp(parallaxX * 0.52, -9.5, 9.5) + shakeX * 0.65;
     const headTy = clamp(parallaxY * 0.42, -6.5, 6.5) + this._smoothNodY - recoil * 4.0 * physStr;
 
-    const [nkX, nkY] = torsoLayer
-      ? evalTorsoDeform(nkPt[0], nkPt[1], torsoLayer, breath, torsoLean, chestPuff)
-      : [0, 0];
-    set("neck_collar", (p) => {
-      p.tx = nkX + shakeX * 0.2;
-      p.ty = nkY;
-      p.rot = torsoLean * 0.35;
-      p.deformParams = [headTx, headTy, headTilt, 0];
-      p.softJiggle = [neckSX, neckSY, 0, 0];
-      p.softImpulse = getPokeVec("neck_collar");
-    });
+    let nkX = 0, nkY = 0;
+    if (torsoLayer) {
+      evalTorsoDeformInto(nkPt ? nkPt[0] : 876, nkPt ? nkPt[1] : 480, torsoLayer, breath, torsoLean, chestPuff, defOut);
+      nkX = defOut[0]; nkY = defOut[1];
+    }
+    const neckLayer = lm.get("neck_collar");
+    if (neckLayer) {
+      const p = neckLayer.pose;
+      p.tx = nkX + shakeX * 0.2; p.ty = nkY; p.rot = torsoLean * 0.35;
+      p.deformParams[0] = headTx; p.deformParams[1] = headTy; p.deformParams[2] = headTilt; p.deformParams[3] = 0;
+      p.softJiggle[0] = neckSX; p.softJiggle[1] = neckSY; p.softJiggle[2] = 0; p.softJiggle[3] = 0;
+      writePoke(p.softImpulse, "neck_collar");
+    }
 
-    set("head_base", (p) => {
-      p.tx = headTx;
-      p.ty = headTy;
-      p.rot = headTilt;
-      p.blush = this.blushFactor;
-    });
+    const headLayer = lm.get("head_base");
+    if (headLayer) {
+      const p = headLayer.pose;
+      p.tx = headTx; p.ty = headTy; p.rot = headTilt; p.blush = this.blushFactor;
+    }
 
     // Dorsal fin: counter-parallax + proud perk-up + spring inertial lag (tightly clamped to skull)
-    set("dorsal_fin", (p) => {
+    const finLayer = lm.get("dorsal_fin");
+    if (finLayer) {
+      const p = finLayer.pose;
       p.tx = -parallaxX * 0.34;
       p.ty = -parallaxY * 0.22 + this._smoothFinLiftY;
       p.rot = clamp(finLag, -0.13, 0.13);
-    });
+    }
 
     // Mouth inner & Jaw lower: locked cheek hinges + expressive jaw speech drop + pseudo-viseme width & corner lift (P2-7)
-    const jawDrop = this.rigConfig.jawDropPx || {};
-    const mouthDropPx = jawDrop.mouthInner ?? 22.0;
-    const jawDropPx = jawDrop.jawLower ?? 32.0;
-    set("mouth_inner", (p) => {
-      p.tx = parallaxX * 0.04;
-      p.ty = parallaxY * 0.04;
-      p.sy = 1.0;
-      p.deformParams = [jawOpen, mouthDropPx, mouthWidth, cornerLift];
-    });
-    set("jaw_lower", (p) => {
-      p.tx = parallaxX * 0.04;
-      p.ty = parallaxY * 0.04;
-      p.rot = 0;
-      p.deformParams = [jawOpen, jawDropPx, mouthWidth, cornerLift];
-    });
+    const jawDrop = this.rigConfig.jawDropPx;
+    const mouthDropPx = jawDrop?.mouthInner ?? 22.0;
+    const jawDropPx = jawDrop?.jawLower ?? 32.0;
+    const mouthLayer = lm.get("mouth_inner");
+    if (mouthLayer) {
+      const p = mouthLayer.pose;
+      p.tx = parallaxX * 0.04; p.ty = parallaxY * 0.04; p.sy = 1.0;
+      p.deformParams[0] = jawOpen; p.deformParams[1] = mouthDropPx; p.deformParams[2] = mouthWidth; p.deformParams[3] = cornerLift;
+    }
+    const jawLayer = lm.get("jaw_lower");
+    if (jawLayer) {
+      const p = jawLayer.pose;
+      p.tx = parallaxX * 0.04; p.ty = parallaxY * 0.04; p.rot = 0;
+      p.deformParams[0] = jawOpen; p.deformParams[1] = jawDropPx; p.deformParams[2] = mouthWidth; p.deformParams[3] = cornerLift;
+    }
 
     // Yaw-coupled perspective foreshortening (far eye/brow compresses smoothly while keeping sclera bleed inside head_base cutouts)
-    const yawCfg = this.rigConfig.yawForeshorten || {};
-    const scleraParallax = yawCfg.scleraParallax ?? 0.12;
-    const scleraShrink = yawCfg.scleraShrink ?? 0.020;
-    const scleraExpand = yawCfg.scleraExpand ?? 0.015;
-    const scleraFarParallaxDamp = yawCfg.scleraFarParallaxDamp ?? 0.095;
-    const irisShrink = yawCfg.irisShrink ?? 0.095;
-    const irisExpand = yawCfg.irisExpand ?? 0.020;
-    const browParallax = yawCfg.browParallax ?? 0.38;
-    const browShrink = yawCfg.browShrink ?? 0.105;
-    const browExpand = yawCfg.browExpand ?? 0.030;
-    const browFarParallaxDamp = yawCfg.browFarParallaxDamp ?? 0.09;
+    const yawCfg = this.rigConfig.yawForeshorten;
+    const scleraParallax = yawCfg?.scleraParallax ?? 0.12;
+    const scleraShrink = yawCfg?.scleraShrink ?? 0.020;
+    const scleraExpand = yawCfg?.scleraExpand ?? 0.015;
+    const scleraFarParallaxDamp = yawCfg?.scleraFarParallaxDamp ?? 0.095;
+    const irisShrink = yawCfg?.irisShrink ?? 0.095;
+    const irisExpand = yawCfg?.irisExpand ?? 0.020;
+    const browParallax = yawCfg?.browParallax ?? 0.38;
+    const browShrink = yawCfg?.browShrink ?? 0.105;
+    const browExpand = yawCfg?.browExpand ?? 0.030;
+    const browFarParallaxDamp = yawCfg?.browFarParallaxDamp ?? 0.09;
 
     const yaw = clamp(headX, -1, 1);
     const farL = Math.max(0, yaw);   // Looking screen-right (+yaw): L eye/brow (screen-right) is farther
     const farR = Math.max(0, -yaw);  // Looking screen-left (-yaw): R eye/brow (screen-left) is farther
 
     // Eye sockets (sclera masks)
-    set("eye_sclera_l", (p) => {
+    const scleraL = lm.get("eye_sclera_l");
+    if (scleraL) {
+      const p = scleraL.pose;
       p.tx = parallaxX * (scleraParallax - farL * scleraFarParallaxDamp);
       p.ty = parallaxY * 0.15;
       p.sx = 1.0 - farL * scleraShrink + farR * scleraExpand;
-    });
-    set("eye_sclera_r", (p) => {
+    }
+    const scleraR = lm.get("eye_sclera_r");
+    if (scleraR) {
+      const p = scleraR.pose;
       p.tx = parallaxX * (scleraParallax - farR * scleraFarParallaxDamp);
       p.ty = parallaxY * 0.15;
       p.sx = 1.0 - farR * scleraShrink + farL * scleraExpand;
-    });
+    }
 
     // Glowing Irises (clipped to eye_sclera_* in fragment shader!)
-    const irisCfg = this.rigConfig.irisTravelPx || {};
-    const irisX = clamp(lookX * (irisCfg.x ?? 14.0), irisCfg.clampX?.[0] ?? -13, irisCfg.clampX?.[1] ?? 13) + glitchX;
-    const irisY = clamp(lookY * (irisCfg.y ?? 9.0), irisCfg.clampY?.[0] ?? -7, irisCfg.clampY?.[1] ?? 9);
+    const irisCfg = this.rigConfig.irisTravelPx;
+    const irisX = clamp(lookX * (irisCfg?.x ?? 14.0), irisCfg?.clampX?.[0] ?? -13, irisCfg?.clampX?.[1] ?? 13) + glitchX;
+    const irisY = clamp(lookY * (irisCfg?.y ?? 9.0), irisCfg?.clampY?.[0] ?? -7, irisCfg?.clampY?.[1] ?? 9);
     const irisScale =
       this.stateName === "error"
         ? 0.93
@@ -1993,36 +2013,42 @@ export class MechaSharkRig {
         ? 0.96
         : 1.0;
 
-    set("eye_iris_l", (p) => {
-      p.tx = irisX;
-      p.ty = irisY;
+    const irisL = lm.get("eye_iris_l");
+    if (irisL) {
+      const p = irisL.pose;
+      p.tx = irisX; p.ty = irisY;
       p.sx = irisScale * (1.0 - farL * irisShrink + farR * irisExpand);
       p.sy = irisScale;
-      p.tint = eyeTint;
+      p.tint[0] = eyeR; p.tint[1] = eyeG; p.tint[2] = eyeB;
       p.intensity = eyeIntensity;
       p.bloom = eyeBloom;
-    });
-    set("eye_iris_r", (p) => {
-      p.tx = irisX;
-      p.ty = irisY;
+    }
+    const irisR = lm.get("eye_iris_r");
+    if (irisR) {
+      const p = irisR.pose;
+      p.tx = irisX; p.ty = irisY;
       p.sx = irisScale * (1.0 - farR * irisShrink + farL * irisExpand);
       p.sy = irisScale;
-      p.tint = eyeTint;
+      p.tint[0] = eyeR; p.tint[1] = eyeG; p.tint[2] = eyeB;
       p.intensity = eyeIntensity;
       p.bloom = eyeBloom;
-    });
+    }
 
     // Armored Eyelid shutters (clipped to eye_sclera_*; slide down from eyelidSlidePx to 0px + subtle smile arch!)
     const eyelidSlidePx = this.rigConfig.eyelidSlidePx ?? -32.0;
     const lidSlideY = (1.0 - clamp(this.blinkValue, 0, 1)) * eyelidSlidePx;
     const lidOpacity = this.blinkValue > 0.015 ? 1.0 : 0.0;
-    for (const id of ["eyelid_l", "eyelid_r"]) {
-      set(id, (p) => {
-        p.tx = 0;
-        p.ty = lidSlideY;
-        p.opacity = lidOpacity;
-        p.deformParams = [this._smoothSmileArch, 0, 0, 0];
-      });
+    const lidL = lm.get("eyelid_l");
+    if (lidL) {
+      const p = lidL.pose;
+      p.tx = 0; p.ty = lidSlideY; p.opacity = lidOpacity;
+      p.deformParams[0] = this._smoothSmileArch; p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
+    }
+    const lidR = lm.get("eyelid_r");
+    if (lidR) {
+      const p = lidR.pose;
+      p.tx = 0; p.ty = lidSlideY; p.opacity = lidOpacity;
+      p.deformParams[0] = this._smoothSmileArch; p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
     }
 
     // Brows: asymmetric strained furrow in `thinking`, warm happy softness, & touch reactions
@@ -2053,26 +2079,32 @@ export class MechaSharkRig {
     const browLRot = -(baseMood + asym) * 0.17;
     const browRRot = (baseMood - asym * 0.55) * 0.17;
 
-    set("brow_l", (p) => {
+    const browL = lm.get("brow_l");
+    if (browL) {
+      const p = browL.pose;
       p.tx = parallaxX * (browParallax - farL * browFarParallaxDamp);
       p.ty = parallaxY * 0.25 + browBaseY + asym * 6.5;
       p.sx = 1.0 - farL * browShrink + farR * browExpand;
       p.rot = browLRot;
-    });
-    set("brow_r", (p) => {
+    }
+    const browR = lm.get("brow_r");
+    if (browR) {
+      const p = browR.pose;
       p.tx = parallaxX * (browParallax - farR * browFarParallaxDamp);
       p.ty = parallaxY * 0.25 + browBaseY - asym * 3.5;
       p.sx = 1.0 - farR * browShrink + farL * browExpand;
       p.rot = browRRot;
-    });
+    }
 
-    // 11. Step 2D WebGL2 Particle VFX system
-    this.engine.vfx?.update(safeDt, {
-      state: this.stateName,
-      overheatTier: this.overheatTier,
-      overheatScale: this.overheatVfxScale,
-      sleepy: this.sleepyFactor,
-      happiness: this._happiness,
-    });
+    // 11. Step 2D WebGL2 Particle VFX system (reuse ctx object to avoid per-frame GC)
+    if (this.engine.vfx) {
+      const vc = this._vfxCtx;
+      vc.state = this.stateName;
+      vc.overheatTier = this.overheatTier;
+      vc.overheatScale = this.overheatVfxScale;
+      vc.sleepy = this.sleepyFactor;
+      vc.happiness = this._happiness;
+      this.engine.vfx.update(safeDt, vc);
+    }
   }
 }

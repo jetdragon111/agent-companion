@@ -587,9 +587,13 @@
       let bridgeConnected = false;
       let currentStatusDetail = "";
       let currentFpsDisplay = "-- fps";
+      let invalidateUiRects = () => {};
 
       function bumpRenderActivity() {
         lastInteractionAt = performance.now();
+        if (desktopVisible && !document.hidden && typeof wakeRenderLoop === "function") {
+          wakeRenderLoop(false);
+        }
       }
 
       // Stacked floating speech bubble controller (up to 3 bubbles, typewriter reveal, click-to-dismiss)
@@ -1103,10 +1107,18 @@
         bumpRenderActivity();
         rig.triggerBlink();
       });
-      document.getElementById("hudToggle").addEventListener("click", () => {
+      function toggleHudVisibility() {
         bumpRenderActivity();
-        document.body.classList.toggle("hud-hidden");
-      });
+        const hidden = document.body.classList.toggle("hud-hidden");
+        invalidateUiRects();
+        engine.updateCanvasRect();
+        if (!hidden) {
+          fpsLabel.textContent = currentFpsDisplay;
+          refreshHeaderBadgeTooltip();
+          syncCompanionTestUi();
+        }
+      }
+      document.getElementById("hudToggle").addEventListener("click", toggleHudVisibility);
 
       // Keep expanded accordion content visible inside scrollable HUD on small windows
       document.querySelectorAll("details.acc-item").forEach((det) => {
@@ -1371,6 +1383,18 @@
         });
       }
 
+      if (typeof ResizeObserver === "function") {
+        const ro = new ResizeObserver(() => {
+          engine.updateCanvasRect();
+          invalidateUiRects();
+        });
+        ro.observe(canvas);
+      }
+      window.addEventListener("resize", () => {
+        engine.updateCanvasRect();
+        invalidateUiRects();
+      });
+
       if (isTauri) {
         let winSizeTimer = null;
         window.addEventListener("resize", () => {
@@ -1400,14 +1424,14 @@
       let petAccumDy = 0;
 
       window.addEventListener("pointermove", (e) => {
-        const rect = canvas.getBoundingClientRect();
+        const rect = engine._getCanvasRect();
         const nx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
         const ny = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1;
         rig.setPointerNormalized(nx, ny);
 
         if (!pointerDown && e.target === canvas) {
-          const hover = engine.hitTestPoint(e.clientX, e.clientY);
-          canvas.classList.toggle("hover-character", !!hover);
+          const hover = engine.isOpaqueAt(e.clientX, e.clientY, 36);
+          canvas.classList.toggle("hover-character", hover);
           if (hover) bumpRenderActivity();
         }
 
@@ -1538,7 +1562,7 @@
         } else if (e.ctrlKey || e.metaKey || e.altKey) {
           return;
         } else if (e.key === "h" || e.key === "H") {
-          document.body.classList.toggle("hud-hidden");
+          toggleHudVisibility();
         } else if (e.key >= "1" && e.key <= "9") {
           const k = STATE_ORDER[parseInt(e.key, 10) - 1];
           if (k) applyState(k);
@@ -1950,24 +1974,45 @@
         const hudToggleEl = document.getElementById("hudToggle");
         const controlPanelEl = document.getElementById("controlPanel");
         const seGripEl = document.querySelector('.resize-handle[data-dir="SouthEast"]');
+        let uiRectCache = null;
+
+        invalidateUiRects = () => {
+          uiRectCache = null;
+        };
+        controlPanelEl?.addEventListener("transitionend", invalidateUiRects);
+
+        function getUiRects() {
+          if (!uiRectCache) {
+            uiRectCache = {
+              hudToggle: hudToggleEl ? hudToggleEl.getBoundingClientRect() : null,
+              controlPanel: controlPanelEl ? controlPanelEl.getBoundingClientRect() : null,
+              seGrip: seGripEl ? seGripEl.getBoundingClientRect() : null,
+            };
+          }
+          return uiRectCache;
+        }
+
+        function pointInRect(r, x, y, pad = 2) {
+          if (!r || r.width <= 0 || r.height <= 0) return false;
+          return x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
+        }
 
         function pointInVisibleRect(el, x, y, pad = 2) {
           if (!el) return false;
-          const r = el.getBoundingClientRect();
-          if (r.width <= 0 || r.height <= 0) return false;
-          return x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
+          return pointInRect(el.getBoundingClientRect(), x, y, pad);
         }
 
         function isInteractiveAtClient(clientX, clientY) {
           if (moveUnlocked || pointerDown) return true;
+          const rects = getUiRects();
           const hudVisible = !document.body.classList.contains("hud-hidden");
           if (hudVisible) {
-            if (pointInVisibleRect(controlPanelEl, clientX, clientY)) {
+            if (pointInRect(rects.controlPanel, clientX, clientY)) {
               return true;
             }
-            if (pointInVisibleRect(seGripEl, clientX, clientY, 4)) return true;
+            if (pointInRect(rects.seGrip, clientX, clientY, 4)) return true;
           }
-          if (pointInVisibleRect(hudToggleEl, clientX, clientY, 4)) return true;
+          if (pointInRect(rects.hudToggle, clientX, clientY, 4)) return true;
           for (const entry of activeBubbles) {
             if (!entry.removed && pointInVisibleRect(entry.el, clientX, clientY, 2)) {
               return true;
@@ -2037,7 +2082,7 @@
             sfx.setMode(cmd.value);
             syncSfxUi();
           } else if (cmd.type === "toggle_hud") {
-            document.body.classList.toggle("hud-hidden");
+            toggleHudVisibility();
           } else if (cmd.type === "move_unlocked") {
             setMoveUnlocked(Boolean(cmd.value));
           } else if (cmd.type === "ambient_rim") {
@@ -2186,26 +2231,53 @@
 
       let lastTime = performance.now();
       let lastWallTime = Date.now();
-      let lastDraw = 0;
       let fpsFrames = 0;
       let fpsAccum = 0;
       let pausedTimer = null;
+      let frameDelayTimer = null;
       let rafScheduled = false;
 
       function scheduleNextFrame() {
+        if (frameDelayTimer) {
+          clearTimeout(frameDelayTimer);
+          frameDelayTimer = null;
+        }
         if (rafScheduled) return;
         rafScheduled = true;
         requestAnimationFrame(frame);
       }
 
-      wakeRenderLoop = () => {
+      function scheduleDelayedFrame(delayMs) {
+        if (rafScheduled || frameDelayTimer) return;
+        frameDelayTimer = setTimeout(() => {
+          frameDelayTimer = null;
+          scheduleNextFrame();
+        }, Math.max(4, Math.floor(delayMs)));
+      }
+
+      wakeRenderLoop = (resetClock = true) => {
         if (pausedTimer) {
           clearTimeout(pausedTimer);
           pausedTimer = null;
         }
-        lastTime = performance.now();
-        scheduleNextFrame();
+        if (frameDelayTimer) {
+          clearTimeout(frameDelayTimer);
+          frameDelayTimer = null;
+          if (resetClock) lastTime = performance.now();
+          scheduleNextFrame();
+          return;
+        }
+        if (resetClock) {
+          lastTime = performance.now();
+          scheduleNextFrame();
+        }
       };
+
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && desktopVisible) {
+          wakeRenderLoop(true);
+        }
+      });
 
       function computeEffectiveFps(now) {
         const hudVisible = !document.body.classList.contains("hud-hidden");
@@ -2239,27 +2311,14 @@
           lastWallTime = wallNow;
           lastTime = now;
           if (hiddenDt > 0) rig.advanceWallClock(hiddenDt);
-          if (!desktopVisible) {
-            if (!pausedTimer) {
-              pausedTimer = setTimeout(() => {
-                pausedTimer = null;
-                scheduleNextFrame();
-              }, 350);
-            }
-          } else {
-            scheduleNextFrame();
+          if (!pausedTimer) {
+            pausedTimer = setTimeout(() => {
+              pausedTimer = null;
+              scheduleNextFrame();
+            }, 350);
           }
           return;
         }
-
-        scheduleNextFrame();
-
-        const effFps = computeEffectiveFps(now);
-        const minFrameMs = effFps >= 58 ? 0 : 1000 / effFps - 1.5;
-        if (minFrameMs > 0 && now - lastDraw < minFrameMs) {
-          return;
-        }
-        lastDraw = now;
 
         const dt = (now - lastTime) / 1000;
         const wallDt = Math.max(0, (wallNow - lastWallTime) / 1000);
@@ -2274,11 +2333,22 @@
         fpsAccum += dt;
         if (fpsAccum >= 0.4) {
           currentFpsDisplay = `${Math.round(fpsFrames / fpsAccum)} fps`;
-          fpsLabel.textContent = currentFpsDisplay;
-          refreshHeaderBadgeTooltip();
+          if (!document.body.classList.contains("hud-hidden")) {
+            fpsLabel.textContent = currentFpsDisplay;
+            refreshHeaderBadgeTooltip();
+            syncCompanionTestUi();
+          }
           fpsFrames = 0;
           fpsAccum = 0;
-          syncCompanionTestUi();
+        }
+
+        // Timer-paced wakeups for <=30fps eco/idle/sleeping avoid 60-144Hz VSync wakeups
+        const effFps = computeEffectiveFps(now);
+        if (effFps >= 58) {
+          scheduleNextFrame();
+        } else {
+          const targetMs = 1000 / Math.max(10, effFps);
+          scheduleDelayedFrame(Math.max(4, targetMs - 8));
         }
       }
 

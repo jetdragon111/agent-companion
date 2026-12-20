@@ -1,3 +1,5 @@
+use crate::bridge::{StateHub, STATE_DROWSY, STATE_SLEEPING};
+use crate::WakeSignal;
 use serde::Serialize;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -9,8 +11,10 @@ use tauri::{AppHandle, Emitter, Manager};
 const SAMPLE_W: i32 = 16;
 const SAMPLE_H: i32 = 16;
 const STRIP_THICKNESS_PX: i32 = 128;
-const SAMPLE_INTERVAL_MS: u64 = 330; // ~3 Hz
-const IDLE_SLEEP_MS: u64 = 500;
+const SAMPLE_INTERVAL_MS: u64 = 330; // ~3 Hz active
+const STATIC_BACKOFF_INTERVAL_MS: u64 = 1000; // ~1 Hz when surrounding desktop color is static
+const RESTING_INTERVAL_MS: u64 = 1500; // ~0.67 Hz when drowsy or sleeping
+const STATIC_STREAK_THRESHOLD: u32 = 8; // ~2.6s static before backing off
 const EMA_ALPHA: f32 = 0.24;
 const EMIT_DELTA_THRESHOLD: f32 = 0.008;
 
@@ -35,6 +39,33 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StripSet {
+    items: [RectPx; 2],
+    len: usize,
+}
+
+impl StripSet {
+    fn new() -> Self {
+        Self {
+            items: [RectPx { x: 0, y: 0, w: 0, h: 0 }; 2],
+            len: 0,
+        }
+    }
+    fn push(&mut self, r: RectPx) {
+        if self.len < 2 {
+            self.items[self.len] = r;
+            self.len += 1;
+        }
+    }
+    fn as_slice(&self) -> &[RectPx] {
+        &self.items[..self.len]
+    }
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
 /// Compute up to 2 screen strips immediately outside the widget's bounding rect (left/right & top/bottom)
 /// clamped to the virtual desktop bounds so the sampler reads surrounding desktop colors without self-feedback.
 fn compute_sample_strips(
@@ -46,8 +77,8 @@ fn compute_sample_strips(
     v_y: i32,
     v_w: i32,
     v_h: i32,
-) -> Vec<RectPx> {
-    let mut strips = Vec::with_capacity(2);
+) -> StripSet {
+    let mut strips = StripSet::new();
     let v_right = v_x.saturating_add(v_w);
     let v_bottom = v_y.saturating_add(v_h);
 
@@ -334,79 +365,104 @@ fn virtual_screen_bounds() -> (i32, i32, i32, i32) {
 
 pub fn spawn_ambient_rim_sampler(
     app: AppHandle,
+    hub: Arc<StateHub>,
     enabled: Arc<AtomicBool>,
     window_visible: Arc<AtomicBool>,
+    wake: Arc<WakeSignal>,
     latest_rgba: Arc<Mutex<[f32; 4]>>,
 ) {
     #[cfg(not(windows))]
     {
-        let _ = (app, enabled, window_visible, latest_rgba);
+        let _ = (app, hub, enabled, window_visible, wake, latest_rgba);
         return;
     }
 
     #[cfg(windows)]
-    std::thread::spawn(move || {
-        let Some(capture) = Win32RimCapture::new() else {
-            return;
-        };
-        let mut smoothed = [0.48f32, 0.58f32, 0.72f32, 0.24f32];
-        let mut last_emitted = [-1.0f32; 4];
-        let mut initialized = false;
+    let _ = std::thread::Builder::new()
+        .name("ambient-rim".to_string())
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            let Some(capture) = Win32RimCapture::new() else {
+                return;
+            };
+            let mut smoothed = [0.48f32, 0.58f32, 0.72f32, 0.24f32];
+            let mut last_emitted = [-1.0f32; 4];
+            let mut initialized = false;
+            let mut static_streak: u32 = 0;
 
-        loop {
-            if !enabled.load(Ordering::Relaxed) || !window_visible.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(IDLE_SLEEP_MS));
-                continue;
-            }
+            loop {
+                if !enabled.load(Ordering::Acquire) || !window_visible.load(Ordering::Acquire) {
+                    static_streak = 0;
+                    wake.wait_while_dormant(|| {
+                        !enabled.load(Ordering::Acquire) || !window_visible.load(Ordering::Acquire)
+                    });
+                    continue;
+                }
 
-            if let Some(win) = app.get_webview_window("main") {
-                if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
-                    if size.width > 0 && size.height > 0 {
-                        let (vx, vy, vw, vh) = virtual_screen_bounds();
-                        let strips = compute_sample_strips(
-                            pos.x,
-                            pos.y,
-                            size.width as i32,
-                            size.height as i32,
-                            vx,
-                            vy,
-                            vw,
-                            vh,
-                        );
-                        if let Some(raw) = capture.sample_strips(&strips) {
-                            smoothed = if initialized {
-                                ema_blend4(smoothed, raw, EMA_ALPHA)
-                            } else {
-                                initialized = true;
-                                raw
-                            };
-                            if let Ok(mut g) = latest_rgba.lock() {
-                                *g = smoothed;
-                            }
-                            let diff = (smoothed[0] - last_emitted[0]).abs()
-                                + (smoothed[1] - last_emitted[1]).abs()
-                                + (smoothed[2] - last_emitted[2]).abs()
-                                + (smoothed[3] - last_emitted[3]).abs();
-                            if diff >= EMIT_DELTA_THRESHOLD {
-                                last_emitted = smoothed;
-                                let _ = win.emit(
-                                    "ambient:rim",
-                                    AmbientRimPayload {
-                                        r: smoothed[0],
-                                        g: smoothed[1],
-                                        b: smoothed[2],
-                                        strength: smoothed[3],
-                                    },
-                                );
+                let mut changed = false;
+                if let Some(win) = app.get_webview_window("main") {
+                    if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+                        if size.width > 0 && size.height > 0 {
+                            let (vx, vy, vw, vh) = virtual_screen_bounds();
+                            let strips = compute_sample_strips(
+                                pos.x,
+                                pos.y,
+                                size.width as i32,
+                                size.height as i32,
+                                vx,
+                                vy,
+                                vw,
+                                vh,
+                            );
+                            if let Some(raw) = capture.sample_strips(strips.as_slice()) {
+                                smoothed = if initialized {
+                                    ema_blend4(smoothed, raw, EMA_ALPHA)
+                                } else {
+                                    initialized = true;
+                                    raw
+                                };
+                                if let Ok(mut g) = latest_rgba.lock() {
+                                    *g = smoothed;
+                                }
+                                let diff = (smoothed[0] - last_emitted[0]).abs()
+                                    + (smoothed[1] - last_emitted[1]).abs()
+                                    + (smoothed[2] - last_emitted[2]).abs()
+                                    + (smoothed[3] - last_emitted[3]).abs();
+                                if diff >= EMIT_DELTA_THRESHOLD {
+                                    changed = true;
+                                    last_emitted = smoothed;
+                                    let _ = win.emit(
+                                        "ambient:rim",
+                                        AmbientRimPayload {
+                                            r: smoothed[0],
+                                            g: smoothed[1],
+                                            b: smoothed[2],
+                                            strength: smoothed[3],
+                                        },
+                                    );
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            std::thread::sleep(Duration::from_millis(SAMPLE_INTERVAL_MS));
-        }
-    });
+                if changed {
+                    static_streak = 0;
+                } else {
+                    static_streak = static_streak.saturating_add(1);
+                }
+
+                let st_code = hub.current_state_code();
+                let sleep_ms = if st_code == STATE_SLEEPING || st_code == STATE_DROWSY {
+                    RESTING_INTERVAL_MS
+                } else if static_streak >= STATIC_STREAK_THRESHOLD {
+                    STATIC_BACKOFF_INTERVAL_MS
+                } else {
+                    SAMPLE_INTERVAL_MS
+                };
+                wake.sleep_interruptible(Duration::from_millis(sleep_ms));
+            }
+        });
 }
 
 #[cfg(test)]
@@ -416,17 +472,19 @@ mod tests {
     #[test]
     fn sample_strips_stay_outside_widget_and_inside_virtual_screen() {
         let strips = compute_sample_strips(1500, 540, 420, 540, 0, 0, 1920, 1080);
-        assert_eq!(strips.len(), 2);
-        assert!(strips[0].x >= 0 && strips[0].x + strips[0].w <= 1500);
-        assert!(strips[1].y >= 0 && strips[1].y + strips[1].h <= 540);
+        let s = strips.as_slice();
+        assert_eq!(s.len(), 2);
+        assert!(s[0].x >= 0 && s[0].x + s[0].w <= 1500);
+        assert!(s[1].y >= 0 && s[1].y + s[1].h <= 540);
     }
 
     #[test]
     fn sample_strips_fall_back_to_right_and_bottom_at_top_left_corner() {
         let strips = compute_sample_strips(0, 0, 420, 540, 0, 0, 1920, 1080);
-        assert_eq!(strips.len(), 2);
-        assert!(strips[0].x >= 420);
-        assert!(strips[1].y >= 540);
+        let s = strips.as_slice();
+        assert_eq!(s.len(), 2);
+        assert!(s[0].x >= 420);
+        assert!(s[1].y >= 540);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use crate::WakeSignal;
 use serde::Serialize;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -6,7 +7,6 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
-const IDLE_SLEEP_MS: u64 = 400;
 const ACTIVE_POLL_MS: u64 = 25;
 const SILENT_POLL_MS: u64 = 160;
 const EMIT_INTERVAL_MS: u64 = 40; // ~25 Hz IPC cap
@@ -192,6 +192,11 @@ impl ThreeBandAnalyzer {
             self.smooth_rhythm *= 0.90;
             return;
         }
+        // Run autocorrelation every 2 hops (~12.5 Hz instead of 25 Hz) to halve active DSP cost
+        // while keeping EMA tempo/rhythm convergence responsive.
+        if (self.onset_pos & 1) != 0 {
+            return;
+        }
 
         // Unroll ring buffer chronologically with symmetric 3-tap smoothing [0.25, 0.5, 0.25]
         // so fractional beat periods (e.g. 120 BPM = 12.5 hops) keep high correlation at adjacent integer lags.
@@ -291,7 +296,7 @@ impl ThreeBandAnalyzer {
         let score = best_r * 0.65 + contrast * 0.35;
         let (floor, span) = if best_lag > 25 { (0.45, 0.32) } else { (0.30, 0.34) };
         let raw_rhythm = ((score - floor) / span).clamp(0.0, 1.0);
-        let k_r = if raw_rhythm > self.smooth_rhythm { 0.055 } else { 0.045 };
+        let k_r = if raw_rhythm > self.smooth_rhythm { 0.105 } else { 0.088 };
         self.smooth_rhythm += (raw_rhythm - self.smooth_rhythm) * k_r;
         if self.smooth_rhythm < 0.005 {
             self.smooth_rhythm = 0.0;
@@ -318,7 +323,7 @@ impl ThreeBandAnalyzer {
                 target_tempo_hz *= 0.5;
             }
             target_tempo_hz = target_tempo_hz.clamp(0.42, 1.20);
-            self.smooth_tempo_hz += (target_tempo_hz - self.smooth_tempo_hz) * 0.08;
+            self.smooth_tempo_hz += (target_tempo_hz - self.smooth_tempo_hz) * 0.15;
         }
     }
 
@@ -615,6 +620,7 @@ mod win_loopback {
         app: AppHandle,
         enabled: Arc<AtomicBool>,
         window_visible: Arc<AtomicBool>,
+        wake: Arc<WakeSignal>,
     ) {
         let co_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
         let _co_guard = CoInitGuard(co_ok);
@@ -623,19 +629,21 @@ mod win_loopback {
         let mut emitted_zero = true;
 
         loop {
-            if !enabled.load(Ordering::Relaxed) || !window_visible.load(Ordering::Relaxed) {
+            if !enabled.load(Ordering::Acquire) || !window_visible.load(Ordering::Acquire) {
                 if !emitted_zero {
                     emitted_zero = true;
                     if let Some(win) = app.get_webview_window("main") {
                         let _ = win.emit("audio:energy", AudioEnergyPayload::default());
                     }
                 }
-                std::thread::sleep(Duration::from_millis(IDLE_SLEEP_MS));
+                wake.wait_while_dormant(|| {
+                    !enabled.load(Ordering::Acquire) || !window_visible.load(Ordering::Acquire)
+                });
                 continue;
             }
 
             let Some(session) = LoopbackSession::open() else {
-                std::thread::sleep(Duration::from_millis(1200));
+                wake.sleep_interruptible(Duration::from_millis(1200));
                 continue;
             };
 
@@ -644,7 +652,7 @@ mod win_loopback {
             let mut last_emit_at = Instant::now() - Duration::from_millis(EMIT_INTERVAL_MS);
             let mut sleeping_silence = false;
 
-            while enabled.load(Ordering::Relaxed) && window_visible.load(Ordering::Relaxed) {
+            while enabled.load(Ordering::Acquire) && window_visible.load(Ordering::Acquire) {
                 let Ok(non_silent_packet) = session.drain_mono(&mut mono_buf) else {
                     // Audio output device changed or disconnected; drop & reconnect cleanly
                     break;
@@ -674,7 +682,7 @@ mod win_loopback {
                             }
                         }
                     }
-                    std::thread::sleep(Duration::from_millis(SILENT_POLL_MS));
+                    wake.sleep_interruptible(Duration::from_millis(SILENT_POLL_MS));
                     continue;
                 }
 
@@ -687,7 +695,7 @@ mod win_loopback {
                     }
                 }
 
-                std::thread::sleep(Duration::from_millis(ACTIVE_POLL_MS));
+                wake.sleep_interruptible(Duration::from_millis(ACTIVE_POLL_MS));
             }
         }
     }
@@ -697,17 +705,21 @@ pub fn spawn_audio_reactive_worker(
     app: AppHandle,
     enabled: Arc<AtomicBool>,
     window_visible: Arc<AtomicBool>,
+    wake: Arc<WakeSignal>,
 ) {
     #[cfg(not(windows))]
     {
-        let _ = (app, enabled, window_visible);
+        let _ = (app, enabled, window_visible, wake);
         return;
     }
 
     #[cfg(windows)]
-    std::thread::spawn(move || {
-        win_loopback::run_worker(app, enabled, window_visible);
-    });
+    let _ = std::thread::Builder::new()
+        .name("audio-reactive".to_string())
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            win_loopback::run_worker(app, enabled, window_visible, wake);
+        });
 }
 
 #[cfg(test)]

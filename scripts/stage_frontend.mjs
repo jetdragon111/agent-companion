@@ -144,16 +144,47 @@ function encodeRgbaPng(rgba, width, height) {
   const bpp = 4;
   const stride = width * bpp;
   const filtered = Buffer.alloc((stride + 1) * height);
+  const candidates = [
+    Buffer.alloc(stride),
+    Buffer.alloc(stride),
+    Buffer.alloc(stride),
+    Buffer.alloc(stride),
+    Buffer.alloc(stride),
+  ];
 
-  // Use Sub filter (1) for strong compression of smooth RGBA sprites
+  // Adaptive per-row PNG filtering (None/Sub/Up/Avg/Paeth minimum sum-of-abs heuristic)
   for (let y = 0; y < height; y++) {
     const srcOff = y * stride;
+    const prevOff = (y - 1) * stride;
     const dstOff = y * (stride + 1);
-    filtered[dstOff] = 1;
-    for (let i = 0; i < stride; i++) {
-      const a = i >= bpp ? rgba[srcOff + i - bpp] : 0;
-      filtered[dstOff + 1 + i] = (rgba[srcOff + i] - a) & 0xff;
+    let bestFilter = 0;
+    let bestScore = Infinity;
+
+    for (let f = 0; f < 5; f++) {
+      const row = candidates[f];
+      let score = 0;
+      for (let i = 0; i < stride; i++) {
+        const x = rgba[srcOff + i];
+        const a = i >= bpp ? rgba[srcOff + i - bpp] : 0;
+        const b = y > 0 ? rgba[prevOff + i] : 0;
+        const c = y > 0 && i >= bpp ? rgba[prevOff + i - bpp] : 0;
+        let d;
+        if (f === 0) d = x;
+        else if (f === 1) d = (x - a) & 0xff;
+        else if (f === 2) d = (x - b) & 0xff;
+        else if (f === 3) d = (x - ((a + b) >>> 1)) & 0xff;
+        else d = (x - paeth(a, b, c)) & 0xff;
+        row[i] = d;
+        score += d < 128 ? d : 256 - d;
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        bestFilter = f;
+      }
     }
+
+    filtered[dstOff] = bestFilter;
+    candidates[bestFilter].copy(filtered, dstOff + 1);
   }
 
   const ihdr = Buffer.alloc(13);

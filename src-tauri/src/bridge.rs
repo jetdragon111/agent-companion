@@ -6,8 +6,11 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{
+    atomic::{AtomicU8, Ordering},
+    Arc, Mutex, OnceLock,
+};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
@@ -23,6 +26,20 @@ const VALID_STATES: &[&str] = &[
     "done",
     "error",
 ];
+
+pub const STATE_IDLE: u8 = 0;
+pub const STATE_DROWSY: u8 = 1;
+pub const STATE_SLEEPING: u8 = 2;
+pub const STATE_ACTIVE: u8 = 3;
+
+fn encode_state_code(s: &str) -> u8 {
+    match s {
+        "idle" => STATE_IDLE,
+        "drowsy" => STATE_DROWSY,
+        "sleeping" => STATE_SLEEPING,
+        _ => STATE_ACTIVE,
+    }
+}
 
 const MAX_TTL_SEC: f64 = 86_400.0;
 
@@ -212,8 +229,9 @@ fn read_tail_utf8(path: &Path, max_bytes: u64) -> Option<String> {
     let mut f = File::open(path).ok()?;
     let size = f.metadata().ok()?.len();
     let start = size.saturating_sub(max_bytes);
+    let expected = (size - start).min(max_bytes) as usize;
     f.seek(SeekFrom::Start(start)).ok()?;
-    let mut buf = Vec::new();
+    let mut buf = Vec::with_capacity(expected);
     f.read_to_end(&mut buf).ok()?;
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
@@ -365,6 +383,7 @@ struct InnerState {
     uia_stream_started_at: f64,
     uia_stream_bubbles: Vec<String>,
     announced_heads: Vec<(f64, String)>,
+    active_transcript_hint: Option<PathBuf>,
     current: WidgetStateSnapshot,
 }
 
@@ -377,6 +396,7 @@ fn norm_bubble_head(s: &str) -> String {
 
 pub struct StateHub {
     inner: Mutex<InnerState>,
+    state_code: AtomicU8,
     tx: broadcast::Sender<WidgetStateSnapshot>,
     rt_handle: Mutex<Option<tokio::runtime::Handle>>,
     on_emit: Mutex<Option<Arc<dyn Fn(&WidgetStateSnapshot) + Send + Sync>>>,
@@ -406,6 +426,7 @@ impl StateHub {
                 uia_stream_started_at: 0.0,
                 uia_stream_bubbles: Vec::new(),
                 announced_heads: Vec::new(),
+                active_transcript_hint: None,
                 current: WidgetStateSnapshot {
                     state: "idle".to_string(),
                     source: "init".to_string(),
@@ -418,11 +439,39 @@ impl StateHub {
                     updated_at: now,
                 },
             }),
+            state_code: AtomicU8::new(STATE_IDLE),
             tx,
             rt_handle: Mutex::new(tokio::runtime::Handle::try_current().ok()),
             on_emit: Mutex::new(None),
             on_skins_reload: Mutex::new(None),
         })
+    }
+
+    /// Lock-free, zero-allocation state category read for background pollers.
+    pub fn current_state_code(&self) -> u8 {
+        self.state_code.load(Ordering::Relaxed)
+    }
+
+    pub fn set_active_transcript_hint(&self, transcript_path: Option<&str>) {
+        let Some(tp) = transcript_path else { return };
+        let Some(brain_dir) = brain_root_dir() else { return };
+        let p = Path::new(tp);
+        if !p.is_file() {
+            return;
+        }
+        if let (Ok(canon_p), Ok(canon_root)) = (fs::canonicalize(p), fs::canonicalize(&brain_dir)) {
+            if let Ok(rel) = canon_p.strip_prefix(&canon_root) {
+                // Re-join onto non-UNC `brain_dir` so keys match `find_transcript_files(&root)` on Windows
+                let normalized = brain_dir.join(rel);
+                let mut g = self.lock_inner();
+                g.active_transcript_hint = Some(normalized);
+            }
+        }
+    }
+
+    pub fn active_transcript_hint(&self) -> Option<PathBuf> {
+        let g = self.lock_inner();
+        g.active_transcript_hint.clone()
     }
 
     pub fn attach_runtime(&self, handle: tokio::runtime::Handle) {
@@ -572,6 +621,7 @@ impl StateHub {
                 updated_at: now,
             };
             g.current = snap.clone();
+            self.state_code.store(encode_state_code(state), Ordering::Relaxed);
             snap
         };
 
@@ -1054,6 +1104,9 @@ impl StateHub {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
             .filter(|s| !s.is_empty());
+        if transcript_path.is_some() {
+            self.set_active_transcript_hint(transcript_path.as_deref());
+        }
 
         let sync_cursor = data
             .get("syncReplyCursor")
@@ -1269,175 +1322,298 @@ fn step_signature(obj: &Value) -> String {
     format!("{step_idx}|{created_at}|{tc_count}|{raw_content}")
 }
 
+struct TranscriptPollResult {
+    mtimes: HashMap<PathBuf, f64>,
+    seen_keys: HashMap<PathBuf, String>,
+    hot_paths: Vec<PathBuf>,
+    initial_seeded: bool,
+    did_full_scan: bool,
+    events: Vec<(PathBuf, Value)>,
+}
+
+fn poll_transcripts_tiered(
+    root: &Path,
+    mut mtimes: HashMap<PathBuf, f64>,
+    mut seen_keys: HashMap<PathBuf, String>,
+    mut hot_paths: Vec<PathBuf>,
+    hint: Option<PathBuf>,
+    initial_seeded: bool,
+    do_full_scan: bool,
+) -> TranscriptPollResult {
+    const HOT_WINDOW_SEC: f64 = 600.0; // Keep recently active conversations (10 min) on fast cadence
+    const SEED_PARSE_WINDOW_SEC: f64 = 180.0; // On launch, only parse recent files (skip 90+ stale logs)
+
+    let now = now_secs();
+    let active_hint = hint.filter(|h| h.is_file());
+    if let Some(ref h) = active_hint {
+        if !hot_paths.iter().any(|p| p == h) {
+            hot_paths.push(h.clone());
+        }
+    }
+
+    let scan_list: Vec<PathBuf> = if !initial_seeded || do_full_scan {
+        find_transcript_files(root)
+    } else {
+        hot_paths.clone()
+    };
+
+    let mut events = Vec::new();
+    let mut refreshed_hot: Vec<PathBuf> = Vec::new();
+    if let Some(ref h) = active_hint {
+        refreshed_hot.push(h.clone());
+    }
+
+    for path in scan_list {
+        let Ok(meta) = fs::metadata(&path) else { continue };
+        let Ok(mt_sys) = meta.modified() else { continue };
+        let Ok(mt_dur) = mt_sys.duration_since(UNIX_EPOCH) else { continue };
+        let mt = mt_dur.as_secs_f64();
+
+        let is_hot = (now - mt) <= HOT_WINDOW_SEC;
+        if (do_full_scan || !initial_seeded) && is_hot && !refreshed_hot.iter().any(|p| p == &path) {
+            refreshed_hot.push(path.clone());
+        }
+
+        let prev = mtimes.get(&path).copied();
+        if prev.is_none() && !initial_seeded {
+            mtimes.insert(path.clone(), mt);
+            // Only parse tail JSON for very recent logs; older logs only need their baseline mtime
+            if (now - mt) <= SEED_PARSE_WINDOW_SEC {
+                if let Some(latest) = read_latest_planner_step(&path) {
+                    seen_keys.insert(path, step_signature(&latest));
+                }
+            }
+            continue;
+        }
+
+        if let Some(pm) = prev {
+            if mt <= pm + 0.005 {
+                continue;
+            }
+        }
+        mtimes.insert(path.clone(), mt);
+        if !hot_paths.iter().any(|p| p == &path) {
+            hot_paths.push(path.clone());
+        }
+        if (do_full_scan || !initial_seeded) && !refreshed_hot.iter().any(|p| p == &path) {
+            refreshed_hot.push(path.clone());
+        }
+
+        let Some(latest) = read_latest_planner_step(&path) else {
+            continue;
+        };
+        let sig = step_signature(&latest);
+        if seen_keys.get(&path).map(|s| s.as_str()) == Some(sig.as_str()) {
+            continue;
+        }
+        seen_keys.insert(path.clone(), sig);
+        events.push((path, latest));
+    }
+
+    if do_full_scan || !initial_seeded {
+        hot_paths = refreshed_hot;
+    } else {
+        // Prune hot paths that have been quiet past the hot window (always retain hook hint)
+        hot_paths.retain(|p| {
+            active_hint.as_ref() == Some(p)
+                || mtimes
+                    .get(p)
+                    .map(|&mt| (now - mt) <= HOT_WINDOW_SEC)
+                    .unwrap_or(true)
+        });
+    }
+
+    TranscriptPollResult {
+        mtimes,
+        seen_keys,
+        hot_paths,
+        initial_seeded: true,
+        did_full_scan: do_full_scan || !initial_seeded,
+        events,
+    }
+}
+
 /// Passive background Antigravity `transcript.jsonl` watcher (zero PreToolUse hook required).
+/// Uses tiered hot/cold scanning: active/recent conversations & hook-hinted paths are checked
+/// on a fast cadence (350ms active / 1000ms idle), while full directory discovery runs every 12s
+/// off the Tokio async worker pool via `spawn_blocking`.
 pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
     if let Ok(h) = tokio::runtime::Handle::try_current() {
         hub.attach_runtime(h);
     }
     tokio::spawn(async move {
+        const FULL_SCAN_INTERVAL: Duration = Duration::from_secs(12);
+        const EMPTY_HOT_SCAN_INTERVAL: Duration = Duration::from_secs(3);
+
         let mut mtimes: HashMap<PathBuf, f64> = HashMap::new();
         let mut seen_keys: HashMap<PathBuf, String> = HashMap::new();
+        let mut hot_paths: Vec<PathBuf> = Vec::new();
         let mut initial_seeded = false;
+        let mut last_full_scan = Instant::now() - FULL_SCAN_INTERVAL;
 
         loop {
             if let Some(root) = brain_root_dir() {
                 if root.is_dir() {
-                    for path in find_transcript_files(&root) {
-                        let Ok(meta) = fs::metadata(&path) else { continue };
-                        let Ok(mt_sys) = meta.modified() else { continue };
-                        let Ok(mt_dur) = mt_sys.duration_since(UNIX_EPOCH) else { continue };
-                        let mt = mt_dur.as_secs_f64();
+                    let hint = hub.active_transcript_hint();
+                    let full_interval = if hot_paths.is_empty() {
+                        EMPTY_HOT_SCAN_INTERVAL
+                    } else {
+                        FULL_SCAN_INTERVAL
+                    };
+                    let do_full_scan = !initial_seeded || last_full_scan.elapsed() >= full_interval;
 
-                        let prev = mtimes.get(&path).copied();
-                        if prev.is_none() && !initial_seeded {
-                            mtimes.insert(path.clone(), mt);
-                            if let Some(latest) = read_latest_planner_step(&path) {
-                                seen_keys.insert(path, step_signature(&latest));
-                            }
-                            continue;
+                    let cur_mtimes = std::mem::take(&mut mtimes);
+                    let cur_seen = std::mem::take(&mut seen_keys);
+                    let cur_hot = std::mem::take(&mut hot_paths);
+
+                    let res = tokio::task::spawn_blocking(move || {
+                        poll_transcripts_tiered(
+                            &root,
+                            cur_mtimes,
+                            cur_seen,
+                            cur_hot,
+                            hint,
+                            initial_seeded,
+                            do_full_scan,
+                        )
+                    })
+                    .await;
+
+                    if let Ok(poll) = res {
+                        mtimes = poll.mtimes;
+                        seen_keys = poll.seen_keys;
+                        hot_paths = poll.hot_paths;
+                        initial_seeded = poll.initial_seeded;
+                        if poll.did_full_scan {
+                            last_full_scan = Instant::now();
                         }
 
-                        if let Some(pm) = prev {
-                            if mt <= pm + 0.005 {
-                                continue;
-                            }
-                        }
-                        mtimes.insert(path.clone(), mt);
-
-                        let Some(latest) = read_latest_planner_step(&path) else {
-                            continue;
-                        };
-                        let sig = step_signature(&latest);
-                        if seen_keys.get(&path).map(|s| s.as_str()) == Some(sig.as_str()) {
-                            continue;
-                        }
-                        seen_keys.insert(path.clone(), sig);
-
-                        let tool_calls = latest.get("tool_calls").and_then(|v| v.as_array());
-                        let has_tools = tool_calls.map(|a| !a.is_empty()).unwrap_or(false);
-                        let raw_content = latest
-                            .get("content")
-                            .or_else(|| latest.get("response"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let sentences = if !raw_content.trim().is_empty()
-                            && !raw_content.trim_start().starts_with("Created At:")
-                        {
-                            extract_reply_sentences(raw_content, 3, 96)
-                        } else {
-                            Vec::new()
-                        };
-                        let path_str = path.to_string_lossy().to_string();
-
-                        if has_tools {
-                            hub.mark_turn_activity(false, true);
-                            let tool_name = pick_tool_name(tool_calls.unwrap());
-                            if tool_name == "ask_question" || tool_name == "request_review" {
-                                let mut q_bubble = "어떻게 진행할까요? 선택을 기다리고 있어요!".to_string();
-                                if let Some(tcs) = tool_calls {
-                                    for tc in tcs {
-                                        if tc.get("name").and_then(|v| v.as_str()) == Some("ask_question") {
-                                            let args_val = tc.get("arguments").or_else(|| tc.get("args"));
-                                            let parsed_args = match args_val {
-                                                Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
-                                                Some(v) => Some(v.clone()),
-                                                None => None,
-                                            };
-                                            if let Some(q) = parsed_args
-                                                .as_ref()
-                                                .and_then(|a| a.get("questions"))
-                                                .and_then(|qs| qs.as_array())
-                                                .and_then(|arr| arr.first())
-                                                .and_then(|item| item.get("question"))
-                                                .and_then(|v| v.as_str())
-                                            {
-                                                if let Some(first) = extract_reply_sentences(q, 1, 90).into_iter().next() {
-                                                    q_bubble = first;
-                                                }
-                                            }
-                                            break;
-                                        }
-                                    }
-                                }
-                                let _ = hub.set_state(
-                                    "waiting",
-                                    "watcher",
-                                    &tool_name,
-                                    None,
-                                    Some(300.0),
-                                    "idle",
-                                    &q_bubble,
-                                    Vec::new(),
-                                );
-                                continue;
-                            }
-                            let tool_bub = watcher_tool_bubble(&tool_name);
-                            let fresh_mid = if !sentences.is_empty() {
-                                hub.mark_reply_announced(Some(&path_str), false);
-                                hub.filter_new_bubbles(sentences)
+                        for (path, latest) in poll.events {
+                            let tool_calls = latest.get("tool_calls").and_then(|v| v.as_array());
+                            let has_tools = tool_calls.map(|a| !a.is_empty()).unwrap_or(false);
+                            let raw_content = latest
+                                .get("content")
+                                .or_else(|| latest.get("response"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let sentences = if !raw_content.trim().is_empty()
+                                && !raw_content.trim_start().starts_with("Created At:")
+                            {
+                                extract_reply_sentences(raw_content, 3, 96)
                             } else {
                                 Vec::new()
                             };
-                            if !fresh_mid.is_empty() {
-                                let mid_dur = (1.1 + 0.3 * fresh_mid.len() as f64).max(1.4);
-                                let _ = hub.set_sequence(
-                                    vec![
-                                        SeqStep {
-                                            state: "responding".to_string(),
-                                            duration: mid_dur,
-                                            min_duration: 1.4,
-                                            detail: "summary".to_string(),
-                                            camera: None,
-                                            bubble: String::new(),
-                                            bubbles: fresh_mid,
-                                            extract_bubble: false,
-                                        },
-                                        SeqStep {
-                                            state: "working".to_string(),
-                                            duration: 0.0,
-                                            min_duration: 0.0,
-                                            detail: tool_name.clone(),
-                                            camera: None,
-                                            bubble: tool_bub,
-                                            bubbles: Vec::new(),
-                                            extract_bubble: false,
-                                        },
-                                    ],
-                                    "watcher",
-                                    &tool_name,
-                                    Some(path_str),
-                                );
-                            } else {
-                                let _ = hub.set_state(
-                                    "working",
-                                    "watcher",
-                                    &tool_name,
-                                    None,
-                                    Some(300.0),
-                                    "idle",
-                                    &tool_bub,
-                                    Vec::new(),
-                                );
-                            }
-                        } else if !sentences.is_empty() {
-                            hub.mark_turn_ended();
-                            hub.mark_reply_announced(Some(&path_str), false);
-                            let fresh_final = hub.filter_new_bubbles(sentences);
-                            if !fresh_final.is_empty() && !hub.enrich_active_responding(fresh_final.clone()) {
-                                let _ = hub.set_state(
-                                    "responding",
-                                    "watcher",
-                                    "replying",
-                                    None,
-                                    Some(3.0),
-                                    "idle",
-                                    "",
-                                    fresh_final,
-                                );
+                            let path_str = path.to_string_lossy().to_string();
+
+                            if has_tools {
+                                hub.mark_turn_activity(false, true);
+                                let tool_name = pick_tool_name(tool_calls.unwrap());
+                                if tool_name == "ask_question" || tool_name == "request_review" {
+                                    let mut q_bubble = "어떻게 진행할까요? 선택을 기다리고 있어요!".to_string();
+                                    if let Some(tcs) = tool_calls {
+                                        for tc in tcs {
+                                            if tc.get("name").and_then(|v| v.as_str()) == Some("ask_question") {
+                                                let args_val = tc.get("arguments").or_else(|| tc.get("args"));
+                                                let parsed_args = match args_val {
+                                                    Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
+                                                    Some(v) => Some(v.clone()),
+                                                    None => None,
+                                                };
+                                                if let Some(q) = parsed_args
+                                                    .as_ref()
+                                                    .and_then(|a| a.get("questions"))
+                                                    .and_then(|qs| qs.as_array())
+                                                    .and_then(|arr| arr.first())
+                                                    .and_then(|item| item.get("question"))
+                                                    .and_then(|v| v.as_str())
+                                                {
+                                                    if let Some(first) = extract_reply_sentences(q, 1, 90).into_iter().next() {
+                                                        q_bubble = first;
+                                                    }
+                                                }
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    let _ = hub.set_state(
+                                        "waiting",
+                                        "watcher",
+                                        &tool_name,
+                                        None,
+                                        Some(300.0),
+                                        "idle",
+                                        &q_bubble,
+                                        Vec::new(),
+                                    );
+                                    continue;
+                                }
+                                let tool_bub = watcher_tool_bubble(&tool_name);
+                                let fresh_mid = if !sentences.is_empty() {
+                                    hub.mark_reply_announced(Some(&path_str), false);
+                                    hub.filter_new_bubbles(sentences)
+                                } else {
+                                    Vec::new()
+                                };
+                                if !fresh_mid.is_empty() {
+                                    let mid_dur = (1.1 + 0.3 * fresh_mid.len() as f64).max(1.4);
+                                    let _ = hub.set_sequence(
+                                        vec![
+                                            SeqStep {
+                                                state: "responding".to_string(),
+                                                duration: mid_dur,
+                                                min_duration: 1.4,
+                                                detail: "summary".to_string(),
+                                                camera: None,
+                                                bubble: String::new(),
+                                                bubbles: fresh_mid,
+                                                extract_bubble: false,
+                                            },
+                                            SeqStep {
+                                                state: "working".to_string(),
+                                                duration: 0.0,
+                                                min_duration: 0.0,
+                                                detail: tool_name.clone(),
+                                                camera: None,
+                                                bubble: tool_bub,
+                                                bubbles: Vec::new(),
+                                                extract_bubble: false,
+                                            },
+                                        ],
+                                        "watcher",
+                                        &tool_name,
+                                        Some(path_str),
+                                    );
+                                } else {
+                                    let _ = hub.set_state(
+                                        "working",
+                                        "watcher",
+                                        &tool_name,
+                                        None,
+                                        Some(300.0),
+                                        "idle",
+                                        &tool_bub,
+                                        Vec::new(),
+                                    );
+                                }
+                            } else if !sentences.is_empty() {
+                                hub.mark_turn_ended();
+                                hub.mark_reply_announced(Some(&path_str), false);
+                                let fresh_final = hub.filter_new_bubbles(sentences);
+                                if !fresh_final.is_empty() && !hub.enrich_active_responding(fresh_final.clone()) {
+                                    let _ = hub.set_state(
+                                        "responding",
+                                        "watcher",
+                                        "replying",
+                                        None,
+                                        Some(3.0),
+                                        "idle",
+                                        "",
+                                        fresh_final,
+                                    );
+                                }
                             }
                         }
                     }
-                    initial_seeded = true;
                 }
             }
             let poll_ms = if hub.uia_watch_status().active { 350 } else { 1000 };
@@ -1869,5 +2045,55 @@ mod tests {
             StateHub::advance_work_clock(&mut g, base + 305.0, Some("thinking"));
             assert_eq!(g.work_sec, 0.0);
         }
+    }
+
+    #[test]
+    fn tiered_transcript_watcher_promotes_hot_and_hint_paths() {
+        let tmp = std::env::temp_dir().join(format!("mecha_shark_tiered_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let conv_a = tmp.join("conv-a").join(".system_generated").join("logs");
+        fs::create_dir_all(&conv_a).unwrap();
+        let log_a = conv_a.join("transcript.jsonl");
+        fs::write(
+            &log_a,
+            "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":1,\"content\":\"초기 메시지입니다.\"}\n",
+        )
+        .unwrap();
+
+        // 1. Initial seed records mtime & puts recent log_a into hot_paths without emitting old messages
+        let p1 = poll_transcripts_tiered(
+            &tmp,
+            HashMap::new(),
+            HashMap::new(),
+            Vec::new(),
+            None,
+            false,
+            true,
+        );
+        assert!(p1.initial_seeded);
+        assert!(p1.events.is_empty(), "initial seed must not emit historical replies");
+        assert!(p1.hot_paths.contains(&log_a));
+
+        // 2. Append a new step and advance mtime slightly; hot-only poll (do_full_scan = false) detects it
+        std::thread::sleep(Duration::from_millis(30));
+        fs::write(
+            &log_a,
+            "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":1,\"content\":\"초기 메시지입니다.\"}\n\
+             {\"type\":\"PLANNER_RESPONSE\",\"step_index\":2,\"content\":\"새 응답이 도착했습니다.\"}\n",
+        )
+        .unwrap();
+
+        let p2 = poll_transcripts_tiered(
+            &tmp,
+            p1.mtimes,
+            p1.seen_keys,
+            p1.hot_paths,
+            None,
+            p1.initial_seeded,
+            false,
+        );
+        assert_eq!(p2.events.len(), 1, "hot-only poll must detect updated active transcript");
+        assert_eq!(p2.events[0].0, log_a);
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

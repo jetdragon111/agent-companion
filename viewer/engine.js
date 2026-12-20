@@ -492,6 +492,124 @@ void main() {
 }
 `;
 
+// One-shot offscreen FBO pre-bake shader for static `torso_base` 20-tap crevice softening.
+// Bakes `uSuitSmooth` once on texture load / slider change so per-frame draw uses 0 blur taps.
+const SUIT_BAKE_VERT_SRC = `#version 300 es
+precision highp float;
+const vec2 POS[6] = vec2[6](
+  vec2(-1.0, -1.0), vec2( 1.0, -1.0), vec2(-1.0,  1.0),
+  vec2( 1.0, -1.0), vec2( 1.0,  1.0), vec2(-1.0,  1.0)
+);
+out vec2 vUv;
+void main() {
+  vec2 p = POS[gl_VertexID];
+  vUv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}
+`;
+
+const SUIT_BAKE_FRAG_SRC = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uTex;
+uniform vec4  uTexRect;   // (rx0, ry0, rw, rh) canonical px
+uniform vec2  uTexelSize; // (1/rw, 1/rh)
+uniform float uSuitSmooth;
+out vec4 outColor;
+
+float muscleToneWeight(vec3 c) {
+  float l = dot(c, vec3(0.299, 0.587, 0.114));
+  float cool = c.b - c.r;
+  float notBright = 1.0 - smoothstep(0.34, 0.47, l);
+  float notSteel = 1.0 - smoothstep(0.032, 0.056, cool);
+  return notBright * notSteel;
+}
+
+void main() {
+  vec4 rawTex = textureLod(uTex, vUv, 0.0);
+  if (rawTex.a < 0.004 || uSuitSmooth <= 0.001) {
+    outColor = rawTex;
+    return;
+  }
+  vec2 localPos = uTexRect.xy + vUv * uTexRect.zw;
+  float ySmooth = smoothstep(488.0, 540.0, localPos.y) * smoothstep(1405.0, 1295.0, localPos.y);
+  float xSmooth = smoothstep(420.0, 495.0, localPos.x) * smoothstep(1332.0, 1257.0, localPos.x);
+  if (ySmooth * xSmooth * uSuitSmooth <= 0.002) {
+    outColor = rawTex;
+    return;
+  }
+  float selfMuscle = muscleToneWeight(rawTex.rgb);
+  if (selfMuscle <= 0.01) {
+    outColor = rawTex;
+    return;
+  }
+  const vec2 guardDirs[4] = vec2[4](
+    vec2(0.7071, 0.7071), vec2(-0.7071, 0.7071),
+    vec2(0.7071, -0.7071), vec2(-0.7071, -0.7071)
+  );
+  float borderSafe = 1.0;
+  for (int i = 0; i < 4; i++) {
+    vec4 gTap = textureLod(uTex, vUv + guardDirs[i] * 5.5 * uTexelSize, 0.0);
+    float gOk = smoothstep(0.70, 0.95, gTap.a) * smoothstep(0.25, 0.65, muscleToneWeight(gTap.rgb));
+    borderSafe = min(borderSafe, mix(0.22, 1.0, gOk));
+  }
+  float smoothMask = selfMuscle * borderSafe * ySmooth * xSmooth * uSuitSmooth;
+  if (smoothMask <= 0.002) {
+    outColor = rawTex;
+    return;
+  }
+  const vec2 dirsA[8] = vec2[8](
+    vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0),
+    vec2( 0.7071,  0.7071), vec2(-0.7071,  0.7071), vec2( 0.7071, -0.7071), vec2(-0.7071, -0.7071)
+  );
+  const vec2 dirsB[8] = vec2[8](
+    vec2( 0.9239,  0.3827), vec2(-0.9239,  0.3827), vec2( 0.9239, -0.3827), vec2(-0.9239, -0.3827),
+    vec2( 0.3827,  0.9239), vec2(-0.3827,  0.9239), vec2( 0.3827, -0.9239), vec2(-0.3827, -0.9239)
+  );
+  vec3 sumAvg = vec3(0.0);
+  float wAvg = 0.0;
+  vec3 sumFill = vec3(0.0);
+  float wFill = 0.0;
+  for (int i = 0; i < 8; i++) {
+    vec4 t1 = textureLod(uTex, vUv + dirsA[i] * 11.0 * uTexelSize, 0.0);
+    float m1 = smoothstep(0.65, 0.95, t1.a) * muscleToneWeight(t1.rgb);
+    float l1 = dot(t1.rgb, vec3(0.299, 0.587, 0.114));
+    float f1 = m1 * smoothstep(0.07, 0.21, l1);
+    sumAvg += t1.rgb * m1;
+    wAvg += m1;
+    sumFill += t1.rgb * f1;
+    wFill += f1;
+
+    vec4 t2 = textureLod(uTex, vUv + dirsB[i] * 24.0 * uTexelSize, 0.0);
+    float m2 = smoothstep(0.65, 0.95, t2.a) * muscleToneWeight(t2.rgb) * 0.85;
+    float l2 = dot(t2.rgb, vec3(0.299, 0.587, 0.114));
+    float f2 = m2 * smoothstep(0.07, 0.21, l2);
+    sumAvg += t2.rgb * m2;
+    wAvg += m2;
+    sumFill += t2.rgb * f2;
+    wFill += f2;
+  }
+  vec3 rgb = rawTex.rgb;
+  if (wAvg > 0.05) {
+    vec3 neighAvg = sumAvg / wAvg;
+    vec3 neighFill = wFill > 0.05 ? (sumFill / wFill) : neighAvg;
+    vec3 fillTarget = mix(neighAvg, neighFill, 0.62);
+    float curLum = dot(rgb, vec3(0.299, 0.587, 0.114));
+    float targetLum = dot(fillTarget, vec3(0.299, 0.587, 0.114));
+    float creviceDepth = clamp((targetLum - curLum) / max(targetLum, 0.08), 0.0, 1.0);
+    float liftAmt = smoothstep(0.06, 0.62, creviceDepth) * 0.80 * smoothMask;
+    rgb = mix(rgb, fillTarget, liftAmt);
+    float postLum = dot(rgb, vec3(0.299, 0.587, 0.114));
+    float specExcess = clamp((postLum - 0.245) / 0.17, 0.0, 1.0);
+    vec3 matteCap = mix(neighAvg, vec3(0.235, 0.240, 0.255), 0.45);
+    rgb = mix(rgb, matteCap, specExcess * 0.56 * smoothMask);
+    float floorGap = clamp((0.175 - postLum) / 0.175, 0.0, 1.0);
+    rgb = mix(rgb, max(rgb, vec3(0.165, 0.168, 0.178)), floorGap * 0.42 * smoothMask);
+  }
+  outColor = vec4(rgb, rawTex.a);
+}
+`;
+
 // --- Compact 3x3 column-major matrix utilities (GLSL mat3 convention) ---
 export function mat3Identity() {
   return new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
@@ -595,7 +713,7 @@ export class WebGL2RigEngine {
     this.canvas = canvas;
     this.gl = canvas.getContext("webgl2", {
       alpha: true,
-      antialias: true,
+      antialias: false,
       premultipliedAlpha: false,
       preserveDrawingBuffer: false,
     });
@@ -640,6 +758,16 @@ export class WebGL2RigEngine {
     this._tmpBloomWorld = mat3Identity();
     this._scratchCanvas = null;
     this._scratchCtx = null;
+    this._canvasRect = null;
+    this._needsResize = true;
+    this._staticUniformsDirty = true;
+    this._bakeProgram = null;
+    this._bakeUniforms = null;
+    this._bakeVao = null;
+    this._bakeFbo = null;
+    this._bakedTorsoTex = null;
+    this._bakedTorsoSrcTex = null;
+    this._bakedTorsoSmooth = -1;
     this.contextLost = false;
     this.onContextRestored = null;
 
@@ -727,6 +855,120 @@ export class WebGL2RigEngine {
       rimIntensity: gl.getUniformLocation(prog, "uRimIntensity"),
       rimRadius: gl.getUniformLocation(prog, "uRimRadius"),
     };
+    this._staticUniformsDirty = true;
+    this._initBakeProgram();
+  }
+
+  _initBakeProgram() {
+    const gl = this.gl;
+    try {
+      const vs = this._compileShader(gl.VERTEX_SHADER, SUIT_BAKE_VERT_SRC);
+      const fs = this._compileShader(gl.FRAGMENT_SHADER, SUIT_BAKE_FRAG_SRC);
+      const prog = gl.createProgram();
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        gl.deleteProgram(prog);
+        return;
+      }
+      this._bakeProgram = prog;
+      this._bakeUniforms = {
+        tex: gl.getUniformLocation(prog, "uTex"),
+        texRect: gl.getUniformLocation(prog, "uTexRect"),
+        texelSize: gl.getUniformLocation(prog, "uTexelSize"),
+        suitSmooth: gl.getUniformLocation(prog, "uSuitSmooth"),
+      };
+      this._bakeVao = gl.createVertexArray();
+      this._bakeFbo = gl.createFramebuffer();
+    } catch (_) {
+      this._bakeProgram = null;
+    }
+  }
+
+  _disposeBakedTorso() {
+    if (this._bakedTorsoTex) {
+      this.gl.deleteTexture(this._bakedTorsoTex);
+      this._bakedTorsoTex = null;
+    }
+    this._bakedTorsoSrcTex = null;
+    this._bakedTorsoSmooth = -1;
+  }
+
+  /**
+   * Ensure `torso_base` has an up-to-date offscreen FBO pre-baked texture for `uSuitSmooth`.
+   * Re-bakes only when `torso_base` texture or `suitSmooth` slider changes; eliminates 20 taps/px per frame.
+   */
+  _ensureTorsoSuitBake(layer) {
+    if (!this._bakeProgram || !this._bakeFbo || !layer || layer.id !== "torso_base") {
+      return null;
+    }
+    if (this.suitSmooth <= 0.001) {
+      if (this._bakedTorsoTex) this._disposeBakedTorso();
+      return null;
+    }
+    if (
+      this._bakedTorsoTex &&
+      this._bakedTorsoSrcTex === layer.texture &&
+      Math.abs(this._bakedTorsoSmooth - this.suitSmooth) < 0.001
+    ) {
+      return this._bakedTorsoTex;
+    }
+
+    const gl = this.gl;
+    const tRect = layer.texRect || [0, 0, this.canvasWidth, this.canvasHeight];
+    const w = Math.max(1, Math.round(tRect[2]));
+    const h = Math.max(1, Math.round(tRect[3]));
+
+    this._disposeBakedTorso();
+    const outTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, outTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this._bakeFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, outTex, 0);
+    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    if (status !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteTexture(outTex);
+      return null;
+    }
+
+    gl.viewport(0, 0, w, h);
+    gl.disable(gl.BLEND);
+    gl.useProgram(this._bakeProgram);
+    gl.bindVertexArray(this._bakeVao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, layer.texture);
+    gl.uniform1i(this._bakeUniforms.tex, 0);
+    gl.uniform4f(this._bakeUniforms.texRect, tRect[0], tRect[1], tRect[2], tRect[3]);
+    gl.uniform2f(this._bakeUniforms.texelSize, 1.0 / tRect[2], 1.0 / tRect[3]);
+    gl.uniform1f(this._bakeUniforms.suitSmooth, this.suitSmooth);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+    gl.bindVertexArray(null);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    gl.bindTexture(gl.TEXTURE_2D, outTex);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+
+    // Restore main canvas viewport & state
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.enable(gl.BLEND);
+    gl.useProgram(this.program);
+
+    this._bakedTorsoTex = outTex;
+    this._bakedTorsoSrcTex = layer.texture;
+    this._bakedTorsoSmooth = this.suitSmooth;
+    return outTex;
   }
 
   setAmbientRimColor(r, g, b, strength = null) {
@@ -823,6 +1065,7 @@ export class WebGL2RigEngine {
         mouthFadeY: blush.mouthFadeY || [324.0, 304.0],
       };
     }
+    this._staticUniformsDirty = true;
     if (this.manifest.rigConfig?.vfx && this.vfx?.setConfig) {
       this.vfx.setConfig(this.manifest.rigConfig.vfx);
     }
@@ -982,7 +1225,24 @@ export class WebGL2RigEngine {
         if (prevTex !== asset.texture && cachedPrev?.texture !== prevTex) {
           this._disposeAsset({ texture: prevTex, mesh: prevMesh });
         }
+        if (layer.id === "torso_base" && prevTex !== asset.texture) {
+          this._disposeBakedTorso();
+        }
       });
+      // Evict inactive external skin assets so switching between multiple skins never accumulates VRAM
+      const activeTextures = new Set(this.layers.map((l) => l.texture));
+      for (const [key, asset] of [...this._layerAssetCache.entries()]) {
+        if (
+          (key.includes("::/api/skins/") ||
+            key.includes("::http://") ||
+            key.includes("::skin://") ||
+            key.includes("::data:")) &&
+          !activeTextures.has(asset.texture)
+        ) {
+          this._layerAssetCache.delete(key);
+          this._disposeAsset(asset);
+        }
+      }
       this.currentVariant = variantId;
       return { ok: true, variant: variantId };
     } catch (err) {
@@ -1120,9 +1380,10 @@ export class WebGL2RigEngine {
    * Build a 1/4-resolution bbox-cropped sample map once at load time for:
    *  1) Baking per-vertex synthetic black-musculature softness weights (`aSoftWeight`)
    *  2) Pixel-accurate pointer hit-testing & armor-vs-muscle material detection
-   * Stores 4-byte RGBA only for `softMuscle` layers and 1-byte Alpha-only for all other layers (~1.1 MB total).
+   * Stores 2-byte `[alpha, precomputedSoftness]` for `softMuscle` layers and 1-byte Alpha-only
+   * for all other layers (~0.6 MB total).
    */
-  _buildLayerSampleMap(source, texRect, needRgba = false) {
+  _buildLayerSampleMap(source, texRect, needSoft = false) {
     const scale = 4;
     const [rx0, ry0, rw, rh] = texRect;
     const sw = Math.max(1, Math.round(rw / scale));
@@ -1138,15 +1399,39 @@ export class WebGL2RigEngine {
     ctx.clearRect(0, 0, sw, sh);
     ctx.drawImage(source, 0, 0, sw, sh);
     const rgba = ctx.getImageData(0, 0, sw, sh).data;
-    if (needRgba) {
+    if (needSoft) {
+      const smCfg = this.manifest?.rigConfig?.softMuscle || {};
+      const [lumLo, lumHi] = smCfg.lumRange || [78, 108];
+      const [steelLo, steelHi] = smCfg.coolSteelRange || [8, 14];
+      const [inkLo, inkHi] = smCfg.pureInkRange || [14, 26];
+      const pxCount = sw * sh;
+      const packed = new Uint8Array(pxCount * 2);
+      for (let i = 0, j = 0, k = 0; i < pxCount; i++, j += 4, k += 2) {
+        const a = rgba[j + 3];
+        packed[k] = a;
+        if (a < 36) {
+          packed[k + 1] = 0;
+          continue;
+        }
+        const r = rgba[j];
+        const g = rgba[j + 1];
+        const b = rgba[j + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const coolSteel = b - r;
+        const darkScore = 1.0 - smoothstepJS(lumLo, lumHi, lum);
+        const notSteelTint = 1.0 - smoothstepJS(steelLo, steelHi, coolSteel);
+        const notPureInk = smoothstepJS(inkLo, inkHi, lum);
+        const soft = darkScore * notSteelTint * (0.20 + 0.80 * notPureInk);
+        packed[k + 1] = Math.round(soft * 255);
+      }
       return {
         offsetX: rx0,
         offsetY: ry0,
         width: sw,
         height: sh,
         scale,
-        channels: 4,
-        data: new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength).slice(),
+        channels: 2,
+        data: packed,
       };
     }
     const alpha = new Uint8Array(sw * sh);
@@ -1213,17 +1498,36 @@ export class WebGL2RigEngine {
       if (layerId === "neck_collar" && (px < 730 || px > 1022)) return 0.0;
     }
 
-    const [lumLo, lumHi] = smCfg.lumRange || [78, 108];
-    const [steelLo, steelHi] = smCfg.coolSteelRange || [8, 14];
-    const [inkLo, inkHi] = smCfg.pureInkRange || [14, 26];
-
-    if (sampleMap.channels !== 4) return 0.0;
-    const { offsetX = 0, offsetY = 0, width, height, scale, data } = sampleMap;
+    if (sampleMap.channels !== 2 && sampleMap.channels !== 4) return 0.0;
+    const { offsetX = 0, offsetY = 0, width, height, scale, channels, data } = sampleMap;
     const cx = Math.round((px - offsetX) / scale);
     const cy = Math.round((py - offsetY) / scale);
     const radius = 4; // ~16px in master canvas space for smooth transitions
     let sumW = 0;
     let sumSoft = 0;
+
+    if (channels === 2) {
+      for (let dy = -radius; dy <= radius; dy++) {
+        const sy = cy + dy;
+        if (sy < 0 || sy >= height) continue;
+        const rowBase = sy * width;
+        for (let dx = -radius; dx <= radius; dx++) {
+          const sx = cx + dx;
+          if (sx < 0 || sx >= width) continue;
+          const idx = (rowBase + sx) * 2;
+          const a = data[idx];
+          if (a < 36) continue;
+          const w = a / 255.0;
+          sumSoft += (data[idx + 1] / 255.0) * w;
+          sumW += w;
+        }
+      }
+      return sumW > 0.001 ? sumSoft / sumW : 0.0;
+    }
+
+    const [lumLo, lumHi] = smCfg.lumRange || [78, 108];
+    const [steelLo, steelHi] = smCfg.coolSteelRange || [8, 14];
+    const [inkLo, inkHi] = smCfg.pureInkRange || [14, 26];
 
     for (let dy = -radius; dy <= radius; dy++) {
       const sy = cy + dy;
@@ -1319,11 +1623,24 @@ export class WebGL2RigEngine {
     return { vao, vbo, ibo, count: indices.length };
   }
 
+  _getCanvasRect() {
+    if (!this._canvasRect || this._canvasRect.width <= 0 || this._canvasRect.height <= 0) {
+      this._canvasRect = this.canvas.getBoundingClientRect();
+    }
+    return this._canvasRect;
+  }
+
+  updateCanvasRect() {
+    this._canvasRect = this.canvas.getBoundingClientRect();
+    this._needsResize = true;
+    return this._canvasRect;
+  }
+
   /**
    * Convert viewport client coordinates (clientX, clientY) to master canvas pixel space (0..W, 0..H).
    */
   screenToCanvas(clientX, clientY) {
-    const rect = this.canvas.getBoundingClientRect();
+    const rect = this._getCanvasRect();
     const ndcX = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
     const ndcY = 1 - ((clientY - rect.top) / Math.max(1, rect.height)) * 2;
     const invVP = this._lastInvViewProj;
@@ -1341,7 +1658,7 @@ export class WebGL2RigEngine {
    * Convert master canvas pixel coordinates (px, py) into stage-local CSS pixels (for ?debugSeams=1 overlay).
    */
   canvasToStage(px, py) {
-    const rect = this.canvas.getBoundingClientRect();
+    const rect = this._getCanvasRect();
     const vp = this._lastViewProj;
     const ndcX = vp[0] * px + vp[3] * py + vp[6];
     const ndcY = vp[1] * px + vp[4] * py + vp[7];
@@ -1383,7 +1700,12 @@ export class WebGL2RigEngine {
       const sx = Math.round((lx - (sm.offsetX || 0)) / sm.scale);
       const sy = Math.round((ly - (sm.offsetY || 0)) / sm.scale);
       if (sx < 0 || sx >= sm.width || sy < 0 || sy >= sm.height) continue;
-      const a = sm.channels === 1 ? sm.data[sy * sm.width + sx] : sm.data[(sy * sm.width + sx) * 4 + 3];
+      const a =
+        sm.channels === 1
+          ? sm.data[sy * sm.width + sx]
+          : sm.channels === 2
+          ? sm.data[(sy * sm.width + sx) * 2]
+          : sm.data[(sy * sm.width + sx) * 4 + 3];
       if (a >= alphaThreshold) {
         return true;
       }
@@ -1417,7 +1739,12 @@ export class WebGL2RigEngine {
       const sx = Math.round((lx - (sm.offsetX || 0)) / sm.scale);
       const sy = Math.round((ly - (sm.offsetY || 0)) / sm.scale);
       if (sx < 0 || sx >= sm.width || sy < 0 || sy >= sm.height) continue;
-      const a = sm.channels === 1 ? sm.data[sy * sm.width + sx] : sm.data[(sy * sm.width + sx) * 4 + 3];
+      const a =
+        sm.channels === 1
+          ? sm.data[sy * sm.width + sx]
+          : sm.channels === 2
+          ? sm.data[(sy * sm.width + sx) * 2]
+          : sm.data[(sy * sm.width + sx) * 4 + 3];
       if (a >= 36) {
         hitLayer = layer;
         localX = lx;
@@ -1547,9 +1874,12 @@ export class WebGL2RigEngine {
   }
 
   resize() {
+    this._needsResize = false;
+    const rect = this.canvas.getBoundingClientRect();
+    this._canvasRect = rect;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(1, Math.floor(this.canvas.clientWidth * dpr));
-    const h = Math.max(1, Math.floor(this.canvas.clientHeight * dpr));
+    const w = Math.max(1, Math.floor(rect.width * dpr));
+    const h = Math.max(1, Math.floor(rect.height * dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
@@ -1624,7 +1954,9 @@ export class WebGL2RigEngine {
 
   render(dt) {
     if (this.contextLost) return;
-    this.resize();
+    if (this._needsResize || this.canvas.width <= 0 || this.canvas.height <= 0) {
+      this.resize();
+    }
 
     // Smooth camera & ambient rim color interpolation (zero allocations)
     const k = 1 - Math.exp(-8.5 * Math.min(dt, 0.05));
@@ -1639,6 +1971,10 @@ export class WebGL2RigEngine {
 
     this._updateHierarchy();
 
+    // Pre-bake static `torso_base` 20-tap crevice softening offscreen once (0 blur taps per frame)
+    const torsoLayer = this.layerMap.get("torso_base");
+    const bakedTorsoTex = torsoLayer ? this._ensureTorsoSuitBake(torsoLayer) : null;
+
     const gl = this.gl;
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -1646,17 +1982,21 @@ export class WebGL2RigEngine {
     gl.useProgram(this.program);
     gl.enable(gl.BLEND);
 
+    if (this._staticUniformsDirty) {
+      this._staticUniformsDirty = false;
+      gl.uniform2f(this.uniforms.canvasSize, this.canvasWidth, this.canvasHeight);
+      gl.uniform2f(this.uniforms.blushCenterR, this.blushCfg.rightCenter[0], this.blushCfg.rightCenter[1]);
+      gl.uniform2f(this.uniforms.blushCenterL, this.blushCfg.leftCenter[0], this.blushCfg.leftCenter[1]);
+      gl.uniform2f(this.uniforms.blushRadius, this.blushCfg.radius[0], this.blushCfg.radius[1]);
+      gl.uniform2f(this.uniforms.blushMouthFadeY, this.blushCfg.mouthFadeY[0], this.blushCfg.mouthFadeY[1]);
+      gl.uniform1i(this.uniforms.tex, 0);
+      gl.uniform1i(this.uniforms.maskTex, 1);
+    }
+
     const viewProj = this._computeViewProj(this._lastViewProj);
     mat3InvertInto(viewProj, this._lastInvViewProj);
     gl.uniformMatrix3fv(this.uniforms.viewProj, false, viewProj);
-    gl.uniform2f(this.uniforms.canvasSize, this.canvasWidth, this.canvasHeight);
-    gl.uniform2f(this.uniforms.blushCenterR, this.blushCfg.rightCenter[0], this.blushCfg.rightCenter[1]);
-    gl.uniform2f(this.uniforms.blushCenterL, this.blushCfg.leftCenter[0], this.blushCfg.leftCenter[1]);
-    gl.uniform2f(this.uniforms.blushRadius, this.blushCfg.radius[0], this.blushCfg.radius[1]);
-    gl.uniform2f(this.uniforms.blushMouthFadeY, this.blushCfg.mouthFadeY[0], this.blushCfg.mouthFadeY[1]);
     gl.uniform3f(this.uniforms.rimColor, this.rimColor[0], this.rimColor[1], this.rimColor[2]);
-    gl.uniform1i(this.uniforms.tex, 0);
-    gl.uniform1i(this.uniforms.maskTex, 1);
 
     const identity = this._identityMat;
 
@@ -1664,10 +2004,13 @@ export class WebGL2RigEngine {
       const p = layer.pose;
       if (p.opacity <= 0.004) continue;
 
+      const isTorso = layer.id === "torso_base";
+      const useBakedTorso = isTorso && bakedTorsoTex !== null;
+
       gl.bindVertexArray(layer.mesh.vao);
 
       gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, layer.texture);
+      gl.bindTexture(gl.TEXTURE_2D, useBakedTorso ? bakedTorsoTex : layer.texture);
       const tRect = layer.texRect;
       gl.uniform2f(
         this.uniforms.texelSize,
@@ -1739,9 +2082,8 @@ export class WebGL2RigEngine {
       gl.uniform1f(this.uniforms.opacity, p.opacity);
       gl.uniform1i(this.uniforms.isBloom, 0);
       gl.uniform1f(this.uniforms.blush, p.blush || 0);
-      const isTorso = layer.id === "torso_base";
       const hasSuitPattern = Boolean(layer.def.mesh?.softMuscle);
-      gl.uniform1f(this.uniforms.suitSmooth, isTorso ? this.suitSmooth : 0.0);
+      gl.uniform1f(this.uniforms.suitSmooth, isTorso && !useBakedTorso ? this.suitSmooth : 0.0);
       gl.uniform1f(this.uniforms.suitPattern, hasSuitPattern ? this.suitPattern : 0.0);
       gl.uniform1f(this.uniforms.hipSeamFeather, isTorso ? 1.0 : 0.0);
       const allowRim = this.rimEnabled && !layer.emissive && !layer.clipMaskId && layer.id !== "eye_sclera_l" && layer.id !== "eye_sclera_r";

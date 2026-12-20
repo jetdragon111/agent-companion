@@ -5,14 +5,17 @@ pub mod hook;
 mod skins;
 mod uia_watcher;
 
-use bridge::{spawn_http_bridge, spawn_transcript_watcher, StateHub, WidgetStateSnapshot};
+use bridge::{
+    spawn_http_bridge, spawn_transcript_watcher, StateHub, WidgetStateSnapshot, STATE_DROWSY,
+    STATE_SLEEPING,
+};
 use serde::Serialize;
 use serde_json::json;
 use skins::ExternalSkin;
 use std::collections::{HashMap, HashSet};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    Arc, Condvar, Mutex,
 };
 use std::time::Duration;
 use tauri::{
@@ -21,6 +24,49 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Size, State, WebviewWindow,
 };
+
+/// Race-free Condvar wake signal for dormant background workers (`ambient_rim`, `audio_reactive`).
+/// Producers always store their `AtomicBool` with `Release` BEFORE calling `notify()`,
+/// and consumers always evaluate `is_dormant()` AFTER acquiring `lock` inside `wait_while_dormant()`.
+pub struct WakeSignal {
+    lock: Mutex<u64>,
+    cvar: Condvar,
+}
+
+impl WakeSignal {
+    pub fn new() -> Self {
+        Self {
+            lock: Mutex::new(0),
+            cvar: Condvar::new(),
+        }
+    }
+
+    pub fn notify(&self) {
+        let mut g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        *g = g.wrapping_add(1);
+        self.cvar.notify_all();
+    }
+
+    /// Block with 0% CPU while `is_dormant()` returns `true` (immune to lost & spurious wakeups).
+    pub fn wait_while_dormant<F>(&self, mut is_dormant: F)
+    where
+        F: FnMut() -> bool,
+    {
+        let mut g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        while is_dormant() {
+            g = self.cvar.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Sleep up to `dur` unless interrupted early by `notify()`.
+    pub fn sleep_interruptible(&self, dur: Duration) {
+        let g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let start_gen = *g;
+        let _ = self
+            .cvar
+            .wait_timeout_while(g, dur, |gen| *gen == start_gen);
+    }
+}
 
 #[derive(Clone, Serialize)]
 struct GlobalCursorPayload {
@@ -58,6 +104,8 @@ struct AppState {
     ambient_rim_enabled: Arc<AtomicBool>,
     ambient_rim_rgba: Arc<Mutex<[f32; 4]>>,
     audio_reactive_enabled: Arc<AtomicBool>,
+    window_visible: Arc<AtomicBool>,
+    worker_wake: Arc<WakeSignal>,
     allow_exit: Arc<AtomicBool>,
     last_skins_fp: Arc<Mutex<String>>,
     move_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
@@ -193,7 +241,8 @@ fn write_audio_reactive_pref(enabled: bool) {
 
 #[tauri::command]
 fn set_ambient_rim(state: State<'_, AppState>, enabled: bool) -> ambient_rim::AmbientRimPayload {
-    state.ambient_rim_enabled.store(enabled, Ordering::Relaxed);
+    state.ambient_rim_enabled.store(enabled, Ordering::Release);
+    state.worker_wake.notify();
     write_ambient_rim_pref(enabled);
     if let Ok(g) = state.ambient_rim_item.lock() {
         if let Some(item) = g.as_ref() {
@@ -230,7 +279,8 @@ fn get_ambient_rim(state: State<'_, AppState>) -> ambient_rim::AmbientRimPayload
 
 #[tauri::command]
 fn set_audio_reactive(state: State<'_, AppState>, enabled: bool) -> bool {
-    state.audio_reactive_enabled.store(enabled, Ordering::Relaxed);
+    state.audio_reactive_enabled.store(enabled, Ordering::Release);
+    state.worker_wake.notify();
     write_audio_reactive_pref(enabled);
     if let Ok(g) = state.audio_reactive_item.lock() {
         if let Some(item) = g.as_ref() {
@@ -513,7 +563,10 @@ fn refresh_external_skins(app: &AppHandle, activate: Option<String>) -> Vec<Exte
 /// (`FindFirstChangeNotificationW` on Windows, 0% CPU while idle) so adding/updating/removing
 /// skin files or `.active` hot-reloads instantaneously with zero polling overhead.
 fn spawn_skins_watcher(app: AppHandle, last_skins_fp: Arc<Mutex<String>>) {
-    std::thread::spawn(move || {
+    let _ = std::thread::Builder::new()
+        .name("skins-watcher".to_string())
+        .stack_size(512 * 1024)
+        .spawn(move || {
         let initial = skins::skins_fingerprint();
         if let Ok(mut fp) = last_skins_fp.lock() {
             *fp = initial;
@@ -641,11 +694,10 @@ fn position_bottom_right(window: &WebviewWindow) {
 
 #[cfg(windows)]
 fn get_global_cursor_pos() -> Option<(i32, i32)> {
-    use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
     let mut pt = POINT { x: 0, y: 0 };
-    let ok = unsafe { GetCursorPos(&mut pt) };
-    if ok != 0 {
+    if unsafe { GetCursorPos(&mut pt) }.is_ok() {
         Some((pt.x, pt.y))
     } else {
         None
@@ -756,110 +808,131 @@ fn spawn_global_cursor_poller(
     hub: Arc<StateHub>,
     all_desktops: Arc<AtomicBool>,
     window_visible: Arc<AtomicBool>,
+    worker_wake: Arc<WakeSignal>,
 ) {
-    std::thread::spawn(move || {
-        #[cfg(windows)]
-        let desktop_probe = VirtualDesktopProbe::new();
+    let _ = std::thread::Builder::new()
+        .name("cursor-poller".to_string())
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            #[cfg(windows)]
+            let desktop_probe = VirtualDesktopProbe::new();
 
-        let mut last_pt: Option<(i32, i32)> = None;
-        let mut idle_ticks: u32 = 0;
-        let mut desktop_check_ticks: u32 = 0;
-        let mut last_visible_state = true;
-        let mut on_current_desktop = true;
+            let mut last_pt: Option<(i32, i32)> = None;
+            let mut last_win_rect: Option<(i32, i32, u32, u32)> = None;
+            let mut idle_ticks: u32 = 0;
+            let mut desktop_check_ticks: u32 = 0;
+            let mut last_visible_state = true;
+            let mut on_current_desktop = true;
 
-        loop {
-            let state_now = hub.snapshot().state;
-            let sleep_ms = if !last_visible_state {
-                450
-            } else if state_now == "sleeping" && idle_ticks > 6 {
-                200
-            } else if state_now == "drowsy" || idle_ticks > 25 {
-                100
-            } else {
-                33
-            };
-            std::thread::sleep(Duration::from_millis(sleep_ms));
+            loop {
+                let state_code = hub.current_state_code();
+                let sleep_ms = if !last_visible_state {
+                    450
+                } else if state_code == STATE_SLEEPING && idle_ticks > 6 {
+                    200
+                } else if state_code == STATE_DROWSY || idle_ticks > 25 {
+                    100
+                } else {
+                    33
+                };
+                std::thread::sleep(Duration::from_millis(sleep_ms));
 
-            let Some(win) = app.get_webview_window("main") else {
-                continue;
-            };
+                let Some(win) = app.get_webview_window("main") else {
+                    continue;
+                };
 
-            let win_visible = win.is_visible().unwrap_or(true) && !win.is_minimized().unwrap_or(false);
-            desktop_check_ticks = desktop_check_ticks.saturating_add(1);
-            if !all_desktops.load(Ordering::Relaxed) {
-                if !last_visible_state || desktop_check_ticks >= 12 {
-                    desktop_check_ticks = 0;
-                    #[cfg(windows)]
-                    {
-                        on_current_desktop = desktop_probe.is_on_current_desktop(&win);
+                let win_visible = win.is_visible().unwrap_or(true) && !win.is_minimized().unwrap_or(false);
+                desktop_check_ticks = desktop_check_ticks.saturating_add(1);
+                if !all_desktops.load(Ordering::Relaxed) {
+                    if !last_visible_state || desktop_check_ticks >= 12 {
+                        desktop_check_ticks = 0;
+                        #[cfg(windows)]
+                        {
+                            on_current_desktop = desktop_probe.is_on_current_desktop(&win);
+                        }
+                    }
+                } else {
+                    on_current_desktop = true;
+                }
+
+                let effective_visible = win_visible && on_current_desktop;
+                if effective_visible != last_visible_state {
+                    last_visible_state = effective_visible;
+                    window_visible.store(effective_visible, Ordering::Release);
+                    worker_wake.notify();
+                    let _ = win.emit("window:visibility", json!({ "visible": effective_visible }));
+                    if effective_visible {
+                        // Force one fresh cursor hit-test on re-appearing
+                        last_pt = None;
                     }
                 }
-            } else {
-                on_current_desktop = true;
-            }
-
-            let effective_visible = win_visible && on_current_desktop;
-            if effective_visible != last_visible_state {
-                last_visible_state = effective_visible;
-                window_visible.store(effective_visible, Ordering::Relaxed);
-                let _ = win.emit("window:visibility", json!({ "visible": effective_visible }));
-            }
-            if !effective_visible {
-                continue;
-            }
-
-            let Some((gx, gy)) = get_global_cursor_pos() else {
-                continue;
-            };
-            let moved = last_pt != Some((gx, gy));
-            if !moved {
-                idle_ticks = idle_ticks.saturating_add(1);
-                if idle_ticks % 12 != 0 {
+                if !effective_visible {
                     continue;
                 }
-            } else {
-                idle_ticks = 0;
-                last_pt = Some((gx, gy));
+
+                let Some((gx, gy)) = get_global_cursor_pos() else {
+                    continue;
+                };
+                let moved = last_pt != Some((gx, gy));
+                if !moved {
+                    idle_ticks = idle_ticks.saturating_add(1);
+                    if idle_ticks % 12 != 0 {
+                        continue;
+                    }
+                } else {
+                    idle_ticks = 0;
+                    last_pt = Some((gx, gy));
+                }
+
+                let Ok(pos) = win.inner_position() else { continue };
+                let Ok(size) = win.inner_size() else { continue };
+                if size.width == 0 || size.height == 0 {
+                    continue;
+                }
+                let rect = (pos.x, pos.y, size.width, size.height);
+                let rect_changed = last_win_rect != Some(rect);
+                last_win_rect = Some(rect);
+
+                // Skip redundant IPC when neither cursor nor window moved/resized
+                if !moved && !rect_changed {
+                    continue;
+                }
+                if rect_changed {
+                    worker_wake.notify();
+                }
+                let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+
+                let rel_x_phys = (gx - pos.x) as f64;
+                let rel_y_phys = (gy - pos.y) as f64;
+                let w_phys = size.width as f64;
+                let h_phys = size.height as f64;
+
+                let inside = rel_x_phys >= 0.0
+                    && rel_x_phys <= w_phys
+                    && rel_y_phys >= 0.0
+                    && rel_y_phys <= h_phys;
+
+                let cx_phys = w_phys * 0.5;
+                let cy_phys = h_phys * 0.35;
+                let dx_px = rel_x_phys - cx_phys;
+                let dy_px = rel_y_phys - cy_phys;
+                let dist_px = (dx_px * dx_px + dy_px * dy_px).sqrt();
+                let dx_norm = dx_px / (w_phys * 0.5).max(1.0);
+                let dy_norm = dy_px / (h_phys * 0.5).max(1.0);
+
+                let _ = win.emit(
+                    "global-cursor",
+                    GlobalCursorPayload {
+                        client_x: rel_x_phys / scale,
+                        client_y: rel_y_phys / scale,
+                        dx_norm,
+                        dy_norm,
+                        dist_px: dist_px / scale,
+                        inside_window: inside,
+                    },
+                );
             }
-
-            let Ok(pos) = win.inner_position() else { continue };
-            let Ok(size) = win.inner_size() else { continue };
-            if size.width == 0 || size.height == 0 {
-                continue;
-            }
-            let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
-
-            let rel_x_phys = (gx - pos.x) as f64;
-            let rel_y_phys = (gy - pos.y) as f64;
-            let w_phys = size.width as f64;
-            let h_phys = size.height as f64;
-
-            let inside = rel_x_phys >= 0.0
-                && rel_x_phys <= w_phys
-                && rel_y_phys >= 0.0
-                && rel_y_phys <= h_phys;
-
-            let cx_phys = w_phys * 0.5;
-            let cy_phys = h_phys * 0.35;
-            let dx_px = rel_x_phys - cx_phys;
-            let dy_px = rel_y_phys - cy_phys;
-            let dist_px = (dx_px * dx_px + dy_px * dy_px).sqrt();
-            let dx_norm = dx_px / (w_phys * 0.5).max(1.0);
-            let dy_norm = dy_px / (h_phys * 0.5).max(1.0);
-
-            let _ = win.emit(
-                "global-cursor",
-                GlobalCursorPayload {
-                    client_x: rel_x_phys / scale,
-                    client_y: rel_y_phys / scale,
-                    dx_norm,
-                    dy_norm,
-                    dist_px: dist_px / scale,
-                    inside_window: inside,
-                },
-            );
-        }
-    });
+        });
 }
 
 fn emit_tray_cmd(app: &AppHandle, payload: serde_json::Value) {
@@ -884,16 +957,21 @@ pub fn run() {
     let ambient_rim_rgba = Arc::new(Mutex::new([0.48f32, 0.58f32, 0.72f32, 0.24f32]));
     let audio_reactive_enabled = Arc::new(AtomicBool::new(read_audio_reactive_pref()));
     let window_visible = Arc::new(AtomicBool::new(true));
+    let worker_wake = Arc::new(WakeSignal::new());
     let setup_all_desktops = Arc::clone(&all_desktops);
     let setup_ambient_rim = Arc::clone(&ambient_rim_enabled);
     let setup_audio_reactive = Arc::clone(&audio_reactive_enabled);
     let poller_all_desktops = Arc::clone(&all_desktops);
     let poller_visible = Arc::clone(&window_visible);
+    let poller_wake = Arc::clone(&worker_wake);
+    let rim_hub = Arc::clone(&hub);
     let rim_enabled_worker = Arc::clone(&ambient_rim_enabled);
     let rim_visible_worker = Arc::clone(&window_visible);
+    let rim_wake_worker = Arc::clone(&worker_wake);
     let rim_rgba_worker = Arc::clone(&ambient_rim_rgba);
     let audio_enabled_worker = Arc::clone(&audio_reactive_enabled);
     let audio_visible_worker = Arc::clone(&window_visible);
+    let audio_wake_worker = Arc::clone(&worker_wake);
     let poller_hub = Arc::clone(&hub);
     let allow_exit = Arc::new(AtomicBool::new(false));
     let win_allow_exit = Arc::clone(&allow_exit);
@@ -910,6 +988,8 @@ pub fn run() {
             ambient_rim_enabled: Arc::clone(&ambient_rim_enabled),
             ambient_rim_rgba: Arc::clone(&ambient_rim_rgba),
             audio_reactive_enabled: Arc::clone(&audio_reactive_enabled),
+            window_visible: Arc::clone(&window_visible),
+            worker_wake: Arc::clone(&worker_wake),
             allow_exit: Arc::clone(&allow_exit),
             last_skins_fp,
             move_item: Mutex::new(None),
@@ -1180,6 +1260,9 @@ pub fn run() {
                             let _ = win.show();
                             let _ = win.set_always_on_top(true);
                             let _ = win.set_focus();
+                            let st = app.state::<AppState>();
+                            st.window_visible.store(true, Ordering::Release);
+                            st.worker_wake.notify();
                         }
                     }
                 })
@@ -1251,6 +1334,8 @@ pub fn run() {
                             if let Some(win) = app.get_webview_window("main") {
                                 apply_all_desktops_setting(&win, next);
                                 if next {
+                                    st.window_visible.store(true, Ordering::Release);
+                                    st.worker_wake.notify();
                                     let _ = win.emit("window:visibility", json!({ "visible": true }));
                                 }
                             }
@@ -1265,8 +1350,9 @@ pub fn run() {
                         }
                         "toggle_ambient_rim" => {
                             let st = app.state::<AppState>();
-                            let next = !st.ambient_rim_enabled.load(Ordering::Relaxed);
-                            st.ambient_rim_enabled.store(next, Ordering::Relaxed);
+                            let next = !st.ambient_rim_enabled.load(Ordering::Acquire);
+                            st.ambient_rim_enabled.store(next, Ordering::Release);
+                            st.worker_wake.notify();
                             write_ambient_rim_pref(next);
                             if let Ok(g) = st.ambient_rim_item.lock() {
                                 if let Some(item) = g.as_ref() {
@@ -1277,8 +1363,9 @@ pub fn run() {
                         }
                         "toggle_audio_reactive" => {
                             let st = app.state::<AppState>();
-                            let next = !st.audio_reactive_enabled.load(Ordering::Relaxed);
-                            st.audio_reactive_enabled.store(next, Ordering::Relaxed);
+                            let next = !st.audio_reactive_enabled.load(Ordering::Acquire);
+                            st.audio_reactive_enabled.store(next, Ordering::Release);
+                            st.worker_wake.notify();
                             write_audio_reactive_pref(next);
                             if let Ok(g) = st.audio_reactive_item.lock() {
                                 if let Some(item) = g.as_ref() {
@@ -1358,17 +1445,21 @@ pub fn run() {
                 poller_hub,
                 poller_all_desktops,
                 poller_visible,
+                poller_wake,
             );
             ambient_rim::spawn_ambient_rim_sampler(
                 app_handle.clone(),
+                rim_hub,
                 rim_enabled_worker,
                 rim_visible_worker,
+                rim_wake_worker,
                 rim_rgba_worker,
             );
             audio_reactive::spawn_audio_reactive_worker(
                 app_handle.clone(),
                 audio_enabled_worker,
                 audio_visible_worker,
+                audio_wake_worker,
             );
             spawn_skins_watcher(app_handle, watcher_skins_fp);
 
@@ -1391,4 +1482,71 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
+
+    #[test]
+    fn wake_signal_never_misses_wakeup_under_rapid_toggles() {
+        let wake = Arc::new(WakeSignal::new());
+        let active = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let cycles = Arc::new(AtomicUsize::new(0));
+
+        let w = Arc::clone(&wake);
+        let a = Arc::clone(&active);
+        let d = Arc::clone(&done);
+        let c = Arc::clone(&cycles);
+        let worker = std::thread::spawn(move || {
+            loop {
+                w.wait_while_dormant(|| !a.load(Ordering::Acquire) && !d.load(Ordering::Acquire));
+                if d.load(Ordering::Acquire) {
+                    break;
+                }
+                c.fetch_add(1, Ordering::SeqCst);
+                a.store(false, Ordering::Release);
+            }
+        });
+
+        for expected in 1..=60 {
+            active.store(true, Ordering::Release);
+            wake.notify();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while cycles.load(Ordering::SeqCst) < expected {
+                assert!(
+                    Instant::now() < deadline,
+                    "lost wakeup at cycle {expected} (completed={})",
+                    cycles.load(Ordering::SeqCst)
+                );
+                std::thread::yield_now();
+            }
+        }
+
+        done.store(true, Ordering::Release);
+        wake.notify();
+        worker.join().expect("worker should exit cleanly");
+        assert_eq!(cycles.load(Ordering::SeqCst), 60);
+    }
+
+    #[test]
+    fn wake_signal_sleep_interruptible_wakes_promptly() {
+        let wake = Arc::new(WakeSignal::new());
+        let w = Arc::clone(&wake);
+        let start = Instant::now();
+        let handle = std::thread::spawn(move || {
+            w.sleep_interruptible(Duration::from_secs(5));
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        wake.notify();
+        handle.join().expect("sleep should wake early");
+        assert!(
+            start.elapsed() < Duration::from_millis(800),
+            "sleep_interruptible did not wake early: {:?}",
+            start.elapsed()
+        );
+    }
 }
