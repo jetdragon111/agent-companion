@@ -1343,7 +1343,71 @@ function runSuite6PhaseB(manifest) {
   const errArch = eErr.layerMap.get("eyelid_l").pose.deformParams[0];
   assert(errCorner < -0.5 && errArch < 0.05, `[Suite 6] Error expression mismatch: corner=${errCorner.toFixed(3)}, arch=${errArch.toFixed(3)}`);
 
-  return { chestRatio: chestL / Math.max(1e-6, chestR), thighRatio: thighR / Math.max(1e-6, thighL), maxArcErr, vA, vU, vI, doneCorner, doneArch, errCorner };
+  // 4) Phase 7-2: Periodicity-gated tempo-locked audio reactive (music grooves smoothly even at 65% sens; root-led tail; speech stays calm; jaw & head drop untouched)
+  const eAudBase = createMockEngine(manifest);
+  const rAudBase = new MechaSharkRig(eAudBase, manifest, { seed: 16 });
+  const eAudMusic = createMockEngine(manifest);
+  const rAudMusic = new MechaSharkRig(eAudMusic, manifest, { seed: 16 });
+  const eAudSpeech = createMockEngine(manifest);
+  const rAudSpeech = new MechaSharkRig(eAudSpeech, manifest, { seed: 16 });
+  rAudMusic.audioReactiveEnabled = true;
+  rAudMusic.audioSensitivity = 0.65; // Default sensitivity (< 90%) must stay smooth without stuttering
+  rAudSpeech.audioReactiveEnabled = true;
+  rAudSpeech.audioSensitivity = 1.0;
+  let audTorsoMax = 0;
+  let audTailRootMax = 0;
+  let audTailTipMax = 0;
+  let audMusicRootAbsMax = 0;
+  let audMusicTipAbsMax = 0;
+  for (let i = 0; i < 60; i++) {
+    // Simulate punchy bass kicks with quieter gaps between hits
+    const isKick = i % 15 < 4;
+    rAudMusic.setAudioBands(isKick ? 0.85 : 0.28, 0.52, 0.45, isKick ? 0.88 : 0.08, 0.85, 1.0);
+    rAudSpeech.setAudioBands(0.35, 0.80, 0.40, 0.20, 0.10, 0.9);
+    rAudBase.update(1 / 60, 1 / 60);
+    rAudMusic.update(1 / 60, 1 / 60);
+    rAudSpeech.update(1 / 60, 1 / 60);
+    const td = Math.hypot(
+      eAudMusic.layerMap.get("torso_base").pose.tx - eAudBase.layerMap.get("torso_base").pose.tx,
+      eAudMusic.layerMap.get("torso_base").pose.ty - eAudBase.layerMap.get("torso_base").pose.ty
+    );
+    const tailMusicPose = eAudMusic.layerMap.get("tail_back").pose;
+    const tailBasePose = eAudBase.layerMap.get("tail_back").pose;
+    const rootd = Math.abs(tailMusicPose.rot - tailBasePose.rot);
+    const tipd = Math.abs(tailMusicPose.deformParams[2] - tailBasePose.deformParams[2]);
+    if (td > audTorsoMax) audTorsoMax = td;
+    if (rootd > audTailRootMax) audTailRootMax = rootd;
+    if (tipd > audTailTipMax) audTailTipMax = tipd;
+    if (i >= 30) {
+      const rAbs = Math.abs(tailMusicPose.rot);
+      const tAbs = Math.abs(tailMusicPose.deformParams[2]);
+      if (rAbs > audMusicRootAbsMax) audMusicRootAbsMax = rAbs;
+      if (tAbs > audMusicTipAbsMax) audMusicTipAbsMax = tAbs;
+    }
+  }
+  const audTorsoDiff = audTorsoMax;
+  const audTailDiff = audTailRootMax;
+  const audEyeDi = eAudMusic.layerMap.get("eye_iris_l").pose.intensity - eAudBase.layerMap.get("eye_iris_l").pose.intensity;
+  const audHeadDy = Math.abs(eAudMusic.layerMap.get("head_base").pose.ty - eAudBase.layerMap.get("head_base").pose.ty);
+  const audJawDiff = Math.abs(eAudMusic.layerMap.get("jaw_lower").pose.deformParams[0] - eAudBase.layerMap.get("jaw_lower").pose.deformParams[0]);
+  assert(audTorsoDiff > 1.0 && audTailRootMax > 0.025 && audTailTipMax > 0.01 && audEyeDi > 0.08, `[Suite 6] Music rhythm response too weak at 65% sens: torso=${audTorsoDiff.toFixed(3)}, tailRoot=${audTailRootMax.toFixed(4)}, tailTip=${audTailTipMax.toFixed(4)}, eyeDi=${audEyeDi.toFixed(3)}`);
+  assert(audMusicRootAbsMax > audMusicTipAbsMax, `[Suite 6] Tail bob must be root-led (|rot| > |a2|): root=${audMusicRootAbsMax.toFixed(4)}, tip=${audMusicTipAbsMax.toFixed(4)}`);
+  assert(audHeadDy < 0.01, `[Suite 6] Head should not drop independently on bass: headDy=${audHeadDy.toFixed(4)}`);
+  assert(audJawDiff === 0, `[Suite 6] Rhythm-only audio must not move jaw: jawDiff=${audJawDiff}`);
+
+  const speechTorsoDiff = Math.hypot(
+    eAudSpeech.layerMap.get("torso_base").pose.tx - eAudBase.layerMap.get("torso_base").pose.tx,
+    eAudSpeech.layerMap.get("torso_base").pose.ty - eAudBase.layerMap.get("torso_base").pose.ty
+  );
+  const speechTailDiff = Math.abs(
+    eAudSpeech.layerMap.get("tail_back").pose.rot - eAudBase.layerMap.get("tail_back").pose.rot
+  );
+  const speechEyeDi = eAudSpeech.layerMap.get("eye_iris_l").pose.intensity - eAudBase.layerMap.get("eye_iris_l").pose.intensity;
+  const speechJawDiff = Math.abs(eAudSpeech.layerMap.get("jaw_lower").pose.deformParams[0] - eAudBase.layerMap.get("jaw_lower").pose.deformParams[0]);
+  assert(speechTorsoDiff < 0.05 && speechTailDiff < 0.005, `[Suite 6] Non-periodic speech must stay calm: torso=${speechTorsoDiff.toFixed(4)}, tail=${speechTailDiff.toFixed(4)}`);
+  assert(speechEyeDi > 0.05 && speechJawDiff === 0, `[Suite 6] Speech attentive eye pulse/jaw check failed: eyeDi=${speechEyeDi.toFixed(3)}, jawDiff=${speechJawDiff}`);
+
+  return { chestRatio: chestL / Math.max(1e-6, chestR), thighRatio: thighR / Math.max(1e-6, thighL), maxArcErr, vA, vU, vI, doneCorner, doneArch, errCorner, audTorsoDiff, audTailDiff, audEyeDi };
 }
 
 function runSuite7QaMatrix(manifest, meshes, canvasSize) {

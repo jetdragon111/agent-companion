@@ -25,7 +25,7 @@ Get the latest Windows build from [Releases](../../releases):
 | Move / resize window | `Shift + Drag` or `Alt + Drag`; toggle **Unlock Move & Resize** for edge handles |
 | Shortcuts | `H` toggle HUD, `1`-`9` preview states, `Esc` lock move/pan |
 
-Transparent background clicks pass through to underlying windows. Use the HUD gear icon (`⚙`) or the system tray to switch language (`EN` / `한국어`), skins, camera presets, SFX, FPS cap, ambient rim lighting, and virtual desktop visibility.
+Transparent background clicks pass through to underlying windows. Use the HUD gear icon (`⚙`) or the system tray to switch language (`EN` / `한국어`), skins, camera presets, SFX, FPS cap, ambient rim lighting, system audio reactivity, and virtual desktop visibility.
 
 ## Custom Skins
 

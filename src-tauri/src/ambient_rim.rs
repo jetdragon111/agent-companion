@@ -8,10 +8,10 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const SAMPLE_W: i32 = 16;
 const SAMPLE_H: i32 = 16;
-const STRIP_THICKNESS_PX: i32 = 96;
+const STRIP_THICKNESS_PX: i32 = 128;
 const SAMPLE_INTERVAL_MS: u64 = 330; // ~3 Hz
 const IDLE_SLEEP_MS: u64 = 500;
-const EMA_ALPHA: f32 = 0.28;
+const EMA_ALPHA: f32 = 0.24;
 const EMIT_DELTA_THRESHOLD: f32 = 0.008;
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -19,7 +19,7 @@ pub struct AmbientRimPayload {
     pub r: f32,
     pub g: f32,
     pub b: f32,
-    pub lum: f32,
+    pub strength: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +28,11 @@ struct RectPx {
     y: i32,
     w: i32,
     h: i32,
+}
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Compute up to 2 screen strips immediately outside the widget's bounding rect (left/right & top/bottom)
@@ -84,7 +89,6 @@ fn compute_sample_strips(
         strips.push(bottom);
     }
 
-    // Ultimate fallback if window fills entire screen: sample left-side interior band.
     if strips.is_empty() {
         if let Some(fb) = clamp_rect(v_x, v_y, v_x + STRIP_THICKNESS_PX, v_bottom) {
             strips.push(fb);
@@ -93,9 +97,11 @@ fn compute_sample_strips(
     strips
 }
 
-/// Extract chroma-enhanced ambient RGB (0..1) from a BGRA pixel buffer so colorful screens
-/// cast crisp tinted rim highlights while dark/neutral screens remain subtle and non-muddy.
-fn extract_ambient_rgb(bgra: &[u8]) -> Option<[f32; 3]> {
+/// Extract soft chroma-weighted ambient rim color + strength (0..1) from a BGRA buffer.
+/// - Vivid colored screens yield a rich, smooth tinted rim (`strength` up to 1.0).
+/// - Pure white / bright gray screens are heavily attenuated (`strength` ~ 0.14) so they never create a chalky white halo.
+/// - Pure black / very dark screens stay calm with a subtle cool-slate silhouette sheen (`strength` ~ 0.24).
+fn extract_ambient_rim(bgra: &[u8]) -> Option<[f32; 4]> {
     let pixel_count = bgra.len() / 4;
     if pixel_count == 0 {
         return None;
@@ -105,6 +111,7 @@ fn extract_ambient_rgb(bgra: &[u8]) -> Option<[f32; 3]> {
     let mut sum_g = 0.0f64;
     let mut sum_b = 0.0f64;
     let mut sum_w = 0.0f64;
+    let mut sum_lum = 0.0f64;
 
     for chunk in bgra.chunks_exact(4) {
         let b = chunk[0] as f64 / 255.0;
@@ -114,12 +121,13 @@ fn extract_ambient_rgb(bgra: &[u8]) -> Option<[f32; 3]> {
         let min_c = r.min(g).min(b);
         let chroma = max_c - min_c;
         let lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        // Weight vibrant / lit screen pixels slightly higher than pure black letterboxing
-        let w = 0.35 + chroma * 1.85 + lum * 0.45;
+        // Favor colorful pixels strongly over achromatic white/gray backgrounds
+        let w = 0.18 + chroma * 3.2 + (1.0 - (lum - 0.5).abs() * 2.0).max(0.0) * 0.25;
         sum_r += r * w;
         sum_g += g * w;
         sum_b += b * w;
         sum_w += w;
+        sum_lum += lum;
     }
 
     if sum_w <= 1e-6 {
@@ -129,30 +137,48 @@ fn extract_ambient_rgb(bgra: &[u8]) -> Option<[f32; 3]> {
     let mut r = (sum_r / sum_w) as f32;
     let mut g = (sum_g / sum_w) as f32;
     let mut b = (sum_b / sum_w) as f32;
+    let avg_lum = (sum_lum / pixel_count as f64) as f32;
 
-    // Gentle saturation boost (+30%) + dark-floor lift so rim light reads cleanly on dark IDEs
+    let max_c = r.max(g).max(b);
+    let min_c = r.min(g).min(b);
+    let chroma = max_c - min_c;
+    let color_factor = smoothstep(0.05, 0.28, chroma);
+
+    // Gently boost chroma on colored scenes, while keeping white/gray backgrounds from blowing out
     let lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    r = (lum + (r - lum) * 1.30).clamp(0.0, 1.0);
-    g = (lum + (g - lum) * 1.30).clamp(0.0, 1.0);
-    b = (lum + (b - lum) * 1.30).clamp(0.0, 1.0);
+    let sat_boost = 1.0 + color_factor * 0.42;
+    r = (lum + (r - lum) * sat_boost).clamp(0.0, 1.0);
+    g = (lum + (g - lum) * sat_boost).clamp(0.0, 1.0);
+    b = (lum + (b - lum) * sat_boost).clamp(0.0, 1.0);
 
-    let peak = r.max(g).max(b);
-    if peak > 0.02 && peak < 0.42 {
-        let lift = (0.42 / peak).min(2.2);
-        r = (r * lift).clamp(0.0, 1.0);
-        g = (g * lift).clamp(0.0, 1.0);
-        b = (b * lift).clamp(0.0, 1.0);
-    }
+    // Normalize overly bright neutral white down to a soft steel-tint, and lift pure black to calm studio slate
+    let dark_slate = [0.44f32, 0.53f32, 0.66f32];
+    let bright_neutral = [0.68f32, 0.74f32, 0.82f32];
+    let neutral_col = [
+        dark_slate[0] + (bright_neutral[0] - dark_slate[0]) * avg_lum,
+        dark_slate[1] + (bright_neutral[1] - dark_slate[1]) * avg_lum,
+        dark_slate[2] + (bright_neutral[2] - dark_slate[2]) * avg_lum,
+    ];
 
-    Some([r, g, b])
+    r = neutral_col[0] + (r - neutral_col[0]) * color_factor;
+    g = neutral_col[1] + (g - neutral_col[1]) * color_factor;
+    b = neutral_col[2] + (b - neutral_col[2]) * color_factor;
+
+    // Suppress strength on pure white pages (~0.12) while keeping dark (~0.26) & vivid (~0.95) natural
+    let white_suppress = 1.0 - smoothstep(0.72, 0.94, avg_lum) * (1.0 - color_factor) * 0.55;
+    let base_strength = 0.24 * white_suppress;
+    let strength = (base_strength + color_factor * 0.76).clamp(0.10, 1.0);
+
+    Some([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), strength])
 }
 
-fn ema_blend(prev: [f32; 3], target: [f32; 3], alpha: f32) -> [f32; 3] {
+fn ema_blend4(prev: [f32; 4], target: [f32; 4], alpha: f32) -> [f32; 4] {
     let a = alpha.clamp(0.0, 1.0);
     [
         prev[0] + (target[0] - prev[0]) * a,
         prev[1] + (target[1] - prev[1]) * a,
         prev[2] + (target[2] - prev[2]) * a,
+        prev[3] + (target[3] - prev[3]) * a,
     ]
 }
 
@@ -224,7 +250,7 @@ impl Win32RimCapture {
         }
     }
 
-    fn sample_strips(&self, strips: &[RectPx]) -> Option<[f32; 3]> {
+    fn sample_strips(&self, strips: &[RectPx]) -> Option<[f32; 4]> {
         use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC, StretchBlt, SRCCOPY};
 
         if strips.is_empty() {
@@ -235,7 +261,7 @@ impl Win32RimCapture {
             if screen_dc.is_invalid() {
                 return None;
             }
-            let mut accum = [0.0f32; 3];
+            let mut accum = [0.0f32; 4];
             let mut count = 0u32;
             for r in strips {
                 let ok = StretchBlt(
@@ -254,10 +280,11 @@ impl Win32RimCapture {
                 .as_bool();
                 if ok {
                     let slice = std::slice::from_raw_parts(self.bits_ptr, self.byte_len);
-                    if let Some(rgb) = extract_ambient_rgb(slice) {
-                        accum[0] += rgb[0];
-                        accum[1] += rgb[1];
-                        accum[2] += rgb[2];
+                    if let Some(rgba) = extract_ambient_rim(slice) {
+                        accum[0] += rgba[0];
+                        accum[1] += rgba[1];
+                        accum[2] += rgba[2];
+                        accum[3] += rgba[3];
                         count += 1;
                     }
                 }
@@ -267,7 +294,12 @@ impl Win32RimCapture {
                 return None;
             }
             let inv = 1.0 / count as f32;
-            Some([accum[0] * inv, accum[1] * inv, accum[2] * inv])
+            Some([
+                accum[0] * inv,
+                accum[1] * inv,
+                accum[2] * inv,
+                accum[3] * inv,
+            ])
         }
     }
 }
@@ -304,11 +336,11 @@ pub fn spawn_ambient_rim_sampler(
     app: AppHandle,
     enabled: Arc<AtomicBool>,
     window_visible: Arc<AtomicBool>,
-    latest_rgb: Arc<Mutex<[f32; 3]>>,
+    latest_rgba: Arc<Mutex<[f32; 4]>>,
 ) {
     #[cfg(not(windows))]
     {
-        let _ = (app, enabled, window_visible, latest_rgb);
+        let _ = (app, enabled, window_visible, latest_rgba);
         return;
     }
 
@@ -317,8 +349,8 @@ pub fn spawn_ambient_rim_sampler(
         let Some(capture) = Win32RimCapture::new() else {
             return;
         };
-        let mut smoothed = [0.65f32, 0.78f32, 0.92f32];
-        let mut last_emitted = [-1.0f32; 3];
+        let mut smoothed = [0.48f32, 0.58f32, 0.72f32, 0.24f32];
+        let mut last_emitted = [-1.0f32; 4];
         let mut initialized = false;
 
         loop {
@@ -341,31 +373,29 @@ pub fn spawn_ambient_rim_sampler(
                             vw,
                             vh,
                         );
-                        if let Some(raw_rgb) = capture.sample_strips(&strips) {
+                        if let Some(raw) = capture.sample_strips(&strips) {
                             smoothed = if initialized {
-                                ema_blend(smoothed, raw_rgb, EMA_ALPHA)
+                                ema_blend4(smoothed, raw, EMA_ALPHA)
                             } else {
                                 initialized = true;
-                                raw_rgb
+                                raw
                             };
-                            if let Ok(mut g) = latest_rgb.lock() {
+                            if let Ok(mut g) = latest_rgba.lock() {
                                 *g = smoothed;
                             }
                             let diff = (smoothed[0] - last_emitted[0]).abs()
                                 + (smoothed[1] - last_emitted[1]).abs()
-                                + (smoothed[2] - last_emitted[2]).abs();
+                                + (smoothed[2] - last_emitted[2]).abs()
+                                + (smoothed[3] - last_emitted[3]).abs();
                             if diff >= EMIT_DELTA_THRESHOLD {
                                 last_emitted = smoothed;
-                                let lum = 0.299 * smoothed[0]
-                                    + 0.587 * smoothed[1]
-                                    + 0.114 * smoothed[2];
                                 let _ = win.emit(
                                     "ambient:rim",
                                     AmbientRimPayload {
                                         r: smoothed[0],
                                         g: smoothed[1],
                                         b: smoothed[2],
-                                        lum,
+                                        strength: smoothed[3],
                                     },
                                 );
                             }
@@ -385,12 +415,9 @@ mod tests {
 
     #[test]
     fn sample_strips_stay_outside_widget_and_inside_virtual_screen() {
-        // Widget at bottom-right of 1920x1080 monitor
         let strips = compute_sample_strips(1500, 540, 420, 540, 0, 0, 1920, 1080);
         assert_eq!(strips.len(), 2);
-        // Left strip ends strictly left of widget x=1500
         assert!(strips[0].x >= 0 && strips[0].x + strips[0].w <= 1500);
-        // Top strip ends strictly above widget y=540
         assert!(strips[1].y >= 0 && strips[1].y + strips[1].h <= 540);
     }
 
@@ -403,26 +430,26 @@ mod tests {
     }
 
     #[test]
-    fn extract_ambient_rgb_preserves_dominant_hue_within_unit_range() {
-        // Warm orange-amber BGRA buffer
-        let mut buf = Vec::with_capacity(16 * 16 * 4);
+    fn extract_ambient_rim_attenuates_pure_white_and_keeps_vivid_hue() {
+        let mut white_buf = Vec::with_capacity(16 * 16 * 4);
+        let mut orange_buf = Vec::with_capacity(16 * 16 * 4);
         for _ in 0..(16 * 16) {
-            buf.extend_from_slice(&[30u8, 140u8, 240u8, 255u8]);
+            white_buf.extend_from_slice(&[255u8, 255u8, 255u8, 255u8]);
+            orange_buf.extend_from_slice(&[30u8, 140u8, 240u8, 255u8]);
         }
-        let rgb = extract_ambient_rgb(&buf).expect("non-empty buffer");
-        assert!(rgb[0] > rgb[1] && rgb[1] > rgb[2], "expected warm orange hue: {rgb:?}");
-        for c in rgb {
-            assert!((0.0..=1.0).contains(&c), "channel out of [0,1]: {c}");
-        }
+        let white = extract_ambient_rim(&white_buf).expect("white");
+        let orange = extract_ambient_rim(&orange_buf).expect("orange");
+        assert!(white[3] < 0.20, "pure white should be strongly attenuated: {white:?}");
+        assert!(orange[3] > 0.80, "vivid color should stay expressive: {orange:?}");
+        assert!(orange[0] > orange[1] && orange[1] > orange[2], "expected warm orange hue: {orange:?}");
     }
 
     #[test]
     fn ema_blend_moves_monotonically_toward_target() {
-        let start = [0.2, 0.2, 0.2];
-        let target = [0.8, 0.4, 0.1];
-        let step1 = ema_blend(start, target, 0.25);
+        let start = [0.2, 0.2, 0.2, 0.2];
+        let target = [0.8, 0.4, 0.1, 1.0];
+        let step1 = ema_blend4(start, target, 0.25);
         assert!((step1[0] - 0.35).abs() < 1e-5);
-        assert!((step1[1] - 0.25).abs() < 1e-5);
-        assert!((step1[2] - 0.175).abs() < 1e-5);
+        assert!((step1[3] - 0.40).abs() < 1e-5);
     }
 }

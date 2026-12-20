@@ -1,4 +1,5 @@
 mod ambient_rim;
+mod audio_reactive;
 mod bridge;
 pub mod hook;
 mod skins;
@@ -55,11 +56,14 @@ struct AppState {
     all_desktops: Arc<AtomicBool>,
     lang_ko: Arc<AtomicBool>,
     ambient_rim_enabled: Arc<AtomicBool>,
-    ambient_rim_rgb: Arc<Mutex<[f32; 3]>>,
+    ambient_rim_rgba: Arc<Mutex<[f32; 4]>>,
+    audio_reactive_enabled: Arc<AtomicBool>,
     allow_exit: Arc<AtomicBool>,
     last_skins_fp: Arc<Mutex<String>>,
     move_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     all_desktops_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    ambient_rim_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    audio_reactive_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     autostart_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     hook_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     variant_submenu: Mutex<Option<Submenu<tauri::Wry>>>,
@@ -169,38 +173,76 @@ fn write_ambient_rim_pref(enabled: bool) {
     }
 }
 
+fn read_audio_reactive_pref() -> bool {
+    let Some(dir) = app_data_dir() else {
+        return false;
+    };
+    let raw = std::fs::read_to_string(dir.join("audio_reactive.txt")).unwrap_or_default();
+    matches!(raw.trim(), "1" | "true" | "yes")
+}
+
+fn write_audio_reactive_pref(enabled: bool) {
+    if let Some(dir) = app_data_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(
+            dir.join("audio_reactive.txt"),
+            if enabled { "1\n" } else { "0\n" },
+        );
+    }
+}
+
 #[tauri::command]
 fn set_ambient_rim(state: State<'_, AppState>, enabled: bool) -> ambient_rim::AmbientRimPayload {
     state.ambient_rim_enabled.store(enabled, Ordering::Relaxed);
     write_ambient_rim_pref(enabled);
-    let rgb = state
-        .ambient_rim_rgb
+    if let Ok(g) = state.ambient_rim_item.lock() {
+        if let Some(item) = g.as_ref() {
+            let _ = item.set_checked(enabled);
+        }
+    }
+    let rgba = state
+        .ambient_rim_rgba
         .lock()
         .map(|g| *g)
-        .unwrap_or([0.65, 0.78, 0.92]);
-    let lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+        .unwrap_or([0.48, 0.58, 0.72, 0.24]);
     ambient_rim::AmbientRimPayload {
-        r: rgb[0],
-        g: rgb[1],
-        b: rgb[2],
-        lum,
+        r: rgba[0],
+        g: rgba[1],
+        b: rgba[2],
+        strength: rgba[3],
     }
 }
 
 #[tauri::command]
 fn get_ambient_rim(state: State<'_, AppState>) -> ambient_rim::AmbientRimPayload {
-    let rgb = state
-        .ambient_rim_rgb
+    let rgba = state
+        .ambient_rim_rgba
         .lock()
         .map(|g| *g)
-        .unwrap_or([0.65, 0.78, 0.92]);
-    let lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+        .unwrap_or([0.48, 0.58, 0.72, 0.24]);
     ambient_rim::AmbientRimPayload {
-        r: rgb[0],
-        g: rgb[1],
-        b: rgb[2],
-        lum,
+        r: rgba[0],
+        g: rgba[1],
+        b: rgba[2],
+        strength: rgba[3],
     }
+}
+
+#[tauri::command]
+fn set_audio_reactive(state: State<'_, AppState>, enabled: bool) -> bool {
+    state.audio_reactive_enabled.store(enabled, Ordering::Relaxed);
+    write_audio_reactive_pref(enabled);
+    if let Ok(g) = state.audio_reactive_item.lock() {
+        if let Some(item) = g.as_ref() {
+            let _ = item.set_checked(enabled);
+        }
+    }
+    enabled
+}
+
+#[tauri::command]
+fn get_audio_reactive(state: State<'_, AppState>) -> bool {
+    state.audio_reactive_enabled.load(Ordering::Relaxed)
 }
 
 #[tauri::command]
@@ -839,14 +881,19 @@ pub fn run() {
     let all_desktops = Arc::new(AtomicBool::new(read_all_desktops_pref()));
     let lang_ko = Arc::new(AtomicBool::new(read_lang_ko_pref()));
     let ambient_rim_enabled = Arc::new(AtomicBool::new(read_ambient_rim_pref()));
-    let ambient_rim_rgb = Arc::new(Mutex::new([0.65f32, 0.78f32, 0.92f32]));
+    let ambient_rim_rgba = Arc::new(Mutex::new([0.48f32, 0.58f32, 0.72f32, 0.24f32]));
+    let audio_reactive_enabled = Arc::new(AtomicBool::new(read_audio_reactive_pref()));
     let window_visible = Arc::new(AtomicBool::new(true));
     let setup_all_desktops = Arc::clone(&all_desktops);
+    let setup_ambient_rim = Arc::clone(&ambient_rim_enabled);
+    let setup_audio_reactive = Arc::clone(&audio_reactive_enabled);
     let poller_all_desktops = Arc::clone(&all_desktops);
     let poller_visible = Arc::clone(&window_visible);
     let rim_enabled_worker = Arc::clone(&ambient_rim_enabled);
     let rim_visible_worker = Arc::clone(&window_visible);
-    let rim_rgb_worker = Arc::clone(&ambient_rim_rgb);
+    let rim_rgba_worker = Arc::clone(&ambient_rim_rgba);
+    let audio_enabled_worker = Arc::clone(&audio_reactive_enabled);
+    let audio_visible_worker = Arc::clone(&window_visible);
     let poller_hub = Arc::clone(&hub);
     let allow_exit = Arc::new(AtomicBool::new(false));
     let win_allow_exit = Arc::clone(&allow_exit);
@@ -861,11 +908,14 @@ pub fn run() {
             all_desktops: Arc::clone(&all_desktops),
             lang_ko: Arc::clone(&lang_ko),
             ambient_rim_enabled: Arc::clone(&ambient_rim_enabled),
-            ambient_rim_rgb: Arc::clone(&ambient_rim_rgb),
+            ambient_rim_rgba: Arc::clone(&ambient_rim_rgba),
+            audio_reactive_enabled: Arc::clone(&audio_reactive_enabled),
             allow_exit: Arc::clone(&allow_exit),
             last_skins_fp,
             move_item: Mutex::new(None),
             all_desktops_item: Mutex::new(None),
+            ambient_rim_item: Mutex::new(None),
+            audio_reactive_item: Mutex::new(None),
             autostart_item: Mutex::new(None),
             hook_item: Mutex::new(None),
             variant_submenu: Mutex::new(None),
@@ -909,6 +959,8 @@ pub fn run() {
             set_language,
             set_ambient_rim,
             get_ambient_rim,
+            set_audio_reactive,
+            get_audio_reactive,
             log_frontend_event,
             quit_app
         ])
@@ -1017,6 +1069,22 @@ pub fn run() {
                 init_all_desktops,
                 None::<&str>,
             )?;
+            let ambient_rim_item = CheckMenuItem::with_id(
+                app,
+                "toggle_ambient_rim",
+                "Ambient Rim Light",
+                true,
+                setup_ambient_rim.load(Ordering::Relaxed),
+                None::<&str>,
+            )?;
+            let audio_reactive_item = CheckMenuItem::with_id(
+                app,
+                "toggle_audio_reactive",
+                "Audio Reactive",
+                true,
+                setup_audio_reactive.load(Ordering::Relaxed),
+                None::<&str>,
+            )?;
 
             let autostart_item = CheckMenuItem::with_id(
                 app,
@@ -1044,6 +1112,12 @@ pub fn run() {
                 }
                 if let Ok(mut g) = st.all_desktops_item.lock() {
                     *g = Some(all_desktops_item.clone());
+                }
+                if let Ok(mut g) = st.ambient_rim_item.lock() {
+                    *g = Some(ambient_rim_item.clone());
+                }
+                if let Ok(mut g) = st.audio_reactive_item.lock() {
+                    *g = Some(audio_reactive_item.clone());
                 }
                 if let Ok(mut g) = st.autostart_item.lock() {
                     *g = Some(autostart_item.clone());
@@ -1075,6 +1149,8 @@ pub fn run() {
                     &toggle_hud,
                     &move_item,
                     &all_desktops_item,
+                    &ambient_rim_item,
+                    &audio_reactive_item,
                     &reset_pos,
                     &sep2,
                     &autostart_item,
@@ -1187,6 +1263,30 @@ pub fn run() {
                             };
                             emit_tray_cmd(app, json!({"type": "notify", "text": msg}));
                         }
+                        "toggle_ambient_rim" => {
+                            let st = app.state::<AppState>();
+                            let next = !st.ambient_rim_enabled.load(Ordering::Relaxed);
+                            st.ambient_rim_enabled.store(next, Ordering::Relaxed);
+                            write_ambient_rim_pref(next);
+                            if let Ok(g) = st.ambient_rim_item.lock() {
+                                if let Some(item) = g.as_ref() {
+                                    let _ = item.set_checked(next);
+                                }
+                            }
+                            emit_tray_cmd(app, json!({"type": "ambient_rim", "value": next}));
+                        }
+                        "toggle_audio_reactive" => {
+                            let st = app.state::<AppState>();
+                            let next = !st.audio_reactive_enabled.load(Ordering::Relaxed);
+                            st.audio_reactive_enabled.store(next, Ordering::Relaxed);
+                            write_audio_reactive_pref(next);
+                            if let Ok(g) = st.audio_reactive_item.lock() {
+                                if let Some(item) = g.as_ref() {
+                                    let _ = item.set_checked(next);
+                                }
+                            }
+                            emit_tray_cmd(app, json!({"type": "audio_reactive", "value": next}));
+                        }
                         "reset_pos" => {
                             if let Some(win) = app.get_webview_window("main") {
                                 let _ = win.set_size(Size::Logical(LogicalSize::new(420.0, 540.0)));
@@ -1263,7 +1363,12 @@ pub fn run() {
                 app_handle.clone(),
                 rim_enabled_worker,
                 rim_visible_worker,
-                rim_rgb_worker,
+                rim_rgba_worker,
+            );
+            audio_reactive::spawn_audio_reactive_worker(
+                app_handle.clone(),
+                audio_enabled_worker,
+                audio_visible_worker,
             );
             spawn_skins_watcher(app_handle, watcher_skins_fp);
 

@@ -226,6 +226,23 @@ export class MechaSharkRig {
     this.externalAudioAmp = null;
     this.speechViseme = { jaw: 0, width: 0, timer: 0 };
 
+    // Phase 7-2: WASAPI Loopback rhythm-only audio reactivity (default OFF; never moves jaw)
+    this.audioReactiveEnabled = false;
+    this.audioSensitivity = 0.65;
+    this.audioEnergy = { bass: 0, mid: 0, high: 0, beat: 0, rhythm: 0, tempoHz: 0.9, timer: 0 };
+    this._smoothAudioBass = 0;
+    this._smoothAudioMid = 0;
+    this._smoothAudioHigh = 0;
+    this._smoothAudioBeat = 0;
+    this._smoothAudioRhythm = 0;
+    this._smoothAudioTempoHz = 0.9;
+    this._smoothMusicPresence = 0;
+    this._smoothAudioGroove = 0;
+    this._audioGroovePhase = 0;
+    this._audioTailBob = 0;
+    this._audioBeatCooldown = 0;
+    this._audioBeatSign = 1;
+
     // Manual override controls from Test UI (null = automatic)
     this.overrides = {
       gazeX: null,
@@ -411,6 +428,43 @@ export class MechaSharkRig {
     this.speechViseme.jaw = jaw;
     this.speechViseme.width = width;
     this.speechViseme.timer = 0.24;
+  }
+
+  /**
+   * Receive 3-band system audio energy + periodicity confidence & calm visual tempo from WASAPI loopback.
+   * - Rhythmic music (`rhythm` high): calm tempo-locked half-bar upper-body sway, passive head follow tilt,
+   *   beat-paired tail bob, dorsal fin perk, and eye glow pulse.
+   * - Speech / non-periodic audio (`rhythm` low): calm attentive listening (subtle eye glow & tiny tilt only).
+   * - Strictly leaves jaw untouched.
+   */
+  setAudioBands(bass = 0, mid = 0, high = 0, beat = 0, rhythm = 0, tempoHz = 0.9) {
+    const b = clamp(Number(bass) || 0, 0, 1);
+    const m = clamp(Number(mid) || 0, 0, 1);
+    const h = clamp(Number(high) || 0, 0, 1);
+    const bt = clamp(Number(beat) || 0, 0, 1);
+    const r = clamp(Number(rhythm) || 0, 0, 1);
+    const thz = clamp(Number(tempoHz) || 0.9, 0.55, 1.20);
+    this.audioEnergy.bass = b;
+    this.audioEnergy.mid = m;
+    this.audioEnergy.high = h;
+    this.audioEnergy.beat = bt;
+    this.audioEnergy.rhythm = r;
+    this.audioEnergy.tempoHz = thz;
+    this.audioEnergy.timer = b + m + h + bt > 0.005 ? 0.35 : 0;
+
+    const allowed =
+      this.audioReactiveEnabled &&
+      this.stateName !== "sleeping" &&
+      this.stateName !== "error";
+    if (allowed && r > 0.35 && bt > 0.36 && this._audioBeatCooldown <= 0) {
+      const stateScale = this.stateName === "drowsy" || this.stateName === "thinking" ? 0.4 : 1.0;
+      const sens = clamp(this.audioSensitivity, 0, 1.5) * stateScale;
+      const sign = this._audioBeatSign;
+      this._audioBeatSign = -sign;
+      this._audioBeatCooldown = 0.38;
+      // Gentle dorsal fin perk on rhythmic musical beats only
+      this.springs.dorsalFin.impulse(bt * r * 0.14 * sens * sign);
+    }
   }
 
   _wakeFromDrowsy(triggerStartle = true, transitionToIdle = true) {
@@ -1153,6 +1207,8 @@ export class MechaSharkRig {
     this._patSfxCooldown = Math.max(0, this._patSfxCooldown - safeDt);
     this._rubSfxCooldown = Math.max(0, this._rubSfxCooldown - safeDt);
     this._respondingSfxCooldown = Math.max(0, this._respondingSfxCooldown - realDt);
+    this._audioBeatCooldown = Math.max(0, this._audioBeatCooldown - safeDt);
+    this.audioEnergy.timer = Math.max(0, this.audioEnergy.timer - safeDt);
 
     // 1. Update wall-clock companion timers & hidden meters (immune to background/30fps throttling)
     this.advanceWallClock(realDt);
@@ -1232,6 +1288,86 @@ export class MechaSharkRig {
 
     const physStr = this.overrides.physicsStrength;
     const happyBoost = smoothstep(50, 95, this._happiness); // 0..1 warm liveliness bonus
+
+    // Smooth rhythm-only WASAPI audio bands (0 when disabled, silent, sleeping, or error)
+    const audioActive =
+      this.audioReactiveEnabled &&
+      this.stateName !== "sleeping" &&
+      this.stateName !== "error" &&
+      this.audioEnergy.timer > 0;
+    const audioStateScale =
+      this.stateName === "drowsy" || this.stateName === "thinking" ? 0.35 : 1.0;
+    const audioGate = audioActive
+      ? smoothstep(0, 0.12, this.audioEnergy.timer) * clamp(this.audioSensitivity, 0, 1.5) * audioStateScale
+      : 0.0;
+    const kAudioUp = 1 - Math.exp(-16.0 * safeDt);
+    const kAudioDn = 1 - Math.exp(-6.5 * safeDt);
+    const smoothBand = (cur, tgt) => lerp(cur, tgt, tgt > cur ? kAudioUp : kAudioDn);
+    this._smoothAudioBass = smoothBand(this._smoothAudioBass, this.audioEnergy.bass * audioGate);
+    this._smoothAudioMid = smoothBand(this._smoothAudioMid, this.audioEnergy.mid * audioGate);
+    this._smoothAudioHigh = smoothBand(this._smoothAudioHigh, this.audioEnergy.high * audioGate);
+    this._smoothAudioBeat = smoothBand(this._smoothAudioBeat, this.audioEnergy.beat * audioGate);
+
+    // Smooth periodicity confidence & tempo-locked music groove vs calm speech listening
+    const targetRhythm = audioActive ? this.audioEnergy.rhythm : 0.0;
+    this._smoothAudioRhythm = lerp(
+      this._smoothAudioRhythm,
+      targetRhythm,
+      1 - Math.exp(-(targetRhythm > this._smoothAudioRhythm ? 2.6 : 2.2) * safeDt)
+    );
+    const rhythmConf = smoothstep(0.18, 0.68, this._smoothAudioRhythm);
+
+    const targetTempoHz = clamp(this.audioEnergy.tempoHz || 0.9, 0.55, 1.20);
+    this._smoothAudioTempoHz = lerp(
+      this._smoothAudioTempoHz,
+      targetTempoHz,
+      1 - Math.exp(-2.0 * safeDt)
+    );
+
+    // Sensitivity-independent sustained musical presence (prevents tail/groove dropout between beats at <= 90% sensitivity)
+    const rawPresence = audioActive
+      ? clamp((this.audioEnergy.bass * 0.65 + this.audioEnergy.mid * 0.35) * rhythmConf, 0, 1.0)
+      : 0.0;
+    this._smoothMusicPresence = lerp(
+      this._smoothMusicPresence,
+      rawPresence,
+      1 - Math.exp(-(rawPresence > this._smoothMusicPresence ? 3.2 : 1.15) * safeDt)
+    );
+    const musicPresence = this._smoothMusicPresence;
+
+    // Apply user sensitivity ONCE cleanly (never squared across blend * amplitude)
+    const rawMusicGroove = clamp(musicPresence * audioGate, 0, 1.35);
+    this._smoothAudioGroove = lerp(
+      this._smoothAudioGroove,
+      rawMusicGroove,
+      1 - Math.exp(-(rawMusicGroove > this._smoothAudioGroove ? 3.0 : 1.4) * safeDt)
+    );
+    const musicGroove = this._smoothAudioGroove;
+    if (musicPresence > 0.01 && audioGate > 0.001) {
+      // Calm half-beat cycle (0.55..1.20 Hz: left on odd beat, right on even beat — never pauses mid-song)
+      this._audioGroovePhase += safeDt * this._smoothAudioTempoHz * Math.PI * 2;
+    }
+
+    // Continuous sustained tail music envelope (slow musical release so bass gaps never stutter mid-swing)
+    const tailBobTarget = clamp(
+      musicPresence * audioGate * (0.86 + this.audioEnergy.bass * 0.18),
+      0,
+      1.35
+    );
+    this._audioTailBob = lerp(
+      this._audioTailBob,
+      tailBobTarget,
+      1 - Math.exp(-(tailBobTarget > this._audioTailBob ? 3.6 : 1.35) * safeDt)
+    );
+
+    const audioMid = this._smoothAudioMid;
+    const audioHigh = this._smoothAudioHigh;
+    const audioBeat = this._smoothAudioBeat;
+    const speechAttend = clamp(audioMid * (1.0 - rhythmConf), 0, 1.0);
+    // Upper body sways once per 4-beat bar (0.5 * tempoHz = 0.28..0.60 Hz); gentle bob at 1.0 * tempoHz
+    const grooveSway = Math.sin(this._audioGroovePhase * 0.5) * musicGroove;
+    const grooveBob = (Math.sin(this._audioGroovePhase - Math.PI * 0.5) * 0.5 + 0.5) * musicGroove;
+    const grooveHeadFollow = Math.sin(this._audioGroovePhase * 0.5 - 0.38) * musicGroove;
 
     // 3. Continuous phases
     const effBreathSpeed = lerp(s.breathSpeed, 0.22, this.sleepyFactor);
@@ -1341,7 +1477,12 @@ export class MechaSharkRig {
     else if (this.stateName === "sleeping") chestPuffGoal = -0.24;
     else if (this.stateName === "drowsy") chestPuffGoal = -0.14;
 
-    let tiltBase = s.headTiltBias + Math.sin(this.time * 0.7) * 0.012;
+    // Head follows the smooth upper-body groove subtly (music) or tilts gently while listening (speech)
+    let tiltBase =
+      s.headTiltBias +
+      Math.sin(this.time * 0.7) * 0.012 +
+      grooveHeadFollow * 0.032 +
+      Math.sin(this.time * 0.55) * 0.014 * speechAttend;
     let tiltHeadXGain = 0.082;
     if (this.stateName === "thinking") {
       // Heavy slow strain sway
@@ -1363,15 +1504,27 @@ export class MechaSharkRig {
     }
     const tiltOverride = this.overrides.headTilt !== null;
 
-    // Hybrid tail motion: smooth weighted armored-shark arc for base wag (gentle phase lag),
-    // layered with 3-segment damped spring whip follow-through on poke/rub/state impulses.
-    const wagScale = s.tailWagAmp * (1.0 + happyBoost * 0.18);
-    const wagSlow = Math.sin(this.tailPhase * 0.5 + 0.7) * 0.022 * s.tailWagAmp;
-    const tailActive0 = Math.sin(this.tailPhase) * 0.042 * wagScale + wagSlow * 0.35;
-    const tailActive1 = Math.sin(this.tailPhase - 0.24) * 0.082 * wagScale + wagSlow * 0.70;
-    const tailActive2 = Math.sin(this.tailPhase - 0.52) * 0.112 * wagScale + wagSlow;
+    // Hybrid tail motion:
+    //  - Normal / speech: smooth root-led armored-shark arc for calm idle wag + 3-segment FK touch follow-through.
+    //  - Rhythmic music: root-led continuous beat-paired bob (sensitivity-independent blend; ~15% tighter arc,
+    //    progressive follow-through lag so root pivots cleanly without middle LBS squash/stretch!).
+    const audioTailBlend = smoothstep(0.08, 0.28, musicPresence) * smoothstep(0.0, 0.05, audioGate);
+    const idleTailKeep = 1.0 - audioTailBlend * 0.80;
+    const wagScale = s.tailWagAmp * (1.0 + happyBoost * 0.18) * idleTailKeep;
+    const wagSlow = Math.sin(this.tailPhase * 0.5 + 0.7) * 0.020 * s.tailWagAmp * idleTailKeep;
+    // Root-led tempo-locked bass bob: root carries main swing, mid/tip add gentle lagging follow-through
+    const bassAmp = this._audioTailBob * audioTailBlend;
+    const bassWave0 = Math.sin(this._audioGroovePhase);
+    const bassWave1 = Math.sin(this._audioGroovePhase - 0.32);
+    const bassWave2 = Math.sin(this._audioGroovePhase - 0.64);
+    const tailActive0 =
+      Math.sin(this.tailPhase) * 0.044 * wagScale + wagSlow * 0.45 + bassAmp * (0.090 * bassWave0 - 0.012);
+    const tailActive1 =
+      Math.sin(this.tailPhase - 0.28) * 0.062 * wagScale + wagSlow * 0.55 + bassAmp * (0.052 * bassWave1 - 0.007);
+    const tailActive2 =
+      Math.sin(this.tailPhase - 0.58) * 0.078 * wagScale + wagSlow * 0.65 + bassAmp * (0.040 * bassWave2 - 0.005);
 
-    // Arm posture: relaxed proud posture on `done` (tucked slightly closer to torso, not splayed wide)
+    // Arm posture: relaxed proud posture on `done` + subtle smooth upper-body groove follow (+15% upper-body balance)
     const armStateBias =
       this.stateName === "done"
         ? 0.032
@@ -1380,8 +1533,8 @@ export class MechaSharkRig {
         : this.stateName === "working"
         ? -0.012
         : 0.0;
-    const armLBase = -breath * 0.022 - armStateBias + bodySway * 0.010;
-    const armRBase = breath * 0.022 + armStateBias + bodySway * 0.010;
+    const armLBase = -breath * 0.022 - armStateBias + bodySway * 0.010 - grooveBob * 0.019 + grooveSway * 0.014;
+    const armRBase = breath * 0.022 + armStateBias + bodySway * 0.010 + grooveBob * 0.019 + grooveSway * 0.014;
 
     // 6. Blink, Smile Eyelid Arch, & Pseudo-Viseme Jaw/Mouth targets (P2-7)
     const reactSquint = reactBrowStrength * this.reaction.squintDelta;
@@ -1572,8 +1725,11 @@ export class MechaSharkRig {
     const thighRSX = clamp(sp.thighRSoftX.x * physStr, -16, 16);
     const thighRSY = clamp(sp.thighRSoftY.x * physStr, -15, 16);
 
-    // 8. Eye glow pulse, speech-reactive boost, done flash & error optic glitch
+    // 8. Eye glow pulse, speech-reactive boost, rhythm/listening audio pulse & error optic glitch
     let pulse = 1.0 + Math.sin(this.time * s.eyePulseSpeed * Math.PI * 2) * s.eyePulseAmp;
+    if (audioGate > 0.001) {
+      pulse *= 1.0 + audioMid * 0.18 + audioHigh * 0.14 + audioBeat * 0.22 * rhythmConf;
+    }
     let glitchX = 0;
     if (this.stateName === "responding") {
       // Speech-reactive eye glow pulsing cleanly with speech jaw amplitude!
@@ -1627,7 +1783,9 @@ export class MechaSharkRig {
     this._smoothArmLiftY = lerp(this._smoothArmLiftY, armLiftTarget, kPosture);
 
     const finLiftTarget =
-      this.stateName === "done" ? -5.0 : this.stateName === "waiting" ? -3.5 : 0;
+      (this.stateName === "done" ? -5.0 : this.stateName === "waiting" ? -3.5 : 0) -
+      grooveBob * 4.0 -
+      audioHigh * 2.0 * rhythmConf;
     this._smoothFinLiftY = lerp(this._smoothFinLiftY, finLiftTarget, kPosture);
 
     // Proud double-nod beat on `done` entry (0..1.05s) + smooth state nod/droop targets
@@ -1653,12 +1811,13 @@ export class MechaSharkRig {
         : 0;
     this._smoothNodY = lerp(this._smoothNodY, nodTarget, kPosture);
 
-    // Root: legs_base (feet grounded; upper pelvic overlap + independent L/R thigh soft physics)
-    const hipSwayPx = bodySway * 7.5 + headX * 5.0 + shakeX * 0.35;
-    const crouchPx = breathSigned * 2.2 + this._smoothCrouch;
+    // Root: legs_base (feet grounded; upper pelvic overlap + calm tempo-locked musical groove, +15% upper-body balance)
+    const hipSwayPx = bodySway * 7.5 + headX * 5.0 + shakeX * 0.35 + grooveSway * 7.6;
+    const crouchPx = breathSigned * 2.2 + this._smoothCrouch + grooveBob * 4.7;
     const torsoLean =
       bodySway * 0.011 +
       headX * 0.016 +
+      grooveSway * 0.013 +
       (this.stateName === "working" ? Math.sin(this.time * 2.6) * 0.006 : 0);
 
     // Update finite-difference torso kinematics for reverse-acceleration injection on subsequent frames
@@ -1690,11 +1849,11 @@ export class MechaSharkRig {
       p.softImpulse = getPokeVec("legs_base");
     });
 
-    // Tail: hybrid smooth armored arc for base wag + 3-segment FK touch follow-through
+    // Tail: root-led hybrid armored arc for base wag & music bob + 3-segment FK touch follow-through
     set("tail_back", (p) => {
       p.tx = hipSwayPx;
       p.ty = crouchPx;
-      p.rot = tailA0 * 0.55;
+      p.rot = tailA0 * 0.85;
       p.deformParams = [tailA0, tailA1, tailA2, 0];
     });
 
@@ -1741,7 +1900,7 @@ export class MechaSharkRig {
       p.softImpulse = getPokeVec("arm_right");
     });
 
-    // Head base & neck collar: sync upper collar tip follow to exact head translation & tilt so no gap opens
+    // Head base & neck collar: head follows upper body naturally without dropping abruptly on bass kicks
     const parallaxX = headX * 16.0;
     const parallaxY = headY * 9.5;
     const headTx = clamp(parallaxX * 0.52, -9.5, 9.5) + shakeX * 0.65;

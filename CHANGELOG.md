@@ -13,9 +13,10 @@ All notable changes to Mecha-Shark Companion are documented in this file.
 - Added zero-dependency shader pseudo-visemes on `jaw_open` (`uDeformParams.zw` for mouth width and corner lift) driven by Korean/English bubble typewriter vowels with automatic fallback, plus a subtle `4x4` `eyelid_curve` smile arch on `done` and petting.
 - Added automated CPU mesh signed-area inversion, socket-seam weld, determinism, eye-bleed, and 27-pose matrix QA (`scripts/qa_mesh_deform.mjs`), plus an opt-in `?debugSeams=1` live socket/seam overlay and `captureQaMatrix` console API.
 
-### Ambient Screen-Edge Rim Lighting & HUD Fixes
-- Added lightweight Windows ambient screen-edge rim lighting (`src-tauri/src/ambient_rim.rs`): samples surrounding desktop strips into a reusable 1 KB `16x16` DIB at ~3 Hz (sleeping at 0% CPU when disabled or hidden) and streams EMA-smoothed RGB via Tauri IPC into `uRimColor` / `uRimIntensity` on non-emissive metallic armor silhouettes, with a Studio Graphite toggle and intensity slider inside **Backdrop & Performance**.
-- Fixed small-window HUD panel clipping when expanding collapsed accordion sections by preventing flex-shrinking on `.panel-scroll` children (`min-height: 0`, `flex-shrink: 0`) and scrolling newly opened accordions into view.
+### Phase 7: Ambient Rim Lighting, WASAPI Audio Reactive & HUD Updates
+- Added lightweight Windows ambient screen-edge rim lighting (`src-tauri/src/ambient_rim.rs`): samples surrounding desktop strips into a reusable 1 KB `16x16` DIB at ~3 Hz (sleeping at 0% CPU when disabled or hidden) with chroma-weighted strength so neutral white backgrounds avoid chalky washout while vivid colors softly tint non-emissive silhouettes via a wide 2-ring shader rim (`14px` on face parts, `34px` on torso/limbs/tail).
+- Added opt-in Windows WASAPI loopback audio reactivity (`src-tauri/src/audio_reactive.rs`, default OFF, 0% CPU when disabled, hidden, or silent): runs a zero-FFT 3-band IIR crossover + 128-sample onset autocorrelation (`60-150 BPM`) to separate rhythmic music from irregular speech and lock onto a calm visual tempo. Rhythmic music drives a smooth half-bar upper-body groove, passive head follow tilt, root-led continuous tail bobbing, dorsal fin perk, and eye glow pulse, while speech stays calm with subtle attentive eye shimmer and tilt (leaving `jaw_lower` untouched).
+- Added a dedicated **Reactivity** (`반응`) HUD accordion section and synchronized System Tray checkboxes for **Ambient Rim Light** and **Audio Reactive**, and fixed small-window HUD accordion clipping (`min-height: 0`, `flex-shrink: 0`, auto scroll-into-view).
 
 ## v1.2.2
 

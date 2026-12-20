@@ -250,7 +250,8 @@ uniform vec4  uPatternBounds;     // (minX, minY, maxX, maxY) in master canvas p
 uniform float uGroinPatternScale; // 1.0 for standard, lower (~0.42) for non-standard variations on groin
 uniform float uHipSeamFeather;    // 1.0 on torso_base to smoothly blend lower lateral hip-armor cut into legs_base
 uniform vec3  uRimColor;          // Ambient screen-edge rim light RGB (0..1)
-uniform float uRimIntensity;      // 0..1 user rim intensity (0 when disabled or on emissive eyes)
+uniform float uRimIntensity;      // 0..1 effective rim strength (scaled per layer; 0 on emissive eyes)
+uniform float uRimRadius;         // Per-layer rim feather radius in canonical px (tighter on face, wider on body)
 
 out vec4 outColor;
 
@@ -453,29 +454,31 @@ void main() {
   }
 
   if (uRimIntensity > 0.002 && uIsBloom == 0) {
-    // Ambient screen-edge rim lighting weighted toward metallic armor silhouettes & top-left desktop light
+    // Wide soft color-tinted ambient rim balanced across face (tighter/subtler) and body/limbs (broader/even)
     float rimLod = clamp(log2(max(pxFootprint, 1.0)), 0.0, 2.5);
-    vec2 stepUv = 7.5 * uTexelSize;
-    float aL  = textureLod(uTex, vTexCoord + vec2(-1.0,  0.0) * stepUv, rimLod).a;
-    float aTL = textureLod(uTex, vTexCoord + vec2(-0.7071, -0.7071) * stepUv, rimLod).a;
-    float aT  = textureLod(uTex, vTexCoord + vec2( 0.0, -1.0) * stepUv, rimLod).a;
-    float aTR = textureLod(uTex, vTexCoord + vec2( 0.7071, -0.7071) * stepUv, rimLod).a;
-    float aR  = textureLod(uTex, vTexCoord + vec2( 1.0,  0.0) * stepUv, rimLod).a;
-    float rimEdge = clamp(
-      max(0.0, tex.a - aL) * 0.95 +
-      max(0.0, tex.a - aTL) * 1.05 +
-      max(0.0, tex.a - aT) * 0.85 +
-      max(0.0, tex.a - aTR) * 0.60 +
-      max(0.0, tex.a - aR) * 0.45,
-      0.0,
-      1.0
-    );
-    rimEdge = smoothstep(0.08, 0.72, rimEdge);
-    float armorWeight = 1.0 - muscleToneWeight(tex.rgb) * 0.65;
+    vec2 r1 = (uRimRadius * 0.48) * uTexelSize;
+    vec2 r2 = uRimRadius * uTexelSize;
+    float nearEdge =
+      max(0.0, tex.a - textureLod(uTex, vTexCoord + vec2(-1.0,  0.0) * r1, rimLod).a) * 0.90 +
+      max(0.0, tex.a - textureLod(uTex, vTexCoord + vec2(-0.7071, -0.7071) * r1, rimLod).a) * 1.00 +
+      max(0.0, tex.a - textureLod(uTex, vTexCoord + vec2( 0.0, -1.0) * r1, rimLod).a) * 0.85 +
+      max(0.0, tex.a - textureLod(uTex, vTexCoord + vec2( 0.7071, -0.7071) * r1, rimLod).a) * 0.70 +
+      max(0.0, tex.a - textureLod(uTex, vTexCoord + vec2( 1.0,  0.0) * r1, rimLod).a) * 0.55;
+    float wideEdge =
+      max(0.0, tex.a - textureLod(uTex, vTexCoord + vec2(-1.0,  0.0) * r2, rimLod).a) * 0.90 +
+      max(0.0, tex.a - textureLod(uTex, vTexCoord + vec2(-0.7071, -0.7071) * r2, rimLod).a) * 1.00 +
+      max(0.0, tex.a - textureLod(uTex, vTexCoord + vec2( 0.0, -1.0) * r2, rimLod).a) * 0.85 +
+      max(0.0, tex.a - textureLod(uTex, vTexCoord + vec2( 0.7071, -0.7071) * r2, rimLod).a) * 0.70 +
+      max(0.0, tex.a - textureLod(uTex, vTexCoord + vec2( 1.0,  0.0) * r2, rimLod).a) * 0.55;
+    float rimWrap = smoothstep(0.05, 0.92, nearEdge * 0.45 + wideEdge * 0.55);
+    // Keep armor & synthetic muscle nearly balanced so torso/arms/legs match the head evenly
+    float surfaceWeight = 1.0 - muscleToneWeight(tex.rgb) * 0.22;
     float rimLum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
-    float notInk = smoothstep(0.04, 0.14, rimLum);
-    float rimAmt = rimEdge * armorWeight * notInk * uRimIntensity * 0.52;
-    rgb = clamp(rgb + uRimColor * rimAmt, 0.0, 1.0);
+    float notInk = smoothstep(0.035, 0.12, rimLum);
+    float rimAmt = rimWrap * surfaceWeight * notInk * uRimIntensity * 0.42;
+    // Soft color-preserving wrap (tints armor/suit toward ambient hue without chalky white washout)
+    vec3 rimTarget = clamp(mix(rgb, uRimColor, 0.74) * 1.14 + uRimColor * 0.10, 0.0, 1.0);
+    rgb = mix(rgb, rimTarget, clamp(rimAmt, 0.0, 0.55));
   }
 
   if (uIsBloom == 1) {
@@ -623,9 +626,11 @@ export class WebGL2RigEngine {
     this.suitSmooth = 0.78;
     this.suitPattern = 0.65;
     this.rimEnabled = true;
-    this.rimIntensity = 0.55;
-    this.rimColor = [0.65, 0.78, 0.92];
-    this.rimColorTarget = [0.65, 0.78, 0.92];
+    this.rimIntensity = 0.35;
+    this.rimColor = [0.48, 0.58, 0.72];
+    this.rimColorTarget = [0.48, 0.58, 0.72];
+    this.rimStrength = 0.24;
+    this.rimStrengthTarget = 0.24;
     this.vfx = new WebGL2ParticleVFX(this.gl);
     this._identityMat = mat3Identity();
     this._lastViewProj = mat3Identity();
@@ -720,13 +725,17 @@ export class WebGL2RigEngine {
       hipSeamFeather: gl.getUniformLocation(prog, "uHipSeamFeather"),
       rimColor: gl.getUniformLocation(prog, "uRimColor"),
       rimIntensity: gl.getUniformLocation(prog, "uRimIntensity"),
+      rimRadius: gl.getUniformLocation(prog, "uRimRadius"),
     };
   }
 
-  setAmbientRimColor(r, g, b) {
+  setAmbientRimColor(r, g, b, strength = null) {
     this.rimColorTarget[0] = Math.max(0, Math.min(1, Number(r) || 0));
     this.rimColorTarget[1] = Math.max(0, Math.min(1, Number(g) || 0));
     this.rimColorTarget[2] = Math.max(0, Math.min(1, Number(b) || 0));
+    if (strength !== null && strength !== undefined && !Number.isNaN(Number(strength))) {
+      this.rimStrengthTarget = Math.max(0, Math.min(1, Number(strength)));
+    }
   }
 
   _computeDesiredCropRect(def) {
@@ -1626,6 +1635,7 @@ export class WebGL2RigEngine {
     this.rimColor[0] += (this.rimColorTarget[0] - this.rimColor[0]) * kRim;
     this.rimColor[1] += (this.rimColorTarget[1] - this.rimColor[1]) * kRim;
     this.rimColor[2] += (this.rimColorTarget[2] - this.rimColor[2]) * kRim;
+    this.rimStrength += (this.rimStrengthTarget - this.rimStrength) * kRim;
 
     this._updateHierarchy();
 
@@ -1735,7 +1745,20 @@ export class WebGL2RigEngine {
       gl.uniform1f(this.uniforms.suitPattern, hasSuitPattern ? this.suitPattern : 0.0);
       gl.uniform1f(this.uniforms.hipSeamFeather, isTorso ? 1.0 : 0.0);
       const allowRim = this.rimEnabled && !layer.emissive && !layer.clipMaskId && layer.id !== "eye_sclera_l" && layer.id !== "eye_sclera_r";
-      gl.uniform1f(this.uniforms.rimIntensity, allowRim ? this.rimIntensity : 0.0);
+      const isFacePart =
+        layer.id === "head_base" ||
+        layer.id === "jaw_lower" ||
+        layer.id === "mouth_inner" ||
+        layer.id === "brow_l" ||
+        layer.id === "brow_r" ||
+        layer.id === "dorsal_fin";
+      const layerRimScale = isFacePart ? 0.50 : 1.20;
+      const layerRimRadius = isFacePart ? 14.0 : 34.0;
+      gl.uniform1f(
+        this.uniforms.rimIntensity,
+        allowRim ? this.rimIntensity * this.rimStrength * layerRimScale : 0.0
+      );
+      gl.uniform1f(this.uniforms.rimRadius, layerRimRadius);
       if (hasSuitPattern && layer.patternBounds) {
         const bounds = layer.patternBounds;
         gl.uniform4f(this.uniforms.patternBounds, bounds[0], bounds[1], bounds[2], bounds[3]);

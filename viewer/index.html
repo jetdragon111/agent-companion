@@ -156,13 +156,32 @@
               <span data-i18n="fps30">30 fps Eco</span>
               <span class="switch-pill" aria-hidden="true"></span>
             </button>
-            <button class="switch-row" id="swAmbientRim" role="switch" aria-checked="true" title="Tint armor edges with surrounding desktop colors (~3 Hz)">
+          </div>
+        </details>
+
+        <details class="acc-item" id="secReactivity">
+          <summary class="acc-head">
+            <span data-i18n="secReactivity">Reactivity</span>
+            <span class="acc-right">
+              <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
+            </span>
+          </summary>
+          <div class="acc-body">
+            <button class="switch-row" id="swAmbientRim" role="switch" aria-checked="true" title="Softly tint armor edges with surrounding desktop colors (~3 Hz)">
               <span data-i18n="ambientRim">Ambient Rim Light</span>
               <span class="switch-pill" aria-hidden="true"></span>
             </button>
             <div class="slider-group" id="rimIntensityGroup">
-              <div class="slider-head"><span data-i18n="slRimIntensity">Rim Intensity</span><span id="valRimIntensity">55%</span></div>
-              <input type="range" class="graphite-slider" id="slRimIntensity" min="0" max="1" step="0.05" value="0.55" />
+              <div class="slider-head"><span data-i18n="slRimIntensity">Rim Intensity</span><span id="valRimIntensity">35%</span></div>
+              <input type="range" class="graphite-slider" id="slRimIntensity" min="0" max="1" step="0.05" value="0.35" />
+            </div>
+            <button class="switch-row" id="swAudioReactive" role="switch" aria-checked="false" title="React rhythmically (smooth upper-body groove, bass tail bob, eye pulse) to system audio via WASAPI">
+              <span data-i18n="audioReactive">Audio Reactive</span>
+              <span class="switch-pill" aria-hidden="true"></span>
+            </button>
+            <div class="slider-group" id="audioSensGroup">
+              <div class="slider-head"><span data-i18n="slAudioSens">Audio Sensitivity</span><span id="valAudioSens">65%</span></div>
+              <input type="range" class="graphite-slider" id="slAudioSens" min="0" max="1.5" step="0.05" value="0.65" />
             </div>
           </div>
         </details>
@@ -421,8 +440,11 @@
           bgStudio: "Studio",
           bgChecker: "Checker",
           fps30: "30 fps Eco",
+          secReactivity: "Reactivity",
           ambientRim: "Ambient Rim Light",
           slRimIntensity: "Rim Intensity",
+          audioReactive: "Audio Reactive",
+          slAudioSens: "Audio Sensitivity",
           secTests: "Companion Tests",
           btnBubble: "Bubble",
           btnHeat1: "Heat T1",
@@ -492,8 +514,11 @@
           bgStudio: "스튜디오",
           bgChecker: "체커보드",
           fps30: "30 fps 절전",
+          secReactivity: "반응",
           ambientRim: "주변광 림 라이팅",
           slRimIntensity: "림 라이팅 강도",
+          audioReactive: "사운드 반응",
+          slAudioSens: "사운드 민감도",
           secTests: "테스트 기능",
           btnBubble: "말풍선",
           btnHeat1: "과열 1단계",
@@ -1541,9 +1566,9 @@
       const rimIntensityGroup = document.getElementById("rimIntensityGroup");
       const slRimIntensity = document.getElementById("slRimIntensity");
       const valRimIntensity = document.getElementById("valRimIntensity");
-      const DEFAULT_RIM_INTENSITY = 0.55;
+      const DEFAULT_RIM_INTENSITY = 0.35;
 
-      function applyAmbientRim(enabled, intensity = engine.rimIntensity, persist = true) {
+      function applyAmbientRim(enabled, intensity = engine.rimIntensity, persist = true, syncBackend = true) {
         const on = Boolean(enabled);
         const inten = Math.max(0, Math.min(1, Number(intensity)));
         engine.rimEnabled = on;
@@ -1559,10 +1584,10 @@
             localStorage.setItem("mechaShark.rimIntensity", String(engine.rimIntensity));
           } catch (_) {}
         }
-        if (isTauri) {
+        if (isTauri && syncBackend) {
           tauriInvoke("set_ambient_rim", { enabled: on })
             .then((p) => {
-              if (p && typeof p.r === "number") engine.setAmbientRimColor(p.r, p.g, p.b);
+              if (p && typeof p.r === "number") engine.setAmbientRimColor(p.r, p.g, p.b, p.strength);
             })
             .catch(() => {});
         }
@@ -1577,15 +1602,64 @@
           const savedInt = parseFloat(localStorage.getItem("mechaShark.rimIntensity"));
           if (!Number.isNaN(savedInt)) initRimInt = savedInt;
         } catch (_) {}
-        applyAmbientRim(initRimOn, initRimInt, false);
+        applyAmbientRim(initRimOn, initRimInt, false, true);
       }
 
       swAmbientRim.addEventListener("click", () => {
-        applyAmbientRim(!engine.rimEnabled, engine.rimIntensity, true);
+        applyAmbientRim(!engine.rimEnabled, engine.rimIntensity, true, true);
       });
       slRimIntensity.addEventListener("input", () => {
         const v = parseFloat(slRimIntensity.value);
-        applyAmbientRim(v > 0.005 ? true : engine.rimEnabled, v, true);
+        applyAmbientRim(v > 0.005 ? true : engine.rimEnabled, v, true, true);
+      });
+
+      // Phase 7-2: WASAPI Loopback Audio Reactive (rhythm-only, default OFF)
+      const swAudioReactive = document.getElementById("swAudioReactive");
+      const audioSensGroup = document.getElementById("audioSensGroup");
+      const slAudioSens = document.getElementById("slAudioSens");
+      const valAudioSens = document.getElementById("valAudioSens");
+      const DEFAULT_AUDIO_SENS = 0.65;
+
+      function applyAudioReactive(enabled, sensitivity = rig.audioSensitivity, persist = true, syncBackend = true) {
+        const on = Boolean(enabled);
+        const sens = Math.max(0, Math.min(1.5, Number(sensitivity)));
+        rig.audioReactiveEnabled = on;
+        rig.audioSensitivity = Number.isNaN(sens) ? DEFAULT_AUDIO_SENS : sens;
+        if (!on) rig.setAudioBands(0, 0, 0, 0, 0, 0.9);
+        swAudioReactive.setAttribute("aria-checked", on ? "true" : "false");
+        audioSensGroup.style.opacity = on ? "1" : "0.4";
+        slAudioSens.value = rig.audioSensitivity;
+        valAudioSens.textContent = `${Math.round(rig.audioSensitivity * 100)}%`;
+        paintSliderTrack(slAudioSens);
+        if (persist) {
+          try {
+            localStorage.setItem("mechaShark.audioReactive", on ? "1" : "0");
+            localStorage.setItem("mechaShark.audioSens", String(rig.audioSensitivity));
+          } catch (_) {}
+        }
+        if (isTauri && syncBackend) {
+          tauriInvoke("set_audio_reactive", { enabled: on }).catch(() => {});
+        }
+      }
+
+      {
+        let initAudioOn = false;
+        let initAudioSens = DEFAULT_AUDIO_SENS;
+        try {
+          const savedOn = localStorage.getItem("mechaShark.audioReactive");
+          if (savedOn === "1" || savedOn === "true") initAudioOn = true;
+          const savedSens = parseFloat(localStorage.getItem("mechaShark.audioSens"));
+          if (!Number.isNaN(savedSens)) initAudioSens = savedSens;
+        } catch (_) {}
+        applyAudioReactive(initAudioOn, initAudioSens, false, true);
+      }
+
+      swAudioReactive.addEventListener("click", () => {
+        applyAudioReactive(!rig.audioReactiveEnabled, rig.audioSensitivity, true, true);
+      });
+      slAudioSens.addEventListener("input", () => {
+        const v = parseFloat(slAudioSens.value);
+        applyAudioReactive(v > 0.01 ? true : rig.audioReactiveEnabled, v, true, true);
       });
 
       const params = new URLSearchParams(window.location.search);
@@ -1934,7 +2008,15 @@
         tauriListen("ambient:rim", (ev) => {
           const p = ev.payload;
           if (p && typeof p.r === "number") {
-            engine.setAmbientRimColor(p.r, p.g, p.b);
+            engine.setAmbientRimColor(p.r, p.g, p.b, p.strength);
+          }
+        });
+
+        tauriListen("audio:energy", (ev) => {
+          const p = ev.payload;
+          if (p && typeof p.bass === "number") {
+            rig.setAudioBands(p.bass, p.mid, p.high, p.beat, p.rhythm ?? 0, p.tempoHz ?? 0.9);
+            if (p.bass + p.mid + p.high + p.beat > 0.04) bumpRenderActivity();
           }
         });
 
@@ -1958,6 +2040,10 @@
             document.body.classList.toggle("hud-hidden");
           } else if (cmd.type === "move_unlocked") {
             setMoveUnlocked(Boolean(cmd.value));
+          } else if (cmd.type === "ambient_rim") {
+            applyAmbientRim(Boolean(cmd.value), engine.rimIntensity, true, false);
+          } else if (cmd.type === "audio_reactive") {
+            applyAudioReactive(Boolean(cmd.value), rig.audioSensitivity, true, false);
           } else if (cmd.type === "reset_window_size") {
             try {
               localStorage.removeItem("mechaShark.windowSize");
@@ -2000,8 +2086,11 @@
         },
         setSuitSmooth: (v) => applySuitFinish(v, engine.suitPattern, true),
         setSuitPattern: (v) => applySuitFinish(engine.suitSmooth, v, true),
-        setAmbientRim: (enabled, intensity = engine.rimIntensity) => applyAmbientRim(enabled, intensity, true),
-        setRimColor: (r, g, b) => engine.setAmbientRimColor(r, g, b),
+        setAmbientRim: (enabled, intensity = engine.rimIntensity) => applyAmbientRim(enabled, intensity, true, true),
+        setRimColor: (r, g, b, strength = 0.85) => engine.setAmbientRimColor(r, g, b, strength),
+        setAudioReactive: (enabled, sensitivity = rig.audioSensitivity) => applyAudioReactive(enabled, sensitivity, true, true),
+        setAudioBands: (bass, mid, high, beat = 0, rhythm = 0, tempoHz = 0.9) =>
+          rig.setAudioBands(bass, mid, high, beat, rhythm, tempoHz),
         setGlobalPointer: (dxNorm, dyNorm, distPx = 0) => rig.setGlobalPointer(dxNorm, dyNorm, distPx),
         setAudioAmplitude: (v) => {
           rig.externalAudioAmp = v === null ? null : Number(v);
