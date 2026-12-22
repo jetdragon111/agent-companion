@@ -751,7 +751,8 @@ impl StateHub {
                 (false, g.timer_gen, Vec::new())
             } else {
                 let newly = Self::prune_and_filter_announced(&mut g, clean.clone());
-                if already_resp && newly.is_empty() && !is_final {
+                if !clean.is_empty() && newly.is_empty() {
+                    // Every sentence in this update was already announced (e.g. previous turn still visible in DOM)
                     (false, g.timer_gen, Vec::new())
                 } else {
                     if !g.uia_stream_active_this_turn {
@@ -762,7 +763,7 @@ impl StateHub {
                         g.uia_stream_bubbles = clean.clone();
                     }
                     g.timer_gen = g.timer_gen.wrapping_add(1);
-                    (true, g.timer_gen, if newly.is_empty() { clean } else { newly })
+                    (true, g.timer_gen, newly)
                 }
             }
         };

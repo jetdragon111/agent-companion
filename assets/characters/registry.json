@@ -4,8 +4,8 @@
     {
       "id": "mecha_shark",
       "label": "Mecha-Shark",
-      "manifest": "manifest.json",
-      "assetsBase": "./"
+      "manifest": "characters/mecha_shark/manifest.json",
+      "assetsBase": "characters/mecha_shark/"
     },
     {
       "id": "quasar",

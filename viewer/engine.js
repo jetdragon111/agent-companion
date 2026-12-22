@@ -1480,6 +1480,7 @@ export class WebGL2RigEngine {
     const rgba = ctx.getImageData(0, 0, sw, sh).data;
     if (needSoft) {
       const smCfg = this.manifest?.rigConfig?.softMuscle || {};
+      const uniformMode = smCfg.mode === "uniform";
       const [lumLo, lumHi] = smCfg.lumRange || [78, 108];
       const [steelLo, steelHi] = smCfg.coolSteelRange || [8, 14];
       const [inkLo, inkHi] = smCfg.pureInkRange || [14, 26];
@@ -1490,6 +1491,10 @@ export class WebGL2RigEngine {
         packed[k] = a;
         if (a < 36) {
           packed[k + 1] = 0;
+          continue;
+        }
+        if (uniformMode) {
+          packed[k + 1] = 255;
           continue;
         }
         const r = rgba[j];
@@ -1916,10 +1921,14 @@ export class WebGL2RigEngine {
     const fracX = Math.max(0, Math.min(1, (localX - bx0) / Math.max(1, bx1 - bx0)));
     const fracY = Math.max(0, Math.min(1, (localY - by0) / Math.max(1, by1 - by0)));
 
+    const smCfg = this.manifest?.rigConfig?.softMuscle || {};
+    const sfxMaterial = material === "muscle" && smCfg.sfxMaterial ? smCfg.sfxMaterial : material;
+
     return {
       zone,
       layerId: hitLayer.id,
       material,
+      sfxMaterial,
       x: localX,
       y: localY,
       normX,

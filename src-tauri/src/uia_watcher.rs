@@ -715,6 +715,33 @@ mod win_uia {
     }
 }
 
+/// Detect when Antigravity's DOM is still showing the PREVIOUS completed `Agent said` turn
+/// right after the user submitted a new prompt (before Electron renders the new `Agent working` block).
+pub fn is_stale_completed_turn(
+    parsed: &ParsedAgentTurn,
+    last_completed_prompt_sig: &str,
+    last_completed_text: &str,
+    prev_turn_prompt_sig: &str,
+    seen_working_this_turn: bool,
+) -> bool {
+    if !parsed.is_agent_said {
+        return false;
+    }
+    if !last_completed_prompt_sig.is_empty() && parsed.prompt_sig == last_completed_prompt_sig {
+        return true;
+    }
+    if !last_completed_text.is_empty() && parsed.clean_text == last_completed_text {
+        return true;
+    }
+    if !seen_working_this_turn
+        && !prev_turn_prompt_sig.is_empty()
+        && parsed.prompt_sig == prev_turn_prompt_sig
+    {
+        return true;
+    }
+    false
+}
+
 /// Spawn the scoped background Windows UIA streaming watcher on a dedicated OS thread.
 /// Completely dormant when no Antigravity turn is active.
 #[cfg(windows)]
@@ -733,6 +760,10 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
             let mut last_turn_epoch: u64 = 0;
             let mut last_baseline_epoch: u64 = 0;
             let mut last_prompt_sig = String::new();
+            let mut prev_turn_prompt_sig = String::new();
+            let mut last_completed_prompt_sig = String::new();
+            let mut last_completed_text = String::new();
+            let mut seen_working_this_turn = false;
             let mut baseline_text = String::new();
             let mut prev_delta_len: usize = 0;
             let mut stream_triggered = false;
@@ -747,6 +778,10 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                 if !status.active {
                     if was_active {
                         was_active = false;
+                        if !last_prompt_sig.is_empty() {
+                            prev_turn_prompt_sig = last_prompt_sig.clone();
+                        }
+                        seen_working_this_turn = false;
                         prev_delta_len = 0;
                         stream_triggered = false;
                         sent_responding_signal = false;
@@ -765,6 +800,10 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                     was_active = true;
                     last_turn_epoch = status.turn_epoch;
                     last_baseline_epoch = status.baseline_epoch;
+                    if !last_prompt_sig.is_empty() {
+                        prev_turn_prompt_sig = last_prompt_sig.clone();
+                    }
+                    seen_working_this_turn = false;
                     prev_delta_len = 0;
                     stream_triggered = false;
                     sent_responding_signal = false;
@@ -779,6 +818,24 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
 
                 if let Some(doc_text) = reader.read_chat_document_text() {
                     if let Some(parsed) = parse_active_agent_turn(&doc_text) {
+                        // Guard against the new-turn DOM race: right after the user sends input,
+                        // `PreInvocation` activates UIA before Electron renders the new "You said / Agent working"
+                        // block, so the DOM briefly still shows the PREVIOUS completed "Agent said" reply.
+                        if is_stale_completed_turn(
+                            &parsed,
+                            &last_completed_prompt_sig,
+                            &last_completed_text,
+                            &prev_turn_prompt_sig,
+                            seen_working_this_turn,
+                        ) {
+                            std::thread::sleep(Duration::from_millis(220));
+                            continue;
+                        }
+
+                        if !parsed.is_agent_said {
+                            seen_working_this_turn = true;
+                        }
+
                         if !parsed.prompt_sig.is_empty() && parsed.prompt_sig != last_prompt_sig {
                             last_prompt_sig = parsed.prompt_sig.clone();
                             baseline_text.clear();
@@ -841,6 +898,12 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                                 prev_delta_len = 0;
                                 if parsed.is_agent_said {
                                     turn_completed_seen = true;
+                                    if !parsed.prompt_sig.is_empty() {
+                                        last_completed_prompt_sig = parsed.prompt_sig.clone();
+                                    }
+                                    if !parsed.clean_text.is_empty() {
+                                        last_completed_text = parsed.clean_text.clone();
+                                    }
                                     hub.mark_turn_ended();
                                 }
                                 std::thread::sleep(Duration::from_millis(380));
@@ -886,6 +949,12 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
 
                             if parsed.is_agent_said {
                                 turn_completed_seen = true;
+                                if !parsed.prompt_sig.is_empty() {
+                                    last_completed_prompt_sig = parsed.prompt_sig.clone();
+                                }
+                                if !parsed.clean_text.is_empty() {
+                                    last_completed_text = parsed.clean_text.clone();
+                                }
                                 hub.mark_turn_ended();
                             }
                         }
@@ -1093,5 +1162,63 @@ Select model: Gemini 4 Neon (High)
 Message input";
         let p3 = parse_active_agent_turn(tooltip_only).unwrap();
         assert!(p3.clean_text.is_empty(), "tooltip leaked: {:?}", p3.clean_text);
+    }
+
+    #[test]
+    fn ignores_stale_previous_completed_reply_on_new_turn_start() {
+        let prev_completed = ParsedAgentTurn {
+            prompt_sig: "이전 요청입니다".to_string(),
+            is_agent_said: true,
+            waiting_kind: None,
+            composer_has_draft: false,
+            clean_text: "이전 응답을 완료했습니다.".to_string(),
+        };
+        // Right after user sends a new prompt, DOM still shows previous `Agent said`
+        assert!(is_stale_completed_turn(
+            &prev_completed,
+            "이전 요청입니다",
+            "이전 응답을 완료했습니다.",
+            "이전 요청입니다",
+            false
+        ));
+        // Even if `Stop` beat UIA before `last_completed_prompt_sig` was recorded,
+        // `prev_turn_prompt_sig` still catches the stale `Agent said` before `Agent working` renders
+        assert!(is_stale_completed_turn(
+            &prev_completed,
+            "",
+            "",
+            "이전 요청입니다",
+            false
+        ));
+        // Once the new turn renders `Agent working`, never treat it as stale
+        let new_working = ParsedAgentTurn {
+            prompt_sig: "새 요청입니다".to_string(),
+            is_agent_said: false,
+            waiting_kind: None,
+            composer_has_draft: false,
+            clean_text: "새 응답 스트리밍 중입니다.".to_string(),
+        };
+        assert!(!is_stale_completed_turn(
+            &new_working,
+            "이전 요청입니다",
+            "이전 응답을 완료했습니다.",
+            "이전 요청입니다",
+            false
+        ));
+        // Once the new turn completes with a new prompt & reply, allow it cleanly
+        let new_done = ParsedAgentTurn {
+            prompt_sig: "새 요청입니다".to_string(),
+            is_agent_said: true,
+            waiting_kind: None,
+            composer_has_draft: false,
+            clean_text: "새 응답이 완료되었습니다.".to_string(),
+        };
+        assert!(!is_stale_completed_turn(
+            &new_done,
+            "이전 요청입니다",
+            "이전 응답을 완료했습니다.",
+            "이전 요청입니다",
+            true
+        ));
     }
 }

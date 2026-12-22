@@ -75,8 +75,15 @@ def extract_base_rgba(master_path: str, out_path: str):
                 bg_mask[idx] = 1
                 q.append((x, y))
 
-    # Enclosed white background gaps between wings/arms/legs
-    for sx, sy in [(420, 480), (1360, 480), (500, 1450), (1280, 1450), (880, 1980)]:
+    # Enclosed white background gaps between wings/arms/legs/tail
+    for sx, sy in [
+        (420, 480), (1360, 480),
+        (500, 1450), (1280, 1450),
+        (880, 1980),
+        (560, 1080), (1220, 1080),
+        (650, 1750), (1160, 1750),
+        (1340, 1840), (1480, 1780),
+    ]:
         if 0 <= sx < w and 0 <= sy < h:
             idx = sy * w + sx
             if not visited[idx] and is_bg(*px[sx, sy][:3]):
@@ -195,6 +202,38 @@ def mask_eye_iris_roi(im: Image.Image) -> Image.Image:
             if not (280 <= x <= 580 and 200 <= y <= 340):
                 px[x, y] = (0, 0, 0, 0)
     return im
+
+
+def patch_left_mouth_corner(jaw_im: Image.Image, master_im: Image.Image) -> Image.Image:
+    """
+    Restore the tiny ~8px missing white cheek + curved black lower-lip edge at Quasar's
+    character-left (viewer-right) mouth corner (x=950..974, y=325..348) from Quasar.png
+    so the corner forms a crisp, natural tapered smile instead of a notched cutout.
+    """
+    out = jaw_im.copy()
+    jpx = out.load()
+    mpx = master_im.load()
+    for y in range(325, 348):
+        for x in range(950, 974):
+            if jpx[x, y][3] >= 240:
+                continue
+            mr, mg, mb, _ = mpx[x, y]
+            lum = (mr + mg + mb) // 3
+            # Never copy blue tongue pixels
+            if mb - mr > 32:
+                continue
+            # Copy white cheek pixels AND the crisp black lower-lip outline immediately bordering white cheek on the right
+            if lum >= 75:
+                jpx[x, y] = (mr, mg, mb, 255)
+            else:
+                has_white_right = any(
+                    ((mpx[rx, y][0] + mpx[rx, y][1] + mpx[rx, y][2]) // 3) >= 120
+                    and (mpx[rx, y][2] - mpx[rx, y][0]) <= 32
+                    for rx in range(x + 1, min(975, x + 4))
+                )
+                if has_white_right:
+                    jpx[x, y] = (mr, mg, mb, 255)
+    return out
 
 
 def fill_mouth_corner_backing(mi_im: Image.Image, hb_im: Image.Image, jl_im: Image.Image) -> Image.Image:
@@ -519,9 +558,11 @@ def main():
     horns_im.save(os.path.join(LAYERS_DIR, "horns.png"), optimize=True)
     print(f"[FACE] {'horns.png':24s} -> {'horns.png':16s} bbox={horns_im.getchannel('A').getbbox()}")
 
+    master_im = Image.open(src_master).convert("RGBA")
     jaw_im = clean_alpha_and_optimize(
         map_face_to_canvas(Image.open(os.path.join(IMG_DIR, "jaw_lower-edited2.png")).convert("RGBA"), scale, dx, dy)
     )
+    jaw_im = patch_left_mouth_corner(jaw_im, master_im)
     head_im = clean_alpha_and_optimize(
         map_face_to_canvas(Image.open(os.path.join(IMG_DIR, "head_base-no_brows.png")).convert("RGBA"), scale, dx, dy)
     )

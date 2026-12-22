@@ -25,9 +25,11 @@ from collections import deque
 from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-IMG_DIR = os.path.join(ROOT, "img")
-RAW_DIR = os.path.join(ROOT, "assets", "raw")
-LAYERS_DIR = os.path.join(ROOT, "assets", "layers")
+_SHARK_IMG_SUB = os.path.join(ROOT, "img", "robot_shark")
+IMG_DIR = _SHARK_IMG_SUB if os.path.isdir(_SHARK_IMG_SUB) else os.path.join(ROOT, "img")
+CHAR_DIR = os.path.join(ROOT, "assets", "characters", "mecha_shark")
+RAW_DIR = os.path.join(CHAR_DIR, "raw")
+LAYERS_DIR = os.path.join(CHAR_DIR, "layers")
 
 CANVAS_W = 1752
 CANVAS_H = 2336

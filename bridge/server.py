@@ -1251,6 +1251,10 @@ class UiaStreamWatcher(threading.Thread):
         last_turn_epoch = 0
         last_baseline_epoch = 0
         last_prompt_sig = ""
+        prev_turn_prompt_sig = ""
+        last_completed_prompt_sig = ""
+        last_completed_text = ""
+        seen_working_this_turn = False
         baseline_text = ""
         prev_delta_len = 0
         stream_triggered = False
@@ -1265,6 +1269,9 @@ class UiaStreamWatcher(threading.Thread):
             if not active:
                 if was_active:
                     was_active = False
+                    if last_prompt_sig:
+                        prev_turn_prompt_sig = last_prompt_sig
+                    seen_working_this_turn = False
                     prev_delta_len = 0
                     stream_triggered = False
                     sent_responding = False
@@ -1281,6 +1288,9 @@ class UiaStreamWatcher(threading.Thread):
                 was_active = True
                 last_turn_epoch = turn_epoch
                 last_baseline_epoch = baseline_epoch
+                if last_prompt_sig:
+                    prev_turn_prompt_sig = last_prompt_sig
+                seen_working_this_turn = False
                 prev_delta_len = 0
                 stream_triggered = False
                 sent_responding = False
@@ -1295,6 +1305,15 @@ class UiaStreamWatcher(threading.Thread):
                 parsed = _uia_parse_active_turn(doc_text)
                 if parsed:
                     prompt_sig, is_agent_said, waiting_kind, composer_has_draft, clean_text = parsed
+                    if is_agent_said and (
+                        (last_completed_prompt_sig and prompt_sig == last_completed_prompt_sig)
+                        or (last_completed_text and clean_text == last_completed_text)
+                        or (not seen_working_this_turn and prev_turn_prompt_sig and prompt_sig == prev_turn_prompt_sig)
+                    ):
+                        self._stop.wait(0.22)
+                        continue
+                    if not is_agent_said:
+                        seen_working_this_turn = True
                     if prompt_sig and prompt_sig != last_prompt_sig:
                         last_prompt_sig = prompt_sig
                         baseline_text = ""
@@ -1348,6 +1367,10 @@ class UiaStreamWatcher(threading.Thread):
                             prev_delta_len = 0
                             if is_agent_said:
                                 turn_completed_seen = True
+                                if prompt_sig:
+                                    last_completed_prompt_sig = prompt_sig
+                                if clean_text:
+                                    last_completed_text = clean_text
                                 self.hub.mark_turn_ended()
                             self._stop.wait(self.poll_interval)
                             continue

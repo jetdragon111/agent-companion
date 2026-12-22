@@ -17,10 +17,22 @@
     "features": {
       "hipSeamFeather": false,
       "suitFinish": false,
-      "softMuscle": false,
+      "softMuscle": true,
+      "softMuscleScale": 0.25,
       "vfxTheme": "quasar",
       "errorTailTap": false,
       "allowClosedJaw": true
+    },
+    "softMuscle": {
+      "mode": "uniform",
+      "sfxMaterial": "armor",
+      "threshold": 0.25,
+      "bounds": {
+        "legs_base": { "maxNormY": 0.79 },
+        "arm_left": { "minNormY": 0.27, "maxNormY": 0.59 },
+        "arm_right": { "minNormY": 0.27, "maxNormY": 0.59 },
+        "neck_collar": { "minPxX": 740, "maxPxX": 1020 }
+      }
     },
     "motionScale": {
       "armSwingScale": 0.34,
@@ -320,7 +332,7 @@
       "z": 20,
       "pivot": [0.4745, 0.9850],
       "bbox": [282, 1079, 1411, 2235],
-      "mesh": { "cols": 8, "rows": 12, "mode": "legs_anchor" },
+      "mesh": { "cols": 8, "rows": 12, "mode": "legs_anchor", "softMuscle": true },
       "parallax": 0.0
     },
     {
@@ -330,7 +342,7 @@
       "z": 30,
       "pivot": [0.4854, 0.6200],
       "bbox": [505, 558, 1227, 1466],
-      "mesh": { "cols": 10, "rows": 14, "mode": "torso_breath" },
+      "mesh": { "cols": 10, "rows": 14, "mode": "torso_breath", "softMuscle": true },
       "parallax": 0.10
     },
     {
@@ -340,7 +352,7 @@
       "z": 40,
       "pivot": [0.6642, 0.3036],
       "bbox": [1130, 562, 1464, 1572],
-      "mesh": { "cols": 6, "rows": 10, "mode": "arm_pendulum" },
+      "mesh": { "cols": 6, "rows": 10, "mode": "arm_pendulum", "softMuscle": true },
       "parallax": 0.16,
       "physics": { "stiffness": 26.0, "damping": 9.2, "mass": 2.4 }
     },
@@ -351,7 +363,7 @@
       "z": 41,
       "pivot": [0.3111, 0.3013],
       "bbox": [280, 549, 613, 1553],
-      "mesh": { "cols": 6, "rows": 10, "mode": "arm_pendulum" },
+      "mesh": { "cols": 6, "rows": 10, "mode": "arm_pendulum", "softMuscle": true },
       "parallax": 0.16,
       "physics": { "stiffness": 26.0, "damping": 9.2, "mass": 2.4 }
     },
@@ -362,7 +374,7 @@
       "z": 50,
       "pivot": [0.4944, 0.2433],
       "bbox": [573, 279, 1191, 621],
-      "mesh": { "cols": 10, "rows": 8, "mode": "neck_soft" },
+      "mesh": { "cols": 10, "rows": 8, "mode": "neck_soft", "softMuscle": true },
       "parallax": 0.20
     },
     {

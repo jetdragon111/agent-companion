@@ -20,8 +20,12 @@ import { MechaSharkRig, evalTorsoDeform } from "../viewer/rig.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.dirname(__dirname);
-const MANIFEST_PATH = path.join(ROOT, "assets", "manifest.json");
 const ASSETS_DIR = path.join(ROOT, "assets");
+const SHARK_CHAR_DIR = path.join(ASSETS_DIR, "characters", "mecha_shark");
+const MANIFEST_PATH = fs.existsSync(path.join(SHARK_CHAR_DIR, "manifest.json"))
+  ? path.join(SHARK_CHAR_DIR, "manifest.json")
+  : path.join(ASSETS_DIR, "manifest.json");
+const SHARK_ASSETS_DIR = path.dirname(MANIFEST_PATH);
 
 const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const MIN_AREA_RATIO = 0.15;
@@ -134,10 +138,10 @@ function decodeRgbaPng(buf) {
   return { width, height, rgba };
 }
 
-function loadLayerPng(manifest, layerId) {
+function loadLayerPng(manifest, layerId, baseDir = SHARK_ASSETS_DIR) {
   const def = manifest.layers.find((l) => l.id === layerId);
   if (!def) throw new Error(`Layer not found in manifest: ${layerId}`);
-  const fullPath = path.join(ASSETS_DIR, def.file);
+  const fullPath = path.join(baseDir, def.file);
   return decodeRgbaPng(fs.readFileSync(fullPath));
 }
 
@@ -207,6 +211,7 @@ function sampleMuscleSoftness(manifest, sampleMap, px, py, layerId) {
     if (typeof bounds.minPxX === "number" && px < bounds.minPxX) return 0.0;
     if (typeof bounds.maxPxX === "number" && px > bounds.maxPxX) return 0.0;
   }
+  const uniformMode = smCfg.mode === "uniform";
   const [lumLo, lumHi] = smCfg.lumRange || [78, 108];
   const [steelLo, steelHi] = smCfg.coolSteelRange || [8, 14];
   const [inkLo, inkHi] = smCfg.pureInkRange || [14, 26];
@@ -227,15 +232,18 @@ function sampleMuscleSoftness(manifest, sampleMap, px, py, layerId) {
       const idx = (sy * width + sx) * 4;
       const a = data[idx + 3];
       if (a < 36) continue;
-      const r = data[idx];
-      const g = data[idx + 1];
-      const b = data[idx + 2];
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      const coolSteel = b - r;
-      const darkScore = 1.0 - smoothstep(lumLo, lumHi, lum);
-      const notSteelTint = 1.0 - smoothstep(steelLo, steelHi, coolSteel);
-      const notPureInk = smoothstep(inkLo, inkHi, lum);
-      const soft = darkScore * notSteelTint * (0.20 + 0.80 * notPureInk);
+      let soft = 1.0;
+      if (!uniformMode) {
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const coolSteel = b - r;
+        const darkScore = 1.0 - smoothstep(lumLo, lumHi, lum);
+        const notSteelTint = 1.0 - smoothstep(steelLo, steelHi, coolSteel);
+        const notPureInk = smoothstep(inkLo, inkHi, lum);
+        soft = darkScore * notSteelTint * (0.20 + 0.80 * notPureInk);
+      }
       const w = a / 255.0;
       sumSoft += soft * w;
       sumW += w;
@@ -1488,15 +1496,23 @@ function runSuite8MultiCharacters() {
   const reg = JSON.parse(fs.readFileSync(regPath, "utf-8"));
   const reports = [];
   for (const entry of reg.characters || []) {
-    if (!entry || !entry.id || entry.manifest === "manifest.json") continue;
+    if (!entry || !entry.id || entry.id === "mecha_shark" || entry.manifest === "manifest.json") continue;
     const mPath = path.join(ASSETS_DIR, entry.manifest);
+    const charBase = path.dirname(mPath);
     const manifest = JSON.parse(fs.readFileSync(mPath, "utf-8"));
     const canvasSize = [manifest.canvas.width, manifest.canvas.height];
     const deformableDefs = manifest.layers.filter((l) => (l.mesh?.mode || "rigid") !== "rigid");
-    const meshes = deformableDefs.map((def) => buildGridMesh(manifest, def, null));
+    const meshes = deformableDefs.map((def) => {
+      let sampleMap = null;
+      if (def.mesh?.softMuscle && manifest.rigConfig?.features?.softMuscle !== false) {
+        const img = loadLayerPng(manifest, def.id, charBase);
+        sampleMap = buildSampleMap(img, def);
+      }
+      return buildGridMesh(manifest, def, sampleMap);
+    });
     const mat = runSuite7QaMatrix(manifest, meshes, canvasSize);
 
-    // Verify wing_flap & rigid-armor invariants (zero soft jiggle when softMuscle=false)
+    // Verify wing_flap & softMuscle invariants (0 when disabled, bounded when scaled)
     const engine = createMockEngine(manifest);
     const rig = new MechaSharkRig(engine, manifest, { seed: 777 });
     rig.setState("done");

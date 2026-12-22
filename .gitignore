@@ -34,3 +34,5 @@ release_addon/
 skins/
 assets/layers/*_alt.png
 assets/layers/*2.png
+assets/characters/*/layers/*_alt.png
+assets/characters/*/layers/*2.png

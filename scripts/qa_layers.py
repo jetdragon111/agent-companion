@@ -50,14 +50,13 @@ def clip_by_mask(layer: Image.Image, mask_im: Image.Image) -> Image.Image:
 
 
 def resolve_character_paths(char_id: str | None):
-    if not char_id or char_id == "mecha_shark":
+    cid = char_id or "mecha_shark"
+    char_dir = os.path.join(ROOT, "assets", "characters", cid)
+    manifest_path = os.path.join(char_dir, "manifest.json")
+    if not os.path.isfile(manifest_path) and cid == "mecha_shark":
         char_dir = os.path.join(ROOT, "assets")
         manifest_path = os.path.join(char_dir, "manifest.json")
-        suffix = ""
-    else:
-        char_dir = os.path.join(ROOT, "assets", "characters", char_id)
-        manifest_path = os.path.join(char_dir, "manifest.json")
-        suffix = f"_{char_id}"
+    suffix = "" if cid == "mecha_shark" else f"_{cid}"
     return char_dir, manifest_path, suffix
 
 

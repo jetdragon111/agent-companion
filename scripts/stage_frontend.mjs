@@ -3,8 +3,8 @@
  * stage_frontend.mjs — Zero-dependency Node.js stager that copies runtime viewer
  * and tight-bbox-cropped layer PNGs into `dist/` for Tauri v2 `frontendDist` bundling.
  *
- * Canonical `assets/layers/` (1752x2336) and `assets/manifest.json` remain untouched;
- * staged `dist/assets/manifest.json` records `cropRect: [x, y, w, h]` per layer so
+ * Canonical `assets/characters/<id>/` manifests & layers remain untouched;
+ * staged `dist/assets/characters/<id>/manifest.json` records `cropRect: [x, y, w, h]` per layer so
  * `viewer/engine.js` uploads only opaque bounding boxes (~22 MB VRAM vs ~393 MB)
  * while keeping all rigging math and mask projections anchored to 1752x2336 space.
  */
@@ -328,10 +328,7 @@ for (const name of fs.readdirSync(VIEWER_SRC)) {
 }
 
 const stats = [];
-// 1. Root default character (Mecha-Shark, backward-compatible with external skins & frozen native/)
-stats.push(stageCharacterDir(ASSETS_SRC, distAssets, "manifest.json"));
-
-// 2. Multi-character registry & additional characters (e.g. Quasar)
+// Stage all characters registered in `assets/characters/registry.json` (plus legacy root fallback if present)
 const regSrc = path.join(ASSETS_SRC, "characters", "registry.json");
 if (fs.existsSync(regSrc)) {
   const distChars = path.join(distAssets, "characters");
@@ -339,13 +336,16 @@ if (fs.existsSync(regSrc)) {
   fs.copyFileSync(regSrc, path.join(distChars, "registry.json"));
   const reg = JSON.parse(fs.readFileSync(regSrc, "utf-8"));
   for (const entry of reg.characters || []) {
-    if (!entry || !entry.id || entry.manifest === "manifest.json") continue;
-    const charSrc = path.join(ASSETS_SRC, "characters", entry.id);
-    const charDst = path.join(distChars, entry.id);
+    if (!entry || !entry.id) continue;
+    const isRoot = entry.manifest === "manifest.json" || entry.assetsBase === "./";
+    const charSrc = isRoot ? ASSETS_SRC : path.join(ASSETS_SRC, "characters", entry.id);
+    const charDst = isRoot ? distAssets : path.join(distChars, entry.id);
     if (fs.existsSync(path.join(charSrc, "manifest.json"))) {
       stats.push(stageCharacterDir(charSrc, charDst, "manifest.json"));
     }
   }
+} else if (fs.existsSync(path.join(ASSETS_SRC, "manifest.json"))) {
+  stats.push(stageCharacterDir(ASSETS_SRC, distAssets, "manifest.json"));
 }
 
 const sfxSrc = path.join(ASSETS_SRC, "sfx");

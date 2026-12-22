@@ -423,7 +423,12 @@
 
       // Load multi-character registry (falls back cleanly to default Mecha-Shark)
       let characterList = [
-        { id: "mecha_shark", label: "Mecha-Shark", manifest: "manifest.json", assetsBase: "./" },
+        {
+          id: "mecha_shark",
+          label: "Mecha-Shark",
+          manifest: "characters/mecha_shark/manifest.json",
+          assetsBase: "characters/mecha_shark/",
+        },
       ];
       try {
         const regRes = await fetch("../assets/characters/registry.json");

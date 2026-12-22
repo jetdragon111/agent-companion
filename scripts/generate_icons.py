@@ -8,7 +8,7 @@ import os
 from PIL import Image, ImageDraw
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BASE_RGBA = os.path.join(ROOT, "assets", "raw", "base_rgba.png")
+BASE_RGBA = os.path.join(ROOT, "assets", "characters", "mecha_shark", "raw", "base_rgba.png")
 ICONS_DIR = os.path.join(ROOT, "src-tauri", "icons")
 
 

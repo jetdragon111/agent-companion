@@ -134,6 +134,7 @@ export class MechaSharkRig {
     this.rigConfig = manifest.rigConfig || {};
     const feat = this.rigConfig.features || {};
     this.softMuscleEnabled = feat.softMuscle !== false;
+    this.softMuscleScale = typeof feat.softMuscleScale === "number" ? feat.softMuscleScale : 1.0;
     this.errorTailTap = Boolean(feat.errorTailTap);
     this.allowClosedJaw = Boolean(feat.allowClosedJaw);
     const ms = this.rigConfig.motionScale || {};
@@ -822,6 +823,7 @@ export class MechaSharkRig {
     this._wakeFromDrowsy(true);
 
     const { zone, material, normX, normY } = hit;
+    const sfxMat = hit.sfxMaterial || material;
     const [dirX, dirY] = this._computePokeDir(hit, dxPx, dyPx);
     const sideSign = normX < 0.5 ? 1 : -1;
     const glanceX = clamp((normX - 0.5) * 2.2, -0.55, 0.55);
@@ -865,23 +867,23 @@ export class MechaSharkRig {
       this.springs.dorsalFin.impulse(sideSign * 0.4);
       if (!wasDrowsy) {
         this._setReaction("poke_neck", 0.6, { browDelta: 0.25, browAsym: 0.22, gazeX: glanceX, gazeY: 0.25 });
-        this.onSfx(material === "muscle" ? "touch_muscle" : "touch_armor", { happiness: this._happiness });
+        this.onSfx(sfxMat === "muscle" ? "touch_muscle" : "touch_armor", { happiness: this._happiness });
       }
     } else if (zone === "chest") {
       if (material === "muscle") {
-        this.springs.chestPuff.impulse(-0.28);
+        this.springs.chestPuff.impulse(-0.28 * Math.max(0.45, this.softMuscleScale));
       }
       if (!wasDrowsy) {
         this._setReaction("poke_chest", 0.65, { browDelta: -0.25, gazeX: glanceX, gazeY: 0.42 });
-        this.onSfx(material === "muscle" ? "touch_muscle" : "touch_armor", { happiness: this._happiness });
+        this.onSfx(sfxMat === "muscle" ? "touch_muscle" : "touch_armor", { happiness: this._happiness });
       }
     } else if (zone === "abs") {
       if (material === "muscle") {
-        this.springs.recoil.impulse(0.65);
+        this.springs.recoil.impulse(0.65 * Math.max(0.45, this.softMuscleScale));
       }
       if (!wasDrowsy) {
         this._setReaction("poke_abs", 0.65, { browDelta: 0.22, squintDelta: 0.14, gazeX: glanceX, gazeY: 0.55 });
-        this.onSfx(material === "muscle" ? "touch_muscle" : "touch_armor", { happiness: this._happiness });
+        this.onSfx(sfxMat === "muscle" ? "touch_muscle" : "touch_armor", { happiness: this._happiness });
       }
     } else if (zone === "arm_left" || zone === "arm_right" || zone === "hand_left" || zone === "hand_right") {
       const isLeft = zone === "arm_left" || zone === "hand_left";
@@ -893,13 +895,14 @@ export class MechaSharkRig {
       }
       if (!wasDrowsy) {
         this._setReaction("poke_arm", 0.55, { browDelta: -0.15, gazeX: glanceX, gazeY: 0.32 });
-        this.onSfx(material === "muscle" ? "touch_muscle" : "touch_armor", { happiness: this._happiness });
+        this.onSfx(sfxMat === "muscle" ? "touch_muscle" : "touch_armor", { happiness: this._happiness });
       }
     } else if (zone === "pelvis") {
       if (material === "muscle") {
-        this.springs.recoil.impulse(1.45);
-        this._impulseTail(1.15);
-        this.springs.dorsalFin.impulse(-0.70);
+        const pScale = Math.max(0.45, this.softMuscleScale);
+        this.springs.recoil.impulse(1.45 * pScale);
+        this._impulseTail(1.15 * pScale);
+        this.springs.dorsalFin.impulse(-0.70 * pScale);
       }
       if (!wasDrowsy) {
         this._setReaction("poke_pelvis", 0.95, {
@@ -910,11 +913,11 @@ export class MechaSharkRig {
           gazeY: 0.62,
           jawBump: 0.24,
         });
-        this.onSfx(material === "muscle" ? "touch_startle" : "touch_armor", { happiness: this._happiness });
+        this.onSfx(sfxMat === "muscle" ? "touch_startle" : "touch_armor", { happiness: this._happiness });
       }
     } else if (zone === "thighs") {
       if (material === "muscle") {
-        this._impulseTail(0.65);
+        this._impulseTail(0.65 * Math.max(0.45, this.softMuscleScale));
       }
       if (!wasDrowsy) {
         this._setReaction("poke_thigh", 0.72, {
@@ -923,7 +926,7 @@ export class MechaSharkRig {
           gazeX: glanceX,
           gazeY: 0.65,
         });
-        this.onSfx(material === "muscle" ? "touch_muscle" : "touch_armor", { happiness: this._happiness });
+        this.onSfx(sfxMat === "muscle" ? "touch_muscle" : "touch_armor", { happiness: this._happiness });
       }
     } else if (zone === "feet") {
       // Pure metallic greaves/feet: crisp armor knock + quick downward glance, ZERO thigh/groin wobble
@@ -1005,6 +1008,7 @@ export class MechaSharkRig {
     const dirY = dyPx / moveMag;
     const speedScale = clamp(moveMag / 16.0, 0.25, 1.35);
     const { zone, material, normX, normY } = hit;
+    const sfxMat = hit.sfxMaterial || material;
     const glanceX = clamp((normX - 0.5) * 2.1, -0.55, 0.55);
     const glanceY = clamp((normY - 0.14) * 1.4, -0.45, 0.65);
 
@@ -1071,10 +1075,10 @@ export class MechaSharkRig {
 
     if (this._rubSfxCooldown <= 0) {
       this._rubSfxCooldown = 0.44;
-      if (zone === "pelvis" && material === "muscle") {
+      if (zone === "pelvis" && sfxMat === "muscle") {
         this.onSfx("touch_startle", { happiness: this._happiness, gesture: "rub" });
       } else {
-        this.onSfx(material === "muscle" ? "touch_muscle" : "touch_armor", {
+        this.onSfx(sfxMat === "muscle" ? "touch_muscle" : "touch_armor", {
           happiness: this._happiness,
           gesture: "rub",
         });
@@ -1839,7 +1843,7 @@ export class MechaSharkRig {
     const mouthWidth = clamp(sp.mouthWidth.x, -0.08, 0.07);
     const cornerLift = clamp(sp.cornerLift.x, -1.0, 1.0);
 
-    const softMul = this.softMuscleEnabled ? physStr : 0.0;
+    const softMul = this.softMuscleEnabled ? physStr * this.softMuscleScale : 0.0;
     const neckSX = clamp(sp.neckSoftX.x * softMul, -9, 9);
     const neckSY = clamp(sp.neckSoftY.x * softMul, -9, 10);
     const chestLSX = clamp(sp.chestLSoftX.x * softMul, -16, 16);
@@ -1898,8 +1902,8 @@ export class MechaSharkRig {
         dst[0] = 0; dst[1] = 0; dst[2] = 0.5; dst[3] = 0.5;
         return;
       }
-      dst[0] = clamp(ps.sx.x * physStr, -15, 15);
-      dst[1] = clamp(ps.sy.x * physStr, -15, 15);
+      dst[0] = clamp(ps.sx.x * physStr * this.softMuscleScale, -15, 15);
+      dst[1] = clamp(ps.sy.x * physStr * this.softMuscleScale, -15, 15);
       dst[2] = ps.fracX;
       dst[3] = ps.fracY;
     };
