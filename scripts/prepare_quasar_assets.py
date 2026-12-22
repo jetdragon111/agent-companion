@@ -397,6 +397,39 @@ def extend_eyelid_up(im: Image.Image) -> Image.Image:
     return out
 
 
+def clean_brow_lines_only(im: Image.Image) -> Image.Image:
+    """
+    Keep ONLY the crisp upper forehead brow strokes from `brow_both-only_lines.png`
+    (canonical y < 230) and strip both:
+      1) the duplicate lower eyelid crease lines (already baked into `head_base.png`), and
+      2) the opaque white/gray skin patches that otherwise swing across `eye_sclera_l/r`
+         when brows tilt during `thinking` / `error`.
+    """
+    out = im.copy()
+    px = out.load()
+    bb = out.getchannel("A").getbbox()
+    if not bb:
+        return out
+    x0, y0, x1, y1 = bb
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            r, g, b, a = px[x, y]
+            if a == 0:
+                continue
+            # Remove duplicate lower eyelid crease & hanging cheek shadow below the brow ridge
+            if y >= 229:
+                px[x, y] = (0, 0, 0, 0)
+                continue
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            if lum > 175.0:
+                px[x, y] = (0, 0, 0, 0)
+            else:
+                t = max(0.0, min(1.0, (175.0 - lum) / 55.0))
+                na = int(round(a * t))
+                px[x, y] = (r, g, b, na) if na >= 12 else (0, 0, 0, 0)
+    return out
+
+
 def split_lr_canvas(im: Image.Image, split_x: int):
     """Split canonical canvas at split_x into anatomical (left = viewer right, right = viewer left)."""
     w, h = im.size
@@ -594,6 +627,8 @@ def main():
         if pre_fn:
             im = pre_fn(im)
         mapped = map_face_to_canvas(im, scale, dx, dy)
+        if stem == "brow":
+            mapped = clean_brow_lines_only(mapped)
         im_l, im_r = split_lr_canvas(mapped, split_x)
         im_l = clean_alpha_and_optimize(im_l, min_comp_px=min_comp)
         im_r = clean_alpha_and_optimize(im_r, min_comp_px=min_comp)

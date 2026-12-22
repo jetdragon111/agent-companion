@@ -42,7 +42,7 @@
       "torsoLeanScale": 0.14,
       "autoLookScale": 0.25,
       "gazeHoldSec": 4.8,
-      "browMaxDownPx": 2.4,
+      "browMaxDownPx": 7.5,
       "browRotScale": 2.0
     },
     "tail": {
@@ -195,7 +195,7 @@
       "breathSpeed": 0.28,
       "breathAmp": 0.96,
       "browAngle": 0.78,
-      "browOffsetY": -0.0020,
+      "browOffsetY": 0.0018,
       "jawTarget": -0.82,
       "tailWagSpeed": 0.12,
       "tailWagAmp": 0.36,
@@ -210,7 +210,7 @@
       "breathSpeed": 0.40,
       "breathAmp": 0.88,
       "browAngle": 0.62,
-      "browOffsetY": -0.0016,
+      "browOffsetY": 0.0012,
       "jawTarget": -0.80,
       "tailWagSpeed": 0.28,
       "tailWagAmp": 0.52,
@@ -270,7 +270,7 @@
       "breathSpeed": 0.46,
       "breathAmp": 0.86,
       "browAngle": 0.96,
-      "browOffsetY": -0.0022,
+      "browOffsetY": 0.0024,
       "jawTarget": -0.74,
       "tailWagSpeed": 0.18,
       "tailWagAmp": 0.30,
@@ -489,8 +489,8 @@
       "file": "layers/brow_l.png",
       "parent": "head_base",
       "z": 110,
-      "pivot": [0.5199, 0.1013],
-      "bbox": [886, 197, 969, 257],
+      "pivot": [0.5132, 0.0940],
+      "bbox": [894, 197, 937, 224],
       "mesh": { "cols": 2, "rows": 2, "mode": "rigid" },
       "parallax": 0.65
     },
@@ -499,8 +499,8 @@
       "file": "layers/brow_r.png",
       "parent": "head_base",
       "z": 111,
-      "pivot": [0.4493, 0.1031],
-      "bbox": [774, 204, 829, 258],
+      "pivot": [0.4549, 0.0962],
+      "bbox": [800, 209, 823, 222],
       "mesh": { "cols": 2, "rows": 2, "mode": "rigid" },
       "parallax": 0.65
     }
