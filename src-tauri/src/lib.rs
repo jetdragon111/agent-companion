@@ -9,7 +9,7 @@ use bridge::{
     spawn_http_bridge, spawn_transcript_watcher, StateHub, WidgetStateSnapshot, STATE_DROWSY,
     STATE_SLEEPING,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use skins::ExternalSkin;
 use std::collections::{HashMap, HashSet};
@@ -96,8 +96,46 @@ struct SkinsUpdatedPayload {
     activate: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+struct PersistedSettings {
+    #[serde(rename = "allDesktops")]
+    all_desktops: bool,
+    lang: String,
+    #[serde(rename = "ambientRim")]
+    ambient_rim: bool,
+    #[serde(rename = "audioReactive")]
+    audio_reactive: bool,
+    character: String,
+}
+
+impl Default for PersistedSettings {
+    fn default() -> Self {
+        Self {
+            all_desktops: false,
+            lang: "en".to_string(),
+            ambient_rim: true,
+            audio_reactive: false,
+            character: "mecha_shark".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct FrontendSettingsPayload {
+    lang: String,
+    character: String,
+    #[serde(rename = "ambientRim")]
+    ambient_rim: bool,
+    #[serde(rename = "audioReactive")]
+    audio_reactive: bool,
+    #[serde(rename = "ambientRimRgba")]
+    ambient_rim_rgba: ambient_rim::AmbientRimPayload,
+}
+
 struct AppState {
     hub: Arc<StateHub>,
+    settings: Mutex<PersistedSettings>,
     move_unlocked: Arc<AtomicBool>,
     all_desktops: Arc<AtomicBool>,
     lang_ko: Arc<AtomicBool>,
@@ -173,97 +211,132 @@ fn app_data_dir() -> Option<std::path::PathBuf> {
     skins::user_skins_dir().and_then(|d| d.parent().map(|p| p.to_path_buf()))
 }
 
-fn read_all_desktops_pref() -> bool {
-    let Some(dir) = app_data_dir() else {
-        return false;
-    };
-    let raw = std::fs::read_to_string(dir.join("all_desktops.txt")).unwrap_or_default();
-    matches!(raw.trim(), "1" | "true" | "yes")
+fn sanitize_char_id(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if !trimmed.is_empty()
+        && trimmed.len() <= 48
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        trimmed
+    } else {
+        "mecha_shark".to_string()
+    }
 }
 
-fn write_all_desktops_pref(enabled: bool) {
+fn load_persisted_settings() -> PersistedSettings {
+    let Some(dir) = app_data_dir() else {
+        return PersistedSettings::default();
+    };
+    let json_path = dir.join("settings.json");
+    if let Ok(raw) = std::fs::read_to_string(&json_path) {
+        if let Ok(mut parsed) = serde_json::from_str::<PersistedSettings>(&raw) {
+            parsed.lang = if parsed.lang.eq_ignore_ascii_case("ko") {
+                "ko".to_string()
+            } else {
+                "en".to_string()
+            };
+            parsed.character = sanitize_char_id(&parsed.character);
+            return parsed;
+        }
+    }
+
+    // One-time transparent migration from legacy individual `.txt` pref files
+    let mut s = PersistedSettings::default();
+    let mut migrated = false;
+    if let Ok(raw) = std::fs::read_to_string(dir.join("all_desktops.txt")) {
+        s.all_desktops = matches!(raw.trim(), "1" | "true" | "yes");
+        migrated = true;
+    }
+    if let Ok(raw) = std::fs::read_to_string(dir.join("lang.txt")) {
+        if raw.trim().eq_ignore_ascii_case("ko") {
+            s.lang = "ko".to_string();
+        }
+        migrated = true;
+    }
+    if let Ok(raw) = std::fs::read_to_string(dir.join("ambient_rim.txt")) {
+        if !raw.trim().is_empty() {
+            s.ambient_rim = !matches!(raw.trim(), "0" | "false" | "no");
+        }
+        migrated = true;
+    }
+    if let Ok(raw) = std::fs::read_to_string(dir.join("audio_reactive.txt")) {
+        s.audio_reactive = matches!(raw.trim(), "1" | "true" | "yes");
+        migrated = true;
+    }
+    if let Ok(raw) = std::fs::read_to_string(dir.join("character.txt")) {
+        s.character = sanitize_char_id(&raw);
+        migrated = true;
+    }
+    if migrated {
+        save_persisted_settings(&s);
+    }
+    s
+}
+
+fn save_persisted_settings(settings: &PersistedSettings) {
     if let Some(dir) = app_data_dir() {
         let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join("all_desktops.txt"), if enabled { "1\n" } else { "0\n" });
+        if let Ok(body) = serde_json::to_string_pretty(settings) {
+            let _ = std::fs::write(dir.join("settings.json"), body + "\n");
+        }
     }
 }
 
-fn read_lang_ko_pref() -> bool {
-    let Some(dir) = app_data_dir() else {
-        return false;
-    };
-    let raw = std::fs::read_to_string(dir.join("lang.txt")).unwrap_or_default();
-    raw.trim().eq_ignore_ascii_case("ko")
-}
-
-fn write_lang_ko_pref(is_ko: bool) {
-    if let Some(dir) = app_data_dir() {
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join("lang.txt"), if is_ko { "ko\n" } else { "en\n" });
+fn update_persisted_settings(state: &AppState, f: impl FnOnce(&mut PersistedSettings)) {
+    if let Ok(mut g) = state.settings.lock() {
+        f(&mut g);
+        save_persisted_settings(&g);
     }
 }
 
-fn read_ambient_rim_pref() -> bool {
-    let Some(dir) = app_data_dir() else {
-        return true;
-    };
-    let raw = std::fs::read_to_string(dir.join("ambient_rim.txt")).unwrap_or_default();
-    if raw.trim().is_empty() {
-        return true;
-    }
-    !matches!(raw.trim(), "0" | "false" | "no")
-}
-
-fn write_ambient_rim_pref(enabled: bool) {
-    if let Some(dir) = app_data_dir() {
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join("ambient_rim.txt"), if enabled { "1\n" } else { "0\n" });
-    }
-}
-
-fn read_audio_reactive_pref() -> bool {
-    let Some(dir) = app_data_dir() else {
-        return false;
-    };
-    let raw = std::fs::read_to_string(dir.join("audio_reactive.txt")).unwrap_or_default();
-    matches!(raw.trim(), "1" | "true" | "yes")
-}
-
-fn write_audio_reactive_pref(enabled: bool) {
-    if let Some(dir) = app_data_dir() {
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(
-            dir.join("audio_reactive.txt"),
-            if enabled { "1\n" } else { "0\n" },
-        );
-    }
+fn active_character_of(state: &AppState) -> String {
+    state
+        .settings
+        .lock()
+        .map(|g| g.character.clone())
+        .unwrap_or_else(|_| "mecha_shark".to_string())
 }
 
 #[tauri::command]
-fn set_ambient_rim(state: State<'_, AppState>, enabled: bool) -> ambient_rim::AmbientRimPayload {
-    state.ambient_rim_enabled.store(enabled, Ordering::Release);
-    state.worker_wake.notify();
-    write_ambient_rim_pref(enabled);
-    if let Ok(g) = state.ambient_rim_item.lock() {
-        if let Some(item) = g.as_ref() {
-            let _ = item.set_checked(enabled);
-        }
-    }
+fn get_settings(state: State<'_, AppState>) -> FrontendSettingsPayload {
+    let s = state
+        .settings
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
     let rgba = state
         .ambient_rim_rgba
         .lock()
         .map(|g| *g)
         .unwrap_or([0.48, 0.58, 0.72, 0.24]);
-    ambient_rim::AmbientRimPayload {
-        r: rgba[0],
-        g: rgba[1],
-        b: rgba[2],
-        strength: rgba[3],
+    FrontendSettingsPayload {
+        lang: s.lang,
+        character: s.character,
+        ambient_rim: s.ambient_rim,
+        audio_reactive: s.audio_reactive,
+        ambient_rim_rgba: ambient_rim::AmbientRimPayload {
+            r: rgba[0],
+            g: rgba[1],
+            b: rgba[2],
+            strength: rgba[3],
+        },
     }
 }
 
 #[tauri::command]
-fn get_ambient_rim(state: State<'_, AppState>) -> ambient_rim::AmbientRimPayload {
+fn set_ambient_rim(state: State<'_, AppState>, enabled: bool) -> ambient_rim::AmbientRimPayload {
+    let prev = state.ambient_rim_enabled.swap(enabled, Ordering::AcqRel);
+    if prev != enabled {
+        state.worker_wake.notify();
+        update_persisted_settings(&state, |s| s.ambient_rim = enabled);
+        if let Ok(g) = state.ambient_rim_item.lock() {
+            if let Some(item) = g.as_ref() {
+                let _ = item.set_checked(enabled);
+            }
+        }
+    }
     let rgba = state
         .ambient_rim_rgba
         .lock()
@@ -279,71 +352,38 @@ fn get_ambient_rim(state: State<'_, AppState>) -> ambient_rim::AmbientRimPayload
 
 #[tauri::command]
 fn set_audio_reactive(state: State<'_, AppState>, enabled: bool) -> bool {
-    state.audio_reactive_enabled.store(enabled, Ordering::Release);
-    state.worker_wake.notify();
-    write_audio_reactive_pref(enabled);
-    if let Ok(g) = state.audio_reactive_item.lock() {
-        if let Some(item) = g.as_ref() {
-            let _ = item.set_checked(enabled);
+    let prev = state.audio_reactive_enabled.swap(enabled, Ordering::AcqRel);
+    if prev != enabled {
+        state.worker_wake.notify();
+        update_persisted_settings(&state, |s| s.audio_reactive = enabled);
+        if let Ok(g) = state.audio_reactive_item.lock() {
+            if let Some(item) = g.as_ref() {
+                let _ = item.set_checked(enabled);
+            }
         }
     }
     enabled
 }
 
 #[tauri::command]
-fn get_audio_reactive(state: State<'_, AppState>) -> bool {
-    state.audio_reactive_enabled.load(Ordering::Relaxed)
-}
-
-fn read_character_pref() -> String {
-    let Some(dir) = app_data_dir() else {
-        return "mecha_shark".to_string();
-    };
-    let raw = std::fs::read_to_string(dir.join("character.txt")).unwrap_or_default();
-    let trimmed = raw.trim().to_ascii_lowercase();
-    if !trimmed.is_empty()
-        && trimmed.len() <= 48
-        && trimmed
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
-        trimmed
-    } else {
-        "mecha_shark".to_string()
-    }
-}
-
-fn write_character_pref(char_id: &str) {
-    let clean = char_id.trim().to_ascii_lowercase();
-    if clean.is_empty()
-        || clean.len() > 48
-        || !clean
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
-        return;
-    }
-    if let Some(dir) = app_data_dir() {
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join("character.txt"), format!("{clean}\n"));
-    }
+fn get_active_character(state: State<'_, AppState>) -> String {
+    active_character_of(&state)
 }
 
 #[tauri::command]
-fn get_active_character() -> String {
-    read_character_pref()
-}
-
-#[tauri::command]
-fn set_active_character(char_id: String) {
-    write_character_pref(&char_id);
+fn set_active_character(app: AppHandle, state: State<'_, AppState>, char_id: String) {
+    let clean = sanitize_char_id(&char_id);
+    update_persisted_settings(&state, |s| s.character = clean);
+    sync_tray_variant_submenu(&app, &skins::discover_skins("skin://"));
 }
 
 #[tauri::command]
 fn set_language(state: State<'_, AppState>, lang: String) {
     let is_ko = lang.eq_ignore_ascii_case("ko");
     state.lang_ko.store(is_ko, Ordering::Relaxed);
-    write_lang_ko_pref(is_ko);
+    update_persisted_settings(&state, |s| {
+        s.lang = if is_ko { "ko".to_string() } else { "en".to_string() };
+    });
 }
 
 fn apply_all_desktops_setting(win: &WebviewWindow, enabled: bool) {
@@ -557,12 +597,15 @@ fn reload_skins(app: AppHandle, activate: Option<String>) -> Vec<ExternalSkin> {
     refresh_external_skins(&app, activate)
 }
 
-fn refresh_external_skins(app: &AppHandle, activate: Option<String>) -> Vec<ExternalSkin> {
-    let found = skins::discover_skins("skin://");
-    let found_ids: HashSet<String> = found.iter().map(|s| format!("var:{}", s.id)).collect();
-
-    // Sync Tray submenu: remove uninstalled skins and add newly discovered skins
+fn sync_tray_variant_submenu(app: &AppHandle, all_skins: &[ExternalSkin]) {
     let st = app.state::<AppState>();
+    let active_char = active_character_of(&st);
+    let scoped: Vec<&ExternalSkin> = all_skins
+        .iter()
+        .filter(|s| s.character.eq_ignore_ascii_case(&active_char))
+        .collect();
+    let found_ids: HashSet<String> = scoped.iter().map(|s| format!("var:{}", s.id)).collect();
+
     if let (Ok(sub_guard), Ok(mut items_guard)) =
         (st.variant_submenu.lock(), st.variant_menu_items.lock())
     {
@@ -577,7 +620,7 @@ fn refresh_external_skins(app: &AppHandle, activate: Option<String>) -> Vec<Exte
                     let _ = sub.remove(&item);
                 }
             }
-            for skin in &found {
+            for skin in scoped {
                 let menu_id = format!("var:{}", skin.id);
                 if !items_guard.contains_key(&menu_id) {
                     if let Ok(item) =
@@ -590,6 +633,11 @@ fn refresh_external_skins(app: &AppHandle, activate: Option<String>) -> Vec<Exte
             }
         }
     };
+}
+
+fn refresh_external_skins(app: &AppHandle, activate: Option<String>) -> Vec<ExternalSkin> {
+    let found = skins::discover_skins("skin://");
+    sync_tray_variant_submenu(app, &found);
 
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.emit(
@@ -680,13 +728,14 @@ fn spawn_skins_watcher(app: AppHandle, last_skins_fp: Arc<Mutex<String>>) {
                             break;
                         }
                     } else {
-                        // Periodic 15s safety check (handles newly created portable skins/ dir)
-                        check_and_refresh();
+                        // Only rescan when a candidate root directory was created or removed;
+                        // existing roots are already monitored event-driven by FindFirstChangeNotificationW.
                         let cur_dirs = skins::candidate_skin_roots()
                             .into_iter()
                             .filter(|p| p.is_dir())
                             .count();
                         if cur_dirs != watch_handles.len() {
+                            check_and_refresh();
                             break;
                         }
                     }
@@ -863,6 +912,7 @@ fn spawn_global_cursor_poller(
 
             let mut last_pt: Option<(i32, i32)> = None;
             let mut last_win_rect: Option<(i32, i32, u32, u32)> = None;
+            let mut last_inside_window = false;
             let mut idle_ticks: u32 = 0;
             let mut desktop_check_ticks: u32 = 0;
             let mut last_visible_state = true;
@@ -872,7 +922,7 @@ fn spawn_global_cursor_poller(
                 let state_code = hub.current_state_code();
                 let sleep_ms = if !last_visible_state {
                     450
-                } else if state_code == STATE_SLEEPING && idle_ticks > 6 {
+                } else if state_code == STATE_SLEEPING && !last_inside_window {
                     200
                 } else if state_code == STATE_DROWSY || idle_ticks > 25 {
                     100
@@ -955,6 +1005,12 @@ fn spawn_global_cursor_poller(
                     && rel_x_phys <= w_phys
                     && rel_y_phys >= 0.0
                     && rel_y_phys <= h_phys;
+                last_inside_window = inside;
+
+                // While sleeping with cursor outside the widget, skip redundant IPC updates
+                if state_code == STATE_SLEEPING && !inside && !rect_changed {
+                    continue;
+                }
 
                 let cx_phys = w_phys * 0.5;
                 let cy_phys = h_phys * 0.35;
@@ -994,12 +1050,14 @@ pub fn run() {
     };
     append_app_log("lifecycle.log", "START Mecha-Shark Companion");
     let hub = StateHub::new();
+    let init_settings = load_persisted_settings();
     let move_unlocked = Arc::new(AtomicBool::new(false));
-    let all_desktops = Arc::new(AtomicBool::new(read_all_desktops_pref()));
-    let lang_ko = Arc::new(AtomicBool::new(read_lang_ko_pref()));
-    let ambient_rim_enabled = Arc::new(AtomicBool::new(read_ambient_rim_pref()));
+    let all_desktops = Arc::new(AtomicBool::new(init_settings.all_desktops));
+    let lang_ko = Arc::new(AtomicBool::new(init_settings.lang.eq_ignore_ascii_case("ko")));
+    let ambient_rim_enabled = Arc::new(AtomicBool::new(init_settings.ambient_rim));
     let ambient_rim_rgba = Arc::new(Mutex::new([0.48f32, 0.58f32, 0.72f32, 0.24f32]));
-    let audio_reactive_enabled = Arc::new(AtomicBool::new(read_audio_reactive_pref()));
+    let audio_reactive_enabled = Arc::new(AtomicBool::new(init_settings.audio_reactive));
+    let init_active_char = init_settings.character.clone();
     let window_visible = Arc::new(AtomicBool::new(true));
     let worker_wake = Arc::new(WakeSignal::new());
     let setup_all_desktops = Arc::clone(&all_desktops);
@@ -1026,6 +1084,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(AppState {
             hub: Arc::clone(&hub),
+            settings: Mutex::new(init_settings),
             move_unlocked: Arc::clone(&move_unlocked),
             all_desktops: Arc::clone(&all_desktops),
             lang_ko: Arc::clone(&lang_ko),
@@ -1083,10 +1142,9 @@ pub fn run() {
             open_skins_folder,
             reload_skins,
             set_language,
+            get_settings,
             set_ambient_rim,
-            get_ambient_rim,
             set_audio_reactive,
-            get_audio_reactive,
             log_frontend_event,
             quit_app
         ])
@@ -1140,6 +1198,9 @@ pub fn run() {
 
             let mut added_items = HashMap::new();
             for skin in skins::discover_skins("skin://") {
+                if !skin.character.eq_ignore_ascii_case(&init_active_char) {
+                    continue;
+                }
                 let menu_id = format!("var:{}", skin.id);
                 let item = MenuItem::with_id(app, &menu_id, &skin.label, true, None::<&str>)?;
                 sub_variant.append(&item)?;
@@ -1323,8 +1384,10 @@ pub fn run() {
                 .on_menu_event(|app, event| {
                     let id = event.id.as_ref();
                     if let Some(char_id) = id.strip_prefix("char:") {
-                        write_character_pref(char_id);
-                        emit_tray_cmd(app, json!({"type": "character", "value": char_id}));
+                        let clean = sanitize_char_id(char_id);
+                        update_persisted_settings(&app.state::<AppState>(), |s| s.character = clean.clone());
+                        sync_tray_variant_submenu(app, &skins::discover_skins("skin://"));
+                        emit_tray_cmd(app, json!({"type": "character", "value": clean}));
                         return;
                     }
                     if let Some(var_id) = id.strip_prefix("var:") {
@@ -1346,13 +1409,15 @@ pub fn run() {
                             let _ = open_skins_folder();
                         }
                         "lang_en" => {
-                            app.state::<AppState>().lang_ko.store(false, Ordering::Relaxed);
-                            write_lang_ko_pref(false);
+                            let st = app.state::<AppState>();
+                            st.lang_ko.store(false, Ordering::Relaxed);
+                            update_persisted_settings(&st, |s| s.lang = "en".to_string());
                             emit_tray_cmd(app, json!({"type": "lang", "value": "en"}));
                         }
                         "lang_ko" => {
-                            app.state::<AppState>().lang_ko.store(true, Ordering::Relaxed);
-                            write_lang_ko_pref(true);
+                            let st = app.state::<AppState>();
+                            st.lang_ko.store(true, Ordering::Relaxed);
+                            update_persisted_settings(&st, |s| s.lang = "ko".to_string());
                             emit_tray_cmd(app, json!({"type": "lang", "value": "ko"}));
                         }
                         "cam_full" => emit_tray_cmd(app, json!({"type": "camera", "value": "full"})),
@@ -1384,7 +1449,7 @@ pub fn run() {
                             let st = app.state::<AppState>();
                             let next = !st.all_desktops.load(Ordering::Relaxed);
                             st.all_desktops.store(next, Ordering::Relaxed);
-                            write_all_desktops_pref(next);
+                            update_persisted_settings(&st, |s| s.all_desktops = next);
                             if let Ok(g) = st.all_desktops_item.lock() {
                                 if let Some(item) = g.as_ref() {
                                     let _ = item.set_checked(next);
@@ -1412,7 +1477,7 @@ pub fn run() {
                             let next = !st.ambient_rim_enabled.load(Ordering::Acquire);
                             st.ambient_rim_enabled.store(next, Ordering::Release);
                             st.worker_wake.notify();
-                            write_ambient_rim_pref(next);
+                            update_persisted_settings(&st, |s| s.ambient_rim = next);
                             if let Ok(g) = st.ambient_rim_item.lock() {
                                 if let Some(item) = g.as_ref() {
                                     let _ = item.set_checked(next);
@@ -1425,7 +1490,7 @@ pub fn run() {
                             let next = !st.audio_reactive_enabled.load(Ordering::Acquire);
                             st.audio_reactive_enabled.store(next, Ordering::Release);
                             st.worker_wake.notify();
-                            write_audio_reactive_pref(next);
+                            update_persisted_settings(&st, |s| s.audio_reactive = next);
                             if let Ok(g) = st.audio_reactive_item.lock() {
                                 if let Some(item) = g.as_ref() {
                                     let _ = item.set_checked(next);

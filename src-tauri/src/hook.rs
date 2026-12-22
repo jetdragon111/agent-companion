@@ -121,7 +121,7 @@ pub fn uninstall_global_hook() -> Result<String, String> {
     Ok("Antigravity 전역 훅을 제거했습니다.".to_string())
 }
 
-fn tool_bubble(tool_name: &str) -> String {
+pub fn tool_bubble(tool_name: &str) -> String {
     match tool_name {
         "read_file" | "view_file" => "파일 확인 중...".to_string(),
         "edit_file" | "replace_file_content" | "multi_replace_file_content" => {

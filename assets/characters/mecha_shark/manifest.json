@@ -249,18 +249,6 @@
       "headTiltBias": 0.035
     }
   },
-  "hitboxes": [
-    { "zone": "dorsal_fin", "rect": [0.455, 0.012, 0.545, 0.095], "layer": "dorsal_fin", "material": "armor" },
-    { "zone": "head",       "rect": [0.405, 0.068, 0.595, 0.195], "layer": "head_base",  "material": "armor" },
-    { "zone": "neck",       "rect": [0.415, 0.180, 0.585, 0.255], "layer": "neck_collar","material": "muscle" },
-    { "zone": "chest",      "rect": [0.310, 0.250, 0.690, 0.410], "layer": "torso_base", "material": "muscle" },
-    { "zone": "abs",        "rect": [0.365, 0.410, 0.635, 0.555], "layer": "torso_base", "material": "muscle" },
-    { "zone": "pelvis",     "rect": [0.365, 0.555, 0.635, 0.665], "layer": "legs_base",  "material": "muscle" },
-    { "zone": "thighs",     "rect": [0.270, 0.660, 0.730, 0.805], "layer": "legs_base",  "material": "muscle" },
-    { "zone": "arm_right",  "rect": [0.075, 0.200, 0.325, 0.675], "layer": "arm_right",  "material": "muscle" },
-    { "zone": "arm_left",   "rect": [0.675, 0.200, 0.925, 0.675], "layer": "arm_left",   "material": "muscle" },
-    { "zone": "tail",       "rect": [0.560, 0.560, 0.975, 0.895], "layer": "tail_back",  "material": "tail" }
-  ],
   "layers": [
     {
       "id": "tail_back",
@@ -270,7 +258,6 @@
       "pivot": [0.5000, 0.6336],
       "bbox": [733, 1257, 1704, 2073],
       "mesh": { "cols": 8, "rows": 6, "mode": "tail_bend" },
-      "parallax": -0.35,
       "physics": { "stiffness": 22.0, "damping": 3.4, "mass": 1.2 }
     },
     {
@@ -280,8 +267,7 @@
       "z": 20,
       "pivot": [0.5000, 0.9803],
       "bbox": [296, 1063, 1456, 2314],
-      "mesh": { "cols": 8, "rows": 12, "mode": "legs_anchor", "softMuscle": true },
-      "parallax": 0.0
+      "mesh": { "cols": 8, "rows": 12, "mode": "legs_anchor", "softMuscle": true }
     },
     {
       "id": "torso_base",
@@ -290,8 +276,7 @@
       "z": 30,
       "pivot": [0.5000, 0.6164],
       "bbox": [370, 259, 1382, 1580],
-      "mesh": { "cols": 10, "rows": 14, "mode": "torso_breath", "softMuscle": true },
-      "parallax": 0.12
+      "mesh": { "cols": 10, "rows": 14, "mode": "torso_breath", "softMuscle": true }
     },
     {
       "id": "arm_left",
@@ -301,7 +286,6 @@
       "pivot": [0.7000, 0.2700],
       "bbox": [1176, 463, 1619, 1557],
       "mesh": { "cols": 6, "rows": 10, "mode": "arm_pendulum", "softMuscle": true },
-      "parallax": 0.18,
       "physics": { "stiffness": 32.0, "damping": 5.2, "mass": 1.0 }
     },
     {
@@ -312,7 +296,6 @@
       "pivot": [0.3000, 0.2700],
       "bbox": [132, 461, 577, 1558],
       "mesh": { "cols": 6, "rows": 10, "mode": "arm_pendulum", "softMuscle": true },
-      "parallax": 0.18,
       "physics": { "stiffness": 32.0, "damping": 5.2, "mass": 1.0 }
     },
     {
@@ -322,8 +305,7 @@
       "z": 50,
       "pivot": [0.5000, 0.2269],
       "bbox": [491, 233, 1257, 577],
-      "mesh": { "cols": 10, "rows": 8, "mode": "neck_soft", "softMuscle": true },
-      "parallax": 0.22
+      "mesh": { "cols": 10, "rows": 8, "mode": "neck_soft", "softMuscle": true }
     },
     {
       "id": "dorsal_fin",
@@ -333,7 +315,6 @@
       "pivot": [0.5000, 0.0749],
       "bbox": [835, 40, 915, 221],
       "mesh": { "cols": 2, "rows": 4, "mode": "rigid" },
-      "parallax": -0.45,
       "physics": { "stiffness": 65.0, "damping": 7.5, "mass": 0.7 }
     },
     {
@@ -343,8 +324,7 @@
       "z": 70,
       "pivot": [0.5000, 0.1490],
       "bbox": [746, 294, 1006, 424],
-      "mesh": { "cols": 4, "rows": 4, "mode": "jaw_open" },
-      "parallax": 0.45
+      "mesh": { "cols": 4, "rows": 4, "mode": "jaw_open" }
     },
     {
       "id": "jaw_lower",
@@ -353,8 +333,7 @@
       "z": 80,
       "pivot": [0.5000, 0.1348],
       "bbox": [725, 250, 1027, 465],
-      "mesh": { "cols": 6, "rows": 6, "mode": "jaw_open" },
-      "parallax": 0.65
+      "mesh": { "cols": 6, "rows": 6, "mode": "jaw_open" }
     },
     {
       "id": "eye_sclera_l",
@@ -363,8 +342,7 @@
       "z": 90,
       "pivot": [0.5519, 0.1109],
       "bbox": [939, 231, 995, 287],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" },
-      "parallax": 0.55
+      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
     },
     {
       "id": "eye_sclera_r",
@@ -373,8 +351,7 @@
       "z": 91,
       "pivot": [0.4492, 0.1100],
       "bbox": [760, 232, 814, 282],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" },
-      "parallax": 0.55
+      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
     },
     {
       "id": "eye_iris_l",
@@ -385,8 +362,7 @@
       "z": 95,
       "pivot": [0.5462, 0.1122],
       "bbox": [946, 248, 969, 276],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" },
-      "parallax": 0.62
+      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
     },
     {
       "id": "eye_iris_r",
@@ -397,8 +373,7 @@
       "z": 96,
       "pivot": [0.4532, 0.1122],
       "bbox": [782, 247, 807, 276],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" },
-      "parallax": 0.62
+      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
     },
     {
       "id": "eyelid_l",
@@ -408,8 +383,7 @@
       "z": 98,
       "pivot": [0.5525, 0.0993],
       "bbox": [941, 232, 995, 280],
-      "mesh": { "cols": 4, "rows": 4, "mode": "eyelid_curve" },
-      "parallax": 0.55
+      "mesh": { "cols": 4, "rows": 4, "mode": "eyelid_curve" }
     },
     {
       "id": "eyelid_r",
@@ -419,8 +393,7 @@
       "z": 99,
       "pivot": [0.4486, 0.0993],
       "bbox": [759, 232, 814, 281],
-      "mesh": { "cols": 4, "rows": 4, "mode": "eyelid_curve" },
-      "parallax": 0.55
+      "mesh": { "cols": 4, "rows": 4, "mode": "eyelid_curve" }
     },
     {
       "id": "head_base",
@@ -429,8 +402,7 @@
       "z": 100,
       "pivot": [0.5000, 0.1648],
       "bbox": [726, 153, 1025, 395],
-      "mesh": { "cols": 4, "rows": 4, "mode": "rigid" },
-      "parallax": 0.50
+      "mesh": { "cols": 4, "rows": 4, "mode": "rigid" }
     },
     {
       "id": "brow_l",
@@ -439,8 +411,7 @@
       "z": 110,
       "pivot": [0.5240, 0.1062],
       "bbox": [903, 179, 1010, 266],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" },
-      "parallax": 0.72
+      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
     },
     {
       "id": "brow_r",
@@ -449,8 +420,7 @@
       "z": 111,
       "pivot": [0.4760, 0.1062],
       "bbox": [743, 177, 845, 268],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" },
-      "parallax": 0.72
+      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
     }
   ]
 }

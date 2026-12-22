@@ -245,6 +245,8 @@ pub fn skins_fingerprint() -> String {
     for s in list {
         out.push_str(&s.id);
         out.push(':');
+        out.push_str(&s.character);
+        out.push(':');
         out.push_str(&s.label);
         for (k, v) in s.layers {
             out.push(',');

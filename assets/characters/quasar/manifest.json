@@ -20,7 +20,6 @@
       "softMuscle": true,
       "softMuscleScale": 0.25,
       "vfxTheme": "quasar",
-      "errorTailTap": false,
       "allowClosedJaw": true
     },
     "softMuscle": {
@@ -277,20 +276,6 @@
       "headTiltBias": 0.028
     }
   },
-  "hitboxes": [
-    { "zone": "horns",      "rect": [0.395, 0.015, 0.605, 0.105], "layer": "horns",      "material": "armor" },
-    { "zone": "head",       "rect": [0.395, 0.048, 0.598, 0.202], "layer": "head_base",  "material": "armor" },
-    { "zone": "neck",       "rect": [0.320, 0.125, 0.668, 0.278], "layer": "neck_collar","material": "armor" },
-    { "zone": "chest",      "rect": [0.283, 0.249, 0.688, 0.415], "layer": "torso_base", "material": "armor" },
-    { "zone": "abs",        "rect": [0.330, 0.415, 0.640, 0.560], "layer": "torso_base", "material": "armor" },
-    { "zone": "pelvis",     "rect": [0.330, 0.560, 0.640, 0.665], "layer": "legs_base",  "material": "armor" },
-    { "zone": "thighs",     "rect": [0.220, 0.655, 0.750, 0.785], "layer": "legs_base",  "material": "armor" },
-    { "zone": "arm_right",  "rect": [0.155, 0.245, 0.345, 0.695], "layer": "arm_right",  "material": "armor" },
-    { "zone": "arm_left",   "rect": [0.630, 0.250, 0.822, 0.702], "layer": "arm_left",   "material": "armor" },
-    { "zone": "wing_right", "rect": [0.007, 0.044, 0.435, 0.760], "layer": "wing_right", "material": "wing" },
-    { "zone": "wing_left",  "rect": [0.580, 0.058, 0.993, 0.765], "layer": "wing_left",  "material": "wing" },
-    { "zone": "tail",       "rect": [0.400, 0.560, 0.955, 0.952], "layer": "tail_back",  "material": "tail" }
-  ],
   "layers": [
     {
       "id": "tail_back",
@@ -300,7 +285,6 @@
       "pivot": [0.4745, 0.6250],
       "bbox": [712, 1255, 1701, 2131],
       "mesh": { "cols": 8, "rows": 8, "mode": "tail_bend" },
-      "parallax": -0.30,
       "physics": { "stiffness": 20.0, "damping": 3.6, "mass": 1.35 }
     },
     {
@@ -311,7 +295,6 @@
       "pivot": [0.6278, 0.2455],
       "bbox": [1036, 129, 1771, 1712],
       "mesh": { "cols": 8, "rows": 10, "mode": "wing_flap" },
-      "parallax": -0.24,
       "physics": { "stiffness": 26.0, "damping": 4.8, "mass": 1.25 }
     },
     {
@@ -322,7 +305,6 @@
       "pivot": [0.3615, 0.2433],
       "bbox": [13, 98, 773, 1699],
       "mesh": { "cols": 8, "rows": 10, "mode": "wing_flap" },
-      "parallax": -0.24,
       "physics": { "stiffness": 26.0, "damping": 4.8, "mass": 1.25 }
     },
     {
@@ -332,8 +314,7 @@
       "z": 20,
       "pivot": [0.4745, 0.9850],
       "bbox": [282, 1079, 1411, 2235],
-      "mesh": { "cols": 8, "rows": 12, "mode": "legs_anchor", "softMuscle": true },
-      "parallax": 0.0
+      "mesh": { "cols": 8, "rows": 12, "mode": "legs_anchor", "softMuscle": true }
     },
     {
       "id": "torso_base",
@@ -342,8 +323,7 @@
       "z": 30,
       "pivot": [0.4854, 0.6200],
       "bbox": [505, 558, 1227, 1466],
-      "mesh": { "cols": 10, "rows": 14, "mode": "torso_breath", "softMuscle": true },
-      "parallax": 0.10
+      "mesh": { "cols": 10, "rows": 14, "mode": "torso_breath", "softMuscle": true }
     },
     {
       "id": "arm_left",
@@ -353,7 +333,6 @@
       "pivot": [0.6642, 0.3036],
       "bbox": [1130, 562, 1464, 1572],
       "mesh": { "cols": 6, "rows": 10, "mode": "arm_pendulum", "softMuscle": true },
-      "parallax": 0.16,
       "physics": { "stiffness": 26.0, "damping": 9.2, "mass": 2.4 }
     },
     {
@@ -364,7 +343,6 @@
       "pivot": [0.3111, 0.3013],
       "bbox": [280, 549, 613, 1553],
       "mesh": { "cols": 6, "rows": 10, "mode": "arm_pendulum", "softMuscle": true },
-      "parallax": 0.16,
       "physics": { "stiffness": 26.0, "damping": 9.2, "mass": 2.4 }
     },
     {
@@ -374,8 +352,7 @@
       "z": 50,
       "pivot": [0.4944, 0.2433],
       "bbox": [573, 279, 1191, 621],
-      "mesh": { "cols": 10, "rows": 8, "mode": "neck_soft", "softMuscle": true },
-      "parallax": 0.20
+      "mesh": { "cols": 10, "rows": 8, "mode": "neck_soft", "softMuscle": true }
     },
     {
       "id": "horns",
@@ -385,7 +362,6 @@
       "pivot": [0.4955, 0.0980],
       "bbox": [710, 37, 1070, 236],
       "mesh": { "cols": 2, "rows": 2, "mode": "rigid" },
-      "parallax": -0.34,
       "physics": { "stiffness": 95.0, "damping": 11.0, "mass": 0.8 }
     },
     {
@@ -395,8 +371,7 @@
       "z": 70,
       "pivot": [0.4905, 0.1650],
       "bbox": [784, 309, 966, 434],
-      "mesh": { "cols": 4, "rows": 4, "mode": "jaw_open" },
-      "parallax": 0.40
+      "mesh": { "cols": 4, "rows": 4, "mode": "jaw_open" }
     },
     {
       "id": "jaw_lower",
@@ -405,8 +380,7 @@
       "z": 80,
       "pivot": [0.4922, 0.1520],
       "bbox": [739, 283, 1017, 451],
-      "mesh": { "cols": 6, "rows": 6, "mode": "jaw_open" },
-      "parallax": 0.58
+      "mesh": { "cols": 6, "rows": 6, "mode": "jaw_open" }
     },
     {
       "id": "eye_sclera_l",
@@ -415,8 +389,7 @@
       "z": 90,
       "pivot": [0.5286, 0.1165],
       "bbox": [906, 239, 980, 283],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" },
-      "parallax": 0.50
+      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
     },
     {
       "id": "eye_sclera_r",
@@ -425,8 +398,7 @@
       "z": 91,
       "pivot": [0.4456, 0.1221],
       "bbox": [764, 249, 826, 298],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" },
-      "parallax": 0.50
+      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
     },
     {
       "id": "eye_iris_l",
@@ -437,8 +409,7 @@
       "z": 95,
       "pivot": [0.5269, 0.1172],
       "bbox": [921, 242, 959, 283],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" },
-      "parallax": 0.58
+      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
     },
     {
       "id": "eye_iris_r",
@@ -449,8 +420,7 @@
       "z": 96,
       "pivot": [0.4538, 0.1217],
       "bbox": [793, 252, 826, 293],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" },
-      "parallax": 0.58
+      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
     },
     {
       "id": "eyelid_l",
@@ -460,8 +430,7 @@
       "z": 98,
       "pivot": [0.5286, 0.1107],
       "bbox": [906, 213, 980, 283],
-      "mesh": { "cols": 4, "rows": 4, "mode": "eyelid_curve" },
-      "parallax": 0.50
+      "mesh": { "cols": 4, "rows": 4, "mode": "eyelid_curve" }
     },
     {
       "id": "eyelid_r",
@@ -471,8 +440,7 @@
       "z": 99,
       "pivot": [0.4453, 0.1163],
       "bbox": [763, 223, 826, 298],
-      "mesh": { "cols": 4, "rows": 4, "mode": "eyelid_curve" },
-      "parallax": 0.50
+      "mesh": { "cols": 4, "rows": 4, "mode": "eyelid_curve" }
     },
     {
       "id": "head_base",
@@ -481,8 +449,7 @@
       "z": 100,
       "pivot": [0.4955, 0.1720],
       "bbox": [705, 108, 1063, 397],
-      "mesh": { "cols": 4, "rows": 4, "mode": "rigid" },
-      "parallax": 0.45
+      "mesh": { "cols": 4, "rows": 4, "mode": "rigid" }
     },
     {
       "id": "brow_l",
@@ -491,8 +458,7 @@
       "z": 110,
       "pivot": [0.5132, 0.0940],
       "bbox": [894, 197, 937, 224],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" },
-      "parallax": 0.65
+      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
     },
     {
       "id": "brow_r",
@@ -501,8 +467,7 @@
       "z": 111,
       "pivot": [0.4549, 0.0962],
       "bbox": [800, 209, 823, 222],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" },
-      "parallax": 0.65
+      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
     }
   ]
 }

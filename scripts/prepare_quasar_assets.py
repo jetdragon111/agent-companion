@@ -24,7 +24,6 @@ Key operations:
   - Cleans stray alpha noise (< 24), prunes isolated dust (< 30px), and zeros RGB on alpha==0.
 """
 
-import math
 import os
 import shutil
 from collections import deque
@@ -152,34 +151,6 @@ def clean_alpha_and_optimize(im: Image.Image, alpha_cutoff: int = 24, min_comp_p
     compact.paste(out, (0, 0), mask_nonzero)
     cr, cg, cb, _ = compact.split()
     return Image.merge("RGBA", (cr, cg, cb, a_clean))
-
-
-def find_eye_centers(im: Image.Image, y_min: int, y_max: int, x_min: int, x_max: int, x_mid: int):
-    px = im.load()
-    left_pts, right_pts = [], []
-    for y in range(y_min, y_max):
-        for x in range(x_min, x_max):
-            r, g, b = px[x, y][:3]
-            a = px[x, y][3] if im.mode == "RGBA" else 255
-            if a > 128 and b > 140 and (b - r) > 50 and g > 100:
-                if x < x_mid:
-                    right_pts.append((x, y))
-                else:
-                    left_pts.append((x, y))
-
-    def stats(pts):
-        xs = [p[0] for p in pts]
-        ys = [p[1] for p in pts]
-        return (
-            sum(xs) / len(xs),
-            sum(ys) / len(ys),
-            min(xs),
-            min(ys),
-            max(xs),
-            max(ys),
-        )
-
-    return stats(right_pts), stats(left_pts)
 
 
 def compute_face_registration():
@@ -438,77 +409,6 @@ def split_lr_canvas(im: Image.Image, split_x: int):
     im_r.paste(im.crop((0, 0, split_x, h)), (0, 0))
     im_l.paste(im.crop((split_x, 0, w, h)), (split_x, 0))
     return im_l, im_r
-
-
-def draw_cel_dragon_iris(cx: float, cy: float, rx: float, ry: float) -> Image.Image:
-    """
-    Procedurally render a crisp 4x-supersampled FLAT cel-shaded cyan dragon iris
-    with a razor-sharp vertical dragon slit pupil (matching Quasar.png's cel art style,
-    zero realistic 3D gradients or uncanny catchlights).
-    """
-    ss = 4
-    pad = 8
-    x0 = int(math.floor(cx - rx - pad))
-    y0 = int(math.floor(cy - ry - pad))
-    x1 = int(math.ceil(cx + rx + pad))
-    y1 = int(math.ceil(cy + ry + pad))
-    pw, ph = x1 - x0, y1 - y0
-    hi = Image.new("RGBA", (pw * ss, ph * ss), (0, 0, 0, 0))
-    hpx = hi.load()
-
-    lcx = (cx - x0) * ss
-    lcy = (cy - y0) * ss
-    lrx = rx * ss
-    lry = ry * ss
-
-    # Flat cel palette sampled directly from Quasar.png
-    col_body = (44, 214, 255)   # Crisp cel cyan-blue
-    col_edge = (22, 148, 216)   # Clean cel outer ring (thin)
-    col_slit = (12, 18, 26)     # Sharp dark vertical dragon slit pupil
-
-    for py in range(ph * ss):
-        dy = (py - lcy) / lry
-        for px_i in range(pw * ss):
-            dx = (px_i - lcx) / lrx
-            d2 = dx * dx + dy * dy
-            if d2 > 1.08:
-                continue
-            d = math.sqrt(d2)
-            if d <= 0.94:
-                a = 255
-            elif d <= 1.04:
-                a = int(255 * (1.04 - d) / 0.10)
-            else:
-                a = 0
-            if a <= 0:
-                continue
-
-            # Thin crisp cel border band (hard transition, no 3D spherical shading)
-            if d > 0.82:
-                edge_t = min(1.0, (d - 0.82) / 0.08)
-                r = col_body[0] * (1.0 - edge_t) + col_edge[0] * edge_t
-                g = col_body[1] * (1.0 - edge_t) + col_edge[1] * edge_t
-                b = col_body[2] * (1.0 - edge_t) + col_edge[2] * edge_t
-            else:
-                r, g, b = col_body
-
-            # Crisp vertical dragon slit pupil
-            slit_y = abs(dy) / 0.66
-            if slit_y < 1.0:
-                slit_half_w = 0.24 * math.pow(1.0 - slit_y * slit_y, 0.72)
-                adx = abs(dx)
-                if adx < slit_half_w + 0.04:
-                    t = max(0.0, min(1.0, (slit_half_w + 0.04 - adx) / 0.07))
-                    r = r * (1.0 - t) + col_slit[0] * t
-                    g = g * (1.0 - t) + col_slit[1] * t
-                    b = b * (1.0 - t) + col_slit[2] * t
-
-            hpx[px_i, py] = (int(r), int(g), int(b), a)
-
-    lo = hi.resize((pw, ph), Image.LANCZOS)
-    canvas = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
-    canvas.paste(lo, (x0, y0))
-    return canvas
 
 
 def dilate_edge_rgb(im: Image.Image, passes: int = 3) -> Image.Image:

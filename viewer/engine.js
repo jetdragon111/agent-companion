@@ -17,7 +17,6 @@ uniform mat3 uWorldMat;       // Layer world transform (pixel space -> pixel spa
 uniform mat3 uInvMaskMat;     // Inverse world transform of clipping mask layer
 uniform vec4 uMaskRect;       // (mx0, my0, mw, mh) canonical pixel rect of clipping mask texture
 uniform mat3 uViewProj;       // Camera ortho projection (pixel space -> clip space)
-uniform vec2 uCanvasSize;     // Canonical canvas pixel size (e.g. 1752x2336 or 1784x2240)
 uniform vec2 uPivotPx;        // Layer pivot in pixel space
 uniform vec2 uHeadPivotPx;    // Head pivot in pixel space (used by neck_soft)
 uniform vec2 uTailAxis;       // Normalized tail spine axis vector (per-character)
@@ -266,7 +265,6 @@ uniform vec2  uBlushCenterL;
 uniform vec2  uBlushRadius;
 uniform vec2  uBlushMouthFadeY;
 uniform vec2  uTexelSize;
-uniform float uSuitSmooth;
 uniform float uSuitPattern;
 uniform vec4  uPatternBounds;     // (minX, minY, maxX, maxY) in master canvas px for suit pattern
 uniform float uGroinPatternScale; // 1.0 for standard, lower (~0.42) for non-standard variations on groin
@@ -306,16 +304,17 @@ float hexWeavePattern(vec2 p, float cellPx, float pxFootprint) {
   return (bevel - seam * 0.85) * aaFade;
 }
 
-vec3 applyTorsoSuitFinish(vec3 baseRgb, vec4 rawTex, vec2 uv, vec2 localPos, float pxFootprint) {
-  float ySmooth = smoothstep(488.0, 540.0, localPos.y) * smoothstep(1405.0, 1295.0, localPos.y);
-  float xSmooth = smoothstep(420.0, 495.0, localPos.x) * smoothstep(1332.0, 1257.0, localPos.x);
+vec3 applySuitPattern(vec3 baseRgb, vec4 rawTex, vec2 uv, vec2 localPos, float pxFootprint) {
+  // Skip early when screen-space pixel footprint exceeds hex micro-weave anti-alias cutoff
+  const float cellPx = 17.5;
+  if (pxFootprint >= cellPx * 0.58) return baseRgb;
+
   float patX = smoothstep(uPatternBounds.x, uPatternBounds.x + 36.0, localPos.x)
              * smoothstep(uPatternBounds.z, uPatternBounds.z - 36.0, localPos.x);
   float patY = smoothstep(uPatternBounds.y, uPatternBounds.y + 36.0, localPos.y)
              * smoothstep(uPatternBounds.w, uPatternBounds.w - 36.0, localPos.y);
   float patBoundsMask = patX * patY;
-  float zoneMax = max(ySmooth * xSmooth * uSuitSmooth, patBoundsMask * uSuitPattern);
-  if (zoneMax <= 0.002) return baseRgb;
+  if (patBoundsMask * uSuitPattern <= 0.002) return baseRgb;
 
   float selfMuscle = muscleToneWeight(rawTex.rgb);
   if (selfMuscle <= 0.01) return baseRgb;
@@ -335,73 +334,7 @@ vec3 applyTorsoSuitFinish(vec3 baseRgb, vec4 rawTex, vec2 uv, vec2 localPos, flo
     borderSafe = min(borderSafe, mix(0.22, 1.0, gOk));
   }
 
-  vec3 rgb = baseRgb;
-  float smoothMask = selfMuscle * borderSafe * ySmooth * xSmooth * uSuitSmooth;
-
-  if (smoothMask > 0.002) {
-    // Two-ring muscle-only neighborhood kernel to bridge deep chest cleavage & abs crevices
-    const vec2 dirsA[8] = vec2[8](
-      vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0),
-      vec2( 0.7071,  0.7071), vec2(-0.7071,  0.7071), vec2( 0.7071, -0.7071), vec2(-0.7071, -0.7071)
-    );
-    const vec2 dirsB[8] = vec2[8](
-      vec2( 0.9239,  0.3827), vec2(-0.9239,  0.3827), vec2( 0.9239, -0.3827), vec2(-0.9239, -0.3827),
-      vec2( 0.3827,  0.9239), vec2(-0.3827,  0.9239), vec2( 0.3827, -0.9239), vec2(-0.3827, -0.9239)
-    );
-
-    vec3 sumAvg = vec3(0.0);
-    float wAvg = 0.0;
-    vec3 sumFill = vec3(0.0);
-    float wFill = 0.0;
-
-    for (int i = 0; i < 8; i++) {
-      vec4 t1 = textureLod(uTex, uv + dirsA[i] * 11.0 * uTexelSize, tapLod);
-      float m1 = smoothstep(0.65, 0.95, t1.a) * muscleToneWeight(t1.rgb);
-      float l1 = dot(t1.rgb, vec3(0.299, 0.587, 0.114));
-      float f1 = m1 * smoothstep(0.07, 0.21, l1);
-      sumAvg += t1.rgb * m1;
-      wAvg += m1;
-      sumFill += t1.rgb * f1;
-      wFill += f1;
-
-      vec4 t2 = textureLod(uTex, uv + dirsB[i] * 24.0 * uTexelSize, tapLod);
-      float m2 = smoothstep(0.65, 0.95, t2.a) * muscleToneWeight(t2.rgb) * 0.85;
-      float l2 = dot(t2.rgb, vec3(0.299, 0.587, 0.114));
-      float f2 = m2 * smoothstep(0.07, 0.21, l2);
-      sumAvg += t2.rgb * m2;
-      wAvg += m2;
-      sumFill += t2.rgb * f2;
-      wFill += f2;
-    }
-
-    if (wAvg > 0.05) {
-      vec3 neighAvg = sumAvg / wAvg;
-      vec3 neighFill = wFill > 0.05 ? (sumFill / wFill) : neighAvg;
-      vec3 fillTarget = mix(neighAvg, neighFill, 0.62);
-
-      float curLum = dot(rgb, vec3(0.299, 0.587, 0.114));
-      float targetLum = dot(fillTarget, vec3(0.299, 0.587, 0.114));
-
-      // 1) Crevice Lift: raise deep dark chest/abs furrows toward surrounding matte charcoal tone
-      float creviceDepth = clamp((targetLum - curLum) / max(targetLum, 0.08), 0.0, 1.0);
-      float liftAmt = smoothstep(0.06, 0.62, creviceDepth) * 0.80 * smoothMask;
-      rgb = mix(rgb, fillTarget, liftAmt);
-
-      // 2) Matte Tone Compression: damp overly glossy/bulbous highlights & deep contrast troughs
-      float postLum = dot(rgb, vec3(0.299, 0.587, 0.114));
-      float specExcess = clamp((postLum - 0.245) / 0.17, 0.0, 1.0);
-      vec3 matteCap = mix(neighAvg, vec3(0.235, 0.240, 0.255), 0.45);
-      rgb = mix(rgb, matteCap, specExcess * 0.56 * smoothMask);
-
-      // Gentle overall shadow-floor compression toward suit midtone for calm tactical read
-      float floorGap = clamp((0.175 - postLum) / 0.175, 0.0, 1.0);
-      rgb = mix(rgb, max(rgb, vec3(0.165, 0.168, 0.178)), floorGap * 0.42 * smoothMask);
-    }
-  }
-
-  // 3) Subtle Techwear Hexagonal Micro-Mesh Pattern across full synthetic suit (neck, torso, arms, thighs)
-  // Soften ONLY the tapered center groin on torso_base when a non-standard variation is active;
-  // legs_base passes uGroinPatternScale = 1.0 so thighs always retain full pattern clarity.
+  // Subtle Techwear Hexagonal Micro-Mesh Pattern across synthetic suit (neck, torso, arms, thighs)
   float groinMult = 1.0;
   if (uGroinPatternScale < 0.999) {
     float yTaper = clamp((localPos.y - 1315.0) / 245.0, 0.0, 1.0);
@@ -413,13 +346,11 @@ vec3 applyTorsoSuitFinish(vec3 baseRgb, vec4 rawTex, vec2 uv, vec2 localPos, flo
   }
 
   float patMask = selfMuscle * borderSafe * patBoundsMask * uSuitPattern * groinMult;
-  if (patMask > 0.002) {
-    float hex = hexWeavePattern(localPos, 17.5, pxFootprint);
-    vec3 weaveTint = hex >= 0.0 ? vec3(0.95, 0.98, 1.05) : vec3(0.92, 0.94, 0.98);
-    rgb = clamp(rgb + weaveTint * (hex * 0.025 * patMask), 0.0, 1.0);
-  }
+  if (patMask <= 0.002) return baseRgb;
 
-  return rgb;
+  float hex = hexWeavePattern(localPos, cellPx, pxFootprint);
+  vec3 weaveTint = hex >= 0.0 ? vec3(0.95, 0.98, 1.05) : vec3(0.92, 0.94, 0.98);
+  return clamp(baseRgb + weaveTint * (hex * 0.025 * patMask), 0.0, 1.0);
 }
 
 void main() {
@@ -456,8 +387,8 @@ void main() {
     }
   }
 
-  if ((uSuitSmooth > 0.001 || uSuitPattern > 0.001) && uIsBloom == 0) {
-    rgb = applyTorsoSuitFinish(rgb, tex, vTexCoord, vLocalPos, pxFootprint);
+  if (uSuitPattern > 0.001 && uIsBloom == 0) {
+    rgb = applySuitPattern(rgb, tex, vTexCoord, vLocalPos, pxFootprint);
   }
 
   if (uBlush > 0.001 && uIsBloom == 0) {
@@ -772,7 +703,6 @@ export class WebGL2RigEngine {
     // Camera state (smoothly lerped toward target)
     this.camera = { centerX: 0.5, centerY: 0.505, zoom: 1.0 };
     this.cameraTarget = { centerX: 0.5, centerY: 0.505, zoom: 1.0 };
-    this.transparentBg = false;
     this.suitSmooth = 0.78;
     this.suitPattern = 0.65;
     this.rimEnabled = true;
@@ -798,6 +728,8 @@ export class WebGL2RigEngine {
     this._bakeVao = null;
     this._bakeFbo = null;
     this._bakedTorsoTex = null;
+    this._bakedTorsoW = 0;
+    this._bakedTorsoH = 0;
     this._bakedTorsoSrcTex = null;
     this._bakedTorsoSmooth = -1;
     this.contextLost = false;
@@ -857,7 +789,6 @@ export class WebGL2RigEngine {
       invMaskMat: gl.getUniformLocation(prog, "uInvMaskMat"),
       maskRect: gl.getUniformLocation(prog, "uMaskRect"),
       viewProj: gl.getUniformLocation(prog, "uViewProj"),
-      canvasSize: gl.getUniformLocation(prog, "uCanvasSize"),
       pivotPx: gl.getUniformLocation(prog, "uPivotPx"),
       headPivotPx: gl.getUniformLocation(prog, "uHeadPivotPx"),
       tailAxis: gl.getUniformLocation(prog, "uTailAxis"),
@@ -881,7 +812,6 @@ export class WebGL2RigEngine {
       blushRadius: gl.getUniformLocation(prog, "uBlushRadius"),
       blushMouthFadeY: gl.getUniformLocation(prog, "uBlushMouthFadeY"),
       texelSize: gl.getUniformLocation(prog, "uTexelSize"),
-      suitSmooth: gl.getUniformLocation(prog, "uSuitSmooth"),
       suitPattern: gl.getUniformLocation(prog, "uSuitPattern"),
       patternBounds: gl.getUniformLocation(prog, "uPatternBounds"),
       groinPatternScale: gl.getUniformLocation(prog, "uGroinPatternScale"),
@@ -928,13 +858,15 @@ export class WebGL2RigEngine {
       this.gl.deleteTexture(this._bakedTorsoTex);
       this._bakedTorsoTex = null;
     }
+    this._bakedTorsoW = 0;
+    this._bakedTorsoH = 0;
     this._bakedTorsoSrcTex = null;
     this._bakedTorsoSmooth = -1;
   }
 
   /**
    * Ensure `torso_base` has an up-to-date offscreen FBO pre-baked texture for `uSuitSmooth`.
-   * Re-bakes only when `torso_base` texture or `suitSmooth` slider changes; eliminates 20 taps/px per frame.
+   * Reuses the existing GPU texture across slider adjustments when dimensions match.
    */
   _ensureTorsoSuitBake(layer) {
     if (!this.features.suitFinish || !this._bakeProgram || !this._bakeFbo || !layer || layer.id !== "torso_base") {
@@ -942,6 +874,15 @@ export class WebGL2RigEngine {
     }
     if (this.suitSmooth <= 0.001) {
       if (this._bakedTorsoTex) this._disposeBakedTorso();
+      // Lazily generate mipmaps on the raw torso texture only if user dials Suit Soften down to 0%
+      if (!layer.hasMipmap && layer.texture) {
+        const gl = this.gl;
+        gl.bindTexture(gl.TEXTURE_2D, layer.texture);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        layer.hasMipmap = true;
+      }
       return null;
     }
     if (
@@ -957,20 +898,23 @@ export class WebGL2RigEngine {
     const w = Math.max(1, Math.round(tRect[2]));
     const h = Math.max(1, Math.round(tRect[3]));
 
-    this._disposeBakedTorso();
-    const outTex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, outTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    let outTex = this._bakedTorsoTex;
+    if (!outTex || this._bakedTorsoW !== w || this._bakedTorsoH !== h) {
+      this._disposeBakedTorso();
+      outTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, outTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this._bakeFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, outTex, 0);
     const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
     if (status !== gl.FRAMEBUFFER_COMPLETE) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.deleteTexture(outTex);
+      if (outTex !== this._bakedTorsoTex) gl.deleteTexture(outTex);
       return null;
     }
 
@@ -1001,6 +945,8 @@ export class WebGL2RigEngine {
     gl.useProgram(this.program);
 
     this._bakedTorsoTex = outTex;
+    this._bakedTorsoW = w;
+    this._bakedTorsoH = h;
     this._bakedTorsoSrcTex = layer.texture;
     this._bakedTorsoSmooth = this.suitSmooth;
     return outTex;
@@ -1020,7 +966,21 @@ export class WebGL2RigEngine {
       return def.cropRect;
     }
     const bb = def.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
-    const pad = 36;
+    const id = def.id || "";
+    const noRim =
+      Boolean(def.emissive) ||
+      Boolean(def.clipMask) ||
+      id === "eye_sclera_l" ||
+      id === "eye_sclera_r" ||
+      id === "jaw_lower" ||
+      id === "mouth_inner";
+    const isFace =
+      id === "head_base" ||
+      id === "brow_l" ||
+      id === "brow_r" ||
+      id === "dorsal_fin" ||
+      id === "horns";
+    const pad = noRim ? 16 : isFace ? 18 : 36;
     const rx0 = Math.max(0, Math.floor(bb[0]) - pad);
     const ry0 = Math.max(0, Math.floor(bb[1]) - pad);
     const rx1 = Math.min(this.canvasWidth, Math.ceil(bb[2]) + 1 + pad);
@@ -1053,8 +1013,12 @@ export class WebGL2RigEngine {
     try {
       const { source, texRect } = decoded;
       const isMaskLayer = this.manifest.layers.some((l) => l.clipMask === def.id);
+      const isBakedTorsoSource =
+        def.id === "torso_base" && this.features.suitFinish && Boolean(this._bakeProgram) && this.suitSmooth > 0.001;
       const needMipmap =
-        !isMaskLayer && (Boolean(def.mesh?.softMuscle) || Math.max(texRect[2], texRect[3]) >= 160);
+        !isMaskLayer &&
+        !isBakedTorsoSource &&
+        (Boolean(def.mesh?.softMuscle) || Math.max(texRect[2], texRect[3]) >= 160);
       const texture = this._createTexture(source, needMipmap);
       const sampleMap = this._buildLayerSampleMap(source, texRect, Boolean(def.mesh?.softMuscle));
       const mesh = this._createGridMesh(
@@ -1065,7 +1029,7 @@ export class WebGL2RigEngine {
         def.id,
         texRect
       );
-      const asset = { file: relFile, texture, sampleMap, mesh, texRect };
+      const asset = { file: relFile, texture, hasMipmap: needMipmap, sampleMap, mesh, texRect };
       const oldCached = this._layerAssetCache.get(cacheKey);
       this._layerAssetCache.set(cacheKey, asset);
       if (oldCached && oldCached.texture !== texture) {
@@ -1155,6 +1119,9 @@ export class WebGL2RigEngine {
     }
 
     // Load layer textures sequentially to avoid a concurrent decode RAM spike
+    const clipMaskTargets = new Set(
+      (this.manifest.layers || []).map((l) => l.clipMask).filter(Boolean)
+    );
     const sorted = [...this.manifest.layers].sort((a, b) => a.z - b.z);
     const loadedLayers = [];
     for (const def of sorted) {
@@ -1164,6 +1131,7 @@ export class WebGL2RigEngine {
         id: def.id,
         parentId: def.parent,
         clipMaskId: def.clipMask || null,
+        isClipMask: clipMaskTargets.has(def.id),
         emissive: !!def.emissive,
         canvasWidth: this.canvasWidth,
         canvasHeight: this.canvasHeight,
@@ -1172,6 +1140,7 @@ export class WebGL2RigEngine {
         patternBounds: def.mesh?.softMuscle && this.features.suitFinish ? this._computeLayerPatternBounds(def) : null,
         activeFile: asset.file,
         texture: asset.texture,
+        hasMipmap: Boolean(asset.hasMipmap),
         texRect: asset.texRect,
         mesh: asset.mesh,
         sampleMap: asset.sampleMap,
@@ -1195,6 +1164,7 @@ export class WebGL2RigEngine {
         },
         worldMat: mat3Identity(),
         invWorldMat: mat3Identity(),
+        _invDirty: true,
       });
     }
     this._releaseScratchCanvas();
@@ -1297,6 +1267,7 @@ export class WebGL2RigEngine {
         const asset = assets[idx];
         layer.activeFile = asset.file;
         layer.texture = asset.texture;
+        layer.hasMipmap = Boolean(asset.hasMipmap);
         layer.texRect = asset.texRect;
         layer.sampleMap = asset.sampleMap;
         layer.mesh = asset.mesh;
@@ -1582,57 +1553,26 @@ export class WebGL2RigEngine {
       if (layerId === "neck_collar" && (px < 730 || px > 1022)) return 0.0;
     }
 
-    if (sampleMap.channels !== 2 && sampleMap.channels !== 4) return 0.0;
-    const { offsetX = 0, offsetY = 0, width, height, scale, channels, data } = sampleMap;
+    if (sampleMap.channels !== 2) return 0.0;
+    const { offsetX = 0, offsetY = 0, width, height, scale, data } = sampleMap;
     const cx = Math.round((px - offsetX) / scale);
     const cy = Math.round((py - offsetY) / scale);
     const radius = 4; // ~16px in master canvas space for smooth transitions
     let sumW = 0;
     let sumSoft = 0;
 
-    if (channels === 2) {
-      for (let dy = -radius; dy <= radius; dy++) {
-        const sy = cy + dy;
-        if (sy < 0 || sy >= height) continue;
-        const rowBase = sy * width;
-        for (let dx = -radius; dx <= radius; dx++) {
-          const sx = cx + dx;
-          if (sx < 0 || sx >= width) continue;
-          const idx = (rowBase + sx) * 2;
-          const a = data[idx];
-          if (a < 36) continue;
-          const w = a / 255.0;
-          sumSoft += (data[idx + 1] / 255.0) * w;
-          sumW += w;
-        }
-      }
-      return sumW > 0.001 ? sumSoft / sumW : 0.0;
-    }
-
-    const [lumLo, lumHi] = smCfg.lumRange || [78, 108];
-    const [steelLo, steelHi] = smCfg.coolSteelRange || [8, 14];
-    const [inkLo, inkHi] = smCfg.pureInkRange || [14, 26];
-
     for (let dy = -radius; dy <= radius; dy++) {
       const sy = cy + dy;
       if (sy < 0 || sy >= height) continue;
+      const rowBase = sy * width;
       for (let dx = -radius; dx <= radius; dx++) {
         const sx = cx + dx;
         if (sx < 0 || sx >= width) continue;
-        const idx = (sy * width + sx) * 4;
-        const a = data[idx + 3];
+        const idx = (rowBase + sx) * 2;
+        const a = data[idx];
         if (a < 36) continue;
-        const r = data[idx];
-        const g = data[idx + 1];
-        const b = data[idx + 2];
-        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        const coolSteel = b - r; // Metallic cool-grey armor has b-r ~ 11..22; charcoal muscle ~ 0..7
-        const darkScore = 1.0 - smoothstepJS(lumLo, lumHi, lum);
-        const notSteelTint = 1.0 - smoothstepJS(steelLo, steelHi, coolSteel);
-        const notPureInk = smoothstepJS(inkLo, inkHi, lum);
-        const soft = darkScore * notSteelTint * (0.20 + 0.80 * notPureInk);
         const w = a / 255.0;
-        sumSoft += soft * w;
+        sumSoft += (data[idx + 1] / 255.0) * w;
         sumW += w;
       }
     }
@@ -1765,6 +1705,14 @@ export class WebGL2RigEngine {
     };
   }
 
+  _getInvWorldMat(layer) {
+    if (layer._invDirty) {
+      mat3InvertInto(layer.worldMat, layer.invWorldMat);
+      layer._invDirty = false;
+    }
+    return layer.invWorldMat;
+  }
+
   /**
    * Ultra-fast per-pixel alpha check (zero GPU readPixels stall) for Tauri v2 click-through.
    */
@@ -1777,19 +1725,14 @@ export class WebGL2RigEngine {
     for (let i = this.layers.length - 1; i >= 0; i--) {
       const layer = this.layers[i];
       if (layer.pose.opacity <= 0.02 || !layer.sampleMap) continue;
-      const m = layer.invWorldMat;
+      const m = this._getInvWorldMat(layer);
       const lx = m[0] * pt.x + m[3] * pt.y + m[6];
       const ly = m[1] * pt.x + m[4] * pt.y + m[7];
       const sm = layer.sampleMap;
       const sx = Math.round((lx - (sm.offsetX || 0)) / sm.scale);
       const sy = Math.round((ly - (sm.offsetY || 0)) / sm.scale);
       if (sx < 0 || sx >= sm.width || sy < 0 || sy >= sm.height) continue;
-      const a =
-        sm.channels === 1
-          ? sm.data[sy * sm.width + sx]
-          : sm.channels === 2
-          ? sm.data[(sy * sm.width + sx) * 2]
-          : sm.data[(sy * sm.width + sx) * 4 + 3];
+      const a = sm.channels === 1 ? sm.data[sy * sm.width + sx] : sm.data[(sy * sm.width + sx) * 2];
       if (a >= alphaThreshold) {
         return true;
       }
@@ -1816,19 +1759,14 @@ export class WebGL2RigEngine {
     for (let i = this.layers.length - 1; i >= 0; i--) {
       const layer = this.layers[i];
       if (layer.pose.opacity <= 0.02 || !layer.sampleMap) continue;
-      const m = layer.invWorldMat;
+      const m = this._getInvWorldMat(layer);
       const lx = m[0] * pt.x + m[3] * pt.y + m[6];
       const ly = m[1] * pt.x + m[4] * pt.y + m[7];
       const sm = layer.sampleMap;
       const sx = Math.round((lx - (sm.offsetX || 0)) / sm.scale);
       const sy = Math.round((ly - (sm.offsetY || 0)) / sm.scale);
       if (sx < 0 || sx >= sm.width || sy < 0 || sy >= sm.height) continue;
-      const a =
-        sm.channels === 1
-          ? sm.data[sy * sm.width + sx]
-          : sm.channels === 2
-          ? sm.data[(sy * sm.width + sx) * 2]
-          : sm.data[(sy * sm.width + sx) * 4 + 3];
+      const a = sm.channels === 1 ? sm.data[sy * sm.width + sx] : sm.data[(sy * sm.width + sx) * 2];
       if (a >= 36) {
         hitLayer = layer;
         localX = lx;
@@ -1886,14 +1824,6 @@ export class WebGL2RigEngine {
       zone = normY < torsoChestY ? "chest" : normY < torsoAbsY ? "abs" : "pelvis";
     } else if (hitLayer.id === "legs_base") {
       zone = normY < legsPelvisY ? "pelvis" : normY < legsThighsY ? "thighs" : "feet";
-    } else if (this.manifest.hitboxes) {
-      for (const hb of this.manifest.hitboxes) {
-        const [x0, y0, x1, y1] = hb.rect;
-        if (normX >= x0 && normX <= x1 && normY >= y0 && normY <= y1) {
-          zone = hb.zone;
-          break;
-        }
-      }
     }
 
     let material = "armor";
@@ -2045,7 +1975,12 @@ export class WebGL2RigEngine {
           layer.worldMat
         );
       }
-      mat3InvertInto(layer.worldMat, layer.invWorldMat);
+      if (layer.isClipMask) {
+        mat3InvertInto(layer.worldMat, layer.invWorldMat);
+        layer._invDirty = false;
+      } else {
+        layer._invDirty = true;
+      }
     }
   }
 
@@ -2081,7 +2016,6 @@ export class WebGL2RigEngine {
 
     if (this._staticUniformsDirty) {
       this._staticUniformsDirty = false;
-      gl.uniform2f(this.uniforms.canvasSize, this.canvasWidth, this.canvasHeight);
       gl.uniform2f(this.uniforms.headPivotPx, this.headPivotPx[0], this.headPivotPx[1]);
       gl.uniform2f(this.uniforms.tailAxis, this.tailAxis[0], this.tailAxis[1]);
       gl.uniform1f(this.uniforms.tailSegLen, this.tailSegLen);
@@ -2091,6 +2025,8 @@ export class WebGL2RigEngine {
       gl.uniform2f(this.uniforms.blushMouthFadeY, this.blushCfg.mouthFadeY[0], this.blushCfg.mouthFadeY[1]);
       gl.uniform1i(this.uniforms.tex, 0);
       gl.uniform1i(this.uniforms.maskTex, 1);
+      gl.uniformMatrix3fv(this.uniforms.invMaskMat, false, this._identityMat);
+      gl.uniform4f(this.uniforms.maskRect, 0, 0, this.canvasWidth, this.canvasHeight);
     }
 
     const viewProj = this._computeViewProj(this._lastViewProj);
@@ -2098,7 +2034,7 @@ export class WebGL2RigEngine {
     gl.uniformMatrix3fv(this.uniforms.viewProj, false, viewProj);
     gl.uniform3f(this.uniforms.rimColor, this.rimColor[0], this.rimColor[1], this.rimColor[2]);
 
-    const identity = this._identityMat;
+    let blendMode = -1;
 
     for (const layer of this.layers) {
       const p = layer.pose;
@@ -2134,8 +2070,6 @@ export class WebGL2RigEngine {
         );
       } else {
         gl.uniform1i(this.uniforms.useMask, 0);
-        gl.uniformMatrix3fv(this.uniforms.invMaskMat, false, identity);
-        gl.uniform4f(this.uniforms.maskRect, 0, 0, this.canvasWidth, this.canvasHeight);
       }
 
       gl.uniformMatrix3fv(this.uniforms.worldMat, false, layer.worldMat);
@@ -2176,14 +2110,16 @@ export class WebGL2RigEngine {
       );
 
       // Standard alpha blend pass
-      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      if (blendMode !== 0) {
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        blendMode = 0;
+      }
       gl.uniform3f(this.uniforms.tint, p.tint[0], p.tint[1], p.tint[2]);
       gl.uniform1f(this.uniforms.intensity, p.intensity);
       gl.uniform1f(this.uniforms.opacity, p.opacity);
       gl.uniform1i(this.uniforms.isBloom, 0);
       gl.uniform1f(this.uniforms.blush, p.blush || 0);
       const hasSuitPattern = this.features.suitFinish && Boolean(layer.def.mesh?.softMuscle);
-      gl.uniform1f(this.uniforms.suitSmooth, this.features.suitFinish && isTorso && !useBakedTorso ? this.suitSmooth : 0.0);
       gl.uniform1f(this.uniforms.suitPattern, hasSuitPattern ? this.suitPattern : 0.0);
       gl.uniform1f(this.uniforms.hipSeamFeather, this.features.hipSeamFeather && isTorso ? 1.0 : 0.0);
       const allowRim =
@@ -2196,8 +2132,6 @@ export class WebGL2RigEngine {
         layer.id !== "mouth_inner";
       const isFacePart =
         layer.id === "head_base" ||
-        layer.id === "jaw_lower" ||
-        layer.id === "mouth_inner" ||
         layer.id === "brow_l" ||
         layer.id === "brow_r" ||
         layer.id === "dorsal_fin" ||
@@ -2237,13 +2171,15 @@ export class WebGL2RigEngine {
           ? mat3MultiplyInto(parent.worldMat, bloomLocal, this._tmpBloomWorld)
           : bloomLocal;
 
-        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE);
+        if (blendMode !== 1) {
+          gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE);
+          blendMode = 1;
+        }
         gl.uniformMatrix3fv(this.uniforms.worldMat, false, bloomWorld);
         gl.uniform3f(this.uniforms.tint, p.tint[0], p.tint[1], p.tint[2]);
         gl.uniform1f(this.uniforms.intensity, p.intensity * 0.95);
         gl.uniform1f(this.uniforms.opacity, p.opacity * p.bloom);
         gl.uniform1i(this.uniforms.isBloom, 1);
-        gl.uniform1f(this.uniforms.suitSmooth, 0.0);
         gl.uniform1f(this.uniforms.suitPattern, 0.0);
         gl.uniform1f(this.uniforms.rimIntensity, 0.0);
         gl.drawElements(gl.TRIANGLES, layer.mesh.count, gl.UNSIGNED_SHORT, 0);

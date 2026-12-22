@@ -751,6 +751,7 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
     }
     std::thread::Builder::new()
         .name("uia-stream-watcher".to_string())
+        .stack_size(512 * 1024)
         .spawn(move || {
             let Some(mut reader) = win_uia::UiaReader::new() else {
                 eprintln!("[uia] Failed to initialize Windows UI Automation; falling back to transcript watcher.");
@@ -791,7 +792,7 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                         turn_completed_seen = false;
                         reader.clear_cache();
                     }
-                    std::thread::sleep(Duration::from_millis(260));
+                    hub.wait_for_uia_turn();
                     continue;
                 }
 

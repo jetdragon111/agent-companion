@@ -12,6 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -214,7 +215,35 @@ function cropRgba(src, srcW, rx0, ry0, rw, rh) {
   return out;
 }
 
-function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json") {
+function computeLayerCropPad(def) {
+  const id = def?.id || "";
+  const noRim =
+    Boolean(def?.emissive) ||
+    Boolean(def?.clipMask) ||
+    id === "eye_sclera_l" ||
+    id === "eye_sclera_r" ||
+    id === "jaw_lower" ||
+    id === "mouth_inner";
+  if (noRim) return 16;
+  const isFace =
+    id === "head_base" ||
+    id === "brow_l" ||
+    id === "brow_r" ||
+    id === "dorsal_fin" ||
+    id === "horns";
+  return isFace ? 18 : 36;
+}
+
+function hasOxipng() {
+  try {
+    const res = spawnSync("oxipng", ["--version"], { stdio: "ignore" });
+    return res.status === 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxipng = false) {
   const manifestPath = path.join(srcDir, manifestRel);
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
   const layersSrc = path.join(srcDir, "layers");
@@ -271,8 +300,8 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json") {
           maxX = Math.max(maxX, Math.ceil(def.bbox[2]));
           maxY = Math.max(maxY, Math.ceil(def.bbox[3]));
         }
-        // Padding covers mesh pad (16px) + shader 2-ring Ambient Rim radius (34px)
-        const pad = 36;
+        // Per-layer padding covers mesh pad (16px) + per-layer Ambient Rim radius (0px / 14px face / 34px body)
+        const pad = computeLayerCropPad(def);
         const rx0 = Math.max(0, minX - pad);
         const ry0 = Math.max(0, minY - pad);
         const rx1 = Math.min(width, maxX + 1 + pad);
@@ -298,9 +327,25 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json") {
     copiedLayers++;
   }
 
+  let optimizedBytes = croppedBytes;
+  if (useOxipng) {
+    const pngPaths = fs
+      .readdirSync(layersDst)
+      .filter((n) => n.toLowerCase().endsWith(".png"))
+      .map((n) => path.join(layersDst, n));
+    if (pngPaths.length > 0) {
+      const res = spawnSync("oxipng", ["-o", "4", "--strip", "safe", "--quiet", ...pngPaths], {
+        stdio: "ignore",
+      });
+      if (res.status === 0) {
+        optimizedBytes = pngPaths.reduce((acc, p) => acc + fs.statSync(p).size, 0);
+      }
+    }
+  }
+
   fs.writeFileSync(
     path.join(dstDir, manifestRel),
-    JSON.stringify(manifest, null, 2) + "\n",
+    JSON.stringify(manifest) + "\n",
     "utf-8"
   );
 
@@ -310,7 +355,7 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json") {
     fullPixels,
     croppedPixels,
     fullBytes,
-    croppedBytes,
+    croppedBytes: optimizedBytes,
   };
 }
 
@@ -327,6 +372,7 @@ for (const name of fs.readdirSync(VIEWER_SRC)) {
   }
 }
 
+const useOxipng = hasOxipng();
 const stats = [];
 // Stage all characters registered in `assets/characters/registry.json` (plus legacy root fallback if present)
 const regSrc = path.join(ASSETS_SRC, "characters", "registry.json");
@@ -341,11 +387,11 @@ if (fs.existsSync(regSrc)) {
     const charSrc = isRoot ? ASSETS_SRC : path.join(ASSETS_SRC, "characters", entry.id);
     const charDst = isRoot ? distAssets : path.join(distChars, entry.id);
     if (fs.existsSync(path.join(charSrc, "manifest.json"))) {
-      stats.push(stageCharacterDir(charSrc, charDst, "manifest.json"));
+      stats.push(stageCharacterDir(charSrc, charDst, "manifest.json", useOxipng));
     }
   }
 } else if (fs.existsSync(path.join(ASSETS_SRC, "manifest.json"))) {
-  stats.push(stageCharacterDir(ASSETS_SRC, distAssets, "manifest.json"));
+  stats.push(stageCharacterDir(ASSETS_SRC, distAssets, "manifest.json", useOxipng));
 }
 
 const sfxSrc = path.join(ASSETS_SRC, "sfx");
@@ -365,8 +411,9 @@ for (const st of stats) {
   const fullMb = ((st.fullPixels * 4) / (1024 * 1024)).toFixed(1);
   const cropMb = ((st.croppedPixels * 4) / (1024 * 1024)).toFixed(1);
   const pct = st.fullPixels > 0 ? (100 * (1 - st.croppedPixels / st.fullPixels)).toFixed(1) : "0.0";
+  const oxiTag = useOxipng ? " [oxipng]" : "";
   console.log(
-    `[stage] ${st.name}: ${st.copiedLayers} tight-cropped layer PNGs ` +
+    `[stage] ${st.name}: ${st.copiedLayers} tight-cropped layer PNGs${oxiTag} ` +
       `(GPU RGBA: ${fullMb} MB -> ${cropMb} MB, -${pct}%; PNGs: ${(st.fullBytes / 1048576).toFixed(2)} MB -> ${(st.croppedBytes / 1048576).toFixed(2)} MB)`
   );
 }

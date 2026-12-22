@@ -13,6 +13,7 @@ venv/
 
 # Raw source sprites & QA preview artifacts
 img/
+assets/characters/*/raw/
 assets/qa_preview/
 *.bak
 

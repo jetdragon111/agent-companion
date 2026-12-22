@@ -144,6 +144,7 @@ export class WebGL2ParticleVFX {
   constructor(gl) {
     this.gl = gl;
     this.particles = [];
+    this._pool = [];
     this.canvasWidth = 1752;
     this.canvasHeight = 2336;
     this.theme = "shark";
@@ -175,7 +176,13 @@ export class WebGL2ParticleVFX {
   }
 
   clear() {
-    this.particles.length = 0;
+    while (this.particles.length > 0) {
+      if (this._pool.length < MAX_PARTICLES) {
+        this._pool.push(this.particles.pop());
+      } else {
+        this.particles.pop();
+      }
+    }
     for (const k of Object.keys(this.emitAccum)) {
       this.emitAccum[k] = 0;
     }
@@ -272,10 +279,39 @@ export class WebGL2ParticleVFX {
   }
 
   _spawn(p) {
+    let slot;
     if (this.particles.length >= MAX_PARTICLES) {
-      this.particles.shift();
+      // Reuse slot 0 in O(1) without Array.shift() copying
+      slot = this.particles[0];
+      const last = this.particles.pop();
+      if (this.particles.length > 0) this.particles[0] = last;
+    } else if (this._pool.length > 0) {
+      slot = this._pool.pop();
+    } else {
+      slot = {};
     }
-    this.particles.push(p);
+    slot.x = p.x;
+    slot.y = p.y;
+    slot.vx = p.vx;
+    slot.vy = p.vy;
+    slot.gravity = p.gravity;
+    slot.drag = p.drag;
+    slot.sizeX = p.sizeX;
+    slot.sizeY = p.sizeY;
+    slot.grow = p.grow;
+    slot.angle = p.angle;
+    slot.orientToVel = Boolean(p.orientToVel);
+    slot.spin = p.spin;
+    slot.life = p.life;
+    slot.maxLife = p.maxLife;
+    slot.r = p.r;
+    slot.g = p.g;
+    slot.b = p.b;
+    slot.a = p.a;
+    slot.shape = p.shape;
+    slot.additive = Boolean(p.additive);
+    slot.twinkle = p.twinkle || 0;
+    this.particles.push(slot);
   }
 
   /** Burst celebratory sparkles on `done` entry (organic full-body aura, NO ring particles). */
@@ -387,13 +423,7 @@ export class WebGL2ParticleVFX {
   /** Instant burst of error crackling arcs, tiny sparks & smoke on `error` entry. */
   burstErrorFault() {
     const c = this.config;
-    const vents = [
-      ...c.headCrownVents,
-      ...c.neckVents,
-      ...c.shoulderVents,
-      ...c.serratusVents,
-      ...c.hipJointVents,
-    ];
+    const vents = this._faultVents;
     const isQuasar = this.theme === "quasar";
     const sparkCount = isQuasar ? 20 : 18;
     for (let i = 0; i < sparkCount; i++) {
@@ -840,6 +870,7 @@ export class WebGL2ParticleVFX {
         const lastIdx = this.particles.length - 1;
         if (i !== lastIdx) this.particles[i] = this.particles[lastIdx];
         this.particles.pop();
+        if (this._pool.length < MAX_PARTICLES) this._pool.push(p);
         continue;
       }
       p.vy += p.gravity * safeDt;

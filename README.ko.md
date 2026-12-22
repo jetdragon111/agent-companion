@@ -32,7 +32,7 @@ Windows용 인터랙티브 2.5D 데스크톱 컴패니언 오버레이입니다.
 앱을 다시 빌드하지 않고 레이어 PNG를 교체할 수 있습니다.
 
 1. 트레이 아이콘 우클릭 > **Character Variant** > **Open Skins Folder...** (`%APPDATA%\MechaSharkCompanion\skins\` 또는 포터블 `.exe` 옆 `./skins/`).
-2. 기본 캐릭터 레이어 위치에 맞춘 `1752x2336` 투명 RGBA PNG 폴더를 넣습니다 (예: `skins/my-skin/torso_base.png`, 선택 `skin.json`: `{"label": "my-skin"}`).
+2. 대상 캐릭터 캔버스 크기에 맞춘 투명 RGBA PNG 폴더를 넣습니다 (Mecha-Shark `1752x2336`, Quasar `1784x2240`; 예: `skins/my-skin/torso_base.png`, 선택 `skin.json`: `{"label": "my-skin", "character": "mecha_shark"}`).
 3. 실행 중인 앱이 파일 변경을 자동 감지해 즉시 반영하며, HUD 새로고침 아이콘 또는 트레이 **Reload Skins**로 수동 새로고침도 가능합니다.
 
 원클릭 스킨 팩 설치/삭제용 스크립트는 [scripts/Install-Skin.bat](scripts/Install-Skin.bat) 및 [scripts/Uninstall-Skin.bat](scripts/Uninstall-Skin.bat)에 포함되어 있습니다.

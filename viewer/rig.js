@@ -37,18 +37,18 @@ class Spring {
     return this.x;
   }
 
-  step(target, dt, strength = 1.0) {
-    const safeDt = Math.min(dt, 0.08);
-    const steps = Math.max(1, Math.min(MAX_FIXED_SUBSTEPS, Math.round(safeDt / FIXED_PHYSICS_DT)));
-    for (let i = 0; i < steps; i++) {
-      this.stepFixed(target, FIXED_PHYSICS_DT, strength);
-    }
-    return this.x;
-  }
-
   impulse(dv) {
     this.v += dv;
   }
+}
+
+function reactionChannelEnv(elapsed, delay, ramp, fadeOut) {
+  if (elapsed <= delay) return 0;
+  return smoothstep(delay, delay + ramp, elapsed) * fadeOut;
+}
+
+function smoothAudioBand(cur, tgt, kUp, kDn) {
+  return lerp(cur, tgt, tgt > cur ? kUp : kDn);
 }
 
 function lerp(a, b, t) {
@@ -135,8 +135,11 @@ export class MechaSharkRig {
     const feat = this.rigConfig.features || {};
     this.softMuscleEnabled = feat.softMuscle !== false;
     this.softMuscleScale = typeof feat.softMuscleScale === "number" ? feat.softMuscleScale : 1.0;
-    this.errorTailTap = Boolean(feat.errorTailTap);
     this.allowClosedJaw = Boolean(feat.allowClosedJaw);
+    const layerIds = new Set((manifest.layers || []).map((l) => l.id));
+    this._hasDorsalFin = layerIds.has("dorsal_fin");
+    this._hasHorns = layerIds.has("horns");
+    this._hasWings = layerIds.has("wing_left") || layerIds.has("wing_right");
     const ms = this.rigConfig.motionScale || {};
     this.motionScale = {
       armSwing: ms.armSwingScale ?? 1.0,
@@ -301,7 +304,6 @@ export class MechaSharkRig {
       tailSeg0,
       tailSeg1: new Spring(22, 3.4, 1.05),
       tailSeg2: new Spring(18, 2.9, 0.95),
-      tailBend: tailSeg0,
       armL: getPhys("arm_left", 32, 5.2, 1.0),
       armR: getPhys("arm_right", 32, 5.2, 1.0),
       jaw: jawSpring,
@@ -361,6 +363,18 @@ export class MechaSharkRig {
     this._deterministicSeed = seed >>> 0;
     this._rng = createMulberry32(this._deterministicSeed);
     return this._deterministicSeed;
+  }
+
+  _writePokeImpulse(dst, id, physStr) {
+    const ps = this.softMuscleEnabled ? this.pokeSprings[id] : null;
+    if (!ps) {
+      dst[0] = 0; dst[1] = 0; dst[2] = 0.5; dst[3] = 0.5;
+      return;
+    }
+    dst[0] = clamp(ps.sx.x * physStr * this.softMuscleScale, -15, 15);
+    dst[1] = clamp(ps.sy.x * physStr * this.softMuscleScale, -15, 15);
+    dst[2] = ps.fracX;
+    dst[3] = ps.fracY;
   }
 
   _rand() {
@@ -1336,13 +1350,9 @@ export class MechaSharkRig {
       const elapsed = this.reaction.elapsed;
       const u = this.reaction.timer / Math.max(0.05, this.reaction.duration);
       const fadeOut = smoothstep(0, 0.35, u);
-      const chEnv = (delay, ramp) => {
-        if (elapsed <= delay) return 0;
-        return smoothstep(delay, delay + ramp, elapsed) * fadeOut;
-      };
-      reactGazeStrength = chEnv(0.0, 0.025);   // Immediate gaze lead (0ms)
-      reactBrowStrength = chEnv(0.045, 0.045); // ~3 frames later: brows & eyelids
-      reactJawStrength = chEnv(0.085, 0.050);  // ~5 frames later: jaw & mouth
+      reactGazeStrength = reactionChannelEnv(elapsed, 0.0, 0.025, fadeOut);   // Immediate gaze lead (0ms)
+      reactBrowStrength = reactionChannelEnv(elapsed, 0.045, 0.045, fadeOut); // ~3 frames later: brows & eyelids
+      reactJawStrength = reactionChannelEnv(elapsed, 0.085, 0.050, fadeOut);  // ~5 frames later: jaw & mouth
     }
 
     // 2. Smoothly cross-fade state parameters with staggered response speeds
@@ -1383,11 +1393,10 @@ export class MechaSharkRig {
       : 0.0;
     const kAudioUp = 1 - Math.exp(-16.0 * safeDt);
     const kAudioDn = 1 - Math.exp(-6.5 * safeDt);
-    const smoothBand = (cur, tgt) => lerp(cur, tgt, tgt > cur ? kAudioUp : kAudioDn);
-    this._smoothAudioBass = smoothBand(this._smoothAudioBass, this.audioEnergy.bass * audioGate);
-    this._smoothAudioMid = smoothBand(this._smoothAudioMid, this.audioEnergy.mid * audioGate);
-    this._smoothAudioHigh = smoothBand(this._smoothAudioHigh, this.audioEnergy.high * audioGate);
-    this._smoothAudioBeat = smoothBand(this._smoothAudioBeat, this.audioEnergy.beat * audioGate);
+    this._smoothAudioBass = smoothAudioBand(this._smoothAudioBass, this.audioEnergy.bass * audioGate, kAudioUp, kAudioDn);
+    this._smoothAudioMid = smoothAudioBand(this._smoothAudioMid, this.audioEnergy.mid * audioGate, kAudioUp, kAudioDn);
+    this._smoothAudioHigh = smoothAudioBand(this._smoothAudioHigh, this.audioEnergy.high * audioGate, kAudioUp, kAudioDn);
+    this._smoothAudioBeat = smoothAudioBand(this._smoothAudioBeat, this.audioEnergy.beat * audioGate, kAudioUp, kAudioDn);
 
     // Smooth periodicity confidence & tempo-locked music groove vs calm speech listening
     const targetRhythm = audioActive ? this.audioEnergy.rhythm : 0.0;
@@ -1426,7 +1435,7 @@ export class MechaSharkRig {
     const musicGroove = this._smoothAudioGroove;
     if (musicPresence > 0.01 && audioGate > 0.001) {
       // Calm half-beat cycle (0.55..1.20 Hz: left on odd beat, right on even beat — never pauses mid-song)
-      this._audioGroovePhase += safeDt * this._smoothAudioTempoHz * Math.PI * 2;
+      this._audioGroovePhase = (this._audioGroovePhase + safeDt * this._smoothAudioTempoHz * Math.PI * 2) % (Math.PI * 4);
     }
 
     // Continuous sustained tail music envelope (slow musical release so bass gaps never stutter mid-swing)
@@ -1450,11 +1459,11 @@ export class MechaSharkRig {
     const grooveBob = (Math.sin(this._audioGroovePhase - Math.PI * 0.5) * 0.5 + 0.5) * musicGroove;
     const grooveHeadFollow = Math.sin(this._audioGroovePhase * 0.5 - 0.38) * musicGroove;
 
-    // 3. Continuous phases
+    // 3. Continuous phases (wrapped at 4*PI to preserve sin(phase) and sin(phase*0.5) float precision indefinitely)
     const effBreathSpeed = lerp(s.breathSpeed, 0.22, this.sleepyFactor);
     const effBreathAmp = lerp(s.breathAmp, 1.22, this.sleepyFactor);
-    this.breathPhase += safeDt * effBreathSpeed * Math.PI * 2;
-    this.tailPhase += safeDt * (s.tailWagSpeed * (1.0 + happyBoost * 0.22)) * Math.PI * 2;
+    this.breathPhase = (this.breathPhase + safeDt * effBreathSpeed * Math.PI * 2) % (Math.PI * 4);
+    this.tailPhase = (this.tailPhase + safeDt * (s.tailWagSpeed * (1.0 + happyBoost * 0.22)) * Math.PI * 2) % (Math.PI * 4);
 
     const breath = (Math.sin(this.breathPhase) * 0.5 + 0.5) * effBreathAmp;
     const breathSigned = Math.sin(this.breathPhase) * effBreathAmp;
@@ -1752,20 +1761,26 @@ export class MechaSharkRig {
       sp.recoil.stepFixed(0, FIXED_PHYSICS_DT, physStr);
 
       // 4) Secondary inertial, wing inertia, 3-segment tail FK chain, & mouth/jaw springs
-      sp.dorsalFin.stepFixed(
-        -sp.headTilt.v * 0.06 - sp.headX.v * 0.025,
-        FIXED_PHYSICS_DT,
-        1.0
-      );
-      sp.horns.stepFixed(
-        -sp.headTilt.v * 0.018 - sp.headX.v * 0.008,
-        FIXED_PHYSICS_DT,
-        1.0
-      );
-      const wingInert = invTorsoAccY * 0.0022 - sp.recoil.v * 0.018;
-      sp.wingL.stepFixed(wingLGoal + wingInert, FIXED_PHYSICS_DT, 1.0);
-      sp.wingR.stepFixed(wingRGoal + wingInert, FIXED_PHYSICS_DT, 1.0);
-      sp.wingFold.stepFixed(wingFoldGoal, FIXED_PHYSICS_DT, 1.0);
+      if (this._hasDorsalFin) {
+        sp.dorsalFin.stepFixed(
+          -sp.headTilt.v * 0.06 - sp.headX.v * 0.025,
+          FIXED_PHYSICS_DT,
+          1.0
+        );
+      }
+      if (this._hasHorns) {
+        sp.horns.stepFixed(
+          -sp.headTilt.v * 0.018 - sp.headX.v * 0.008,
+          FIXED_PHYSICS_DT,
+          1.0
+        );
+      }
+      if (this._hasWings) {
+        const wingInert = invTorsoAccY * 0.0022 - sp.recoil.v * 0.018;
+        sp.wingL.stepFixed(wingLGoal + wingInert, FIXED_PHYSICS_DT, 1.0);
+        sp.wingR.stepFixed(wingRGoal + wingInert, FIXED_PHYSICS_DT, 1.0);
+        sp.wingFold.stepFixed(wingFoldGoal, FIXED_PHYSICS_DT, 1.0);
+      }
       sp.tailSeg0.stepFixed(
         -sp.headX.x * 0.030 - sp.headX.v * 0.014 + invTorsoAccX * 0.008,
         FIXED_PHYSICS_DT,
@@ -1788,43 +1803,45 @@ export class MechaSharkRig {
       sp.mouthWidth.stepFixed(mouthWidthGoal, FIXED_PHYSICS_DT, 1.0);
       sp.cornerLift.stepFixed(cornerLiftGoal, FIXED_PHYSICS_DT, 1.0);
 
-      // 5) Full-suit black synthetic musculature secondary springs (reverse torso accel + independent L/R)
-      const headVelX = sp.headX.v;
-      const headVelY = sp.headY.v;
-      const tiltVel = sp.headTilt.v;
-      const recoilVel = sp.recoil.v;
-      sp.neckSoftX.stepFixed(-headVelX * 1.4 + invTorsoAccX * 0.35, FIXED_PHYSICS_DT, 1.0);
-      sp.neckSoftY.stepFixed(-headVelY * 1.2 + breathInertiaY * 0.7 + invTorsoAccY * 0.45, FIXED_PHYSICS_DT, 1.0);
+      // 5) Full-suit synthetic musculature secondary springs (skip completely when disabled or physicsStrength == 0)
+      if (this.softMuscleEnabled && physStr > 0.001) {
+        const headVelX = sp.headX.v;
+        const headVelY = sp.headY.v;
+        const tiltVel = sp.headTilt.v;
+        const recoilVel = sp.recoil.v;
+        sp.neckSoftX.stepFixed(-headVelX * 1.4 + invTorsoAccX * 0.35, FIXED_PHYSICS_DT, 1.0);
+        sp.neckSoftY.stepFixed(-headVelY * 1.2 + breathInertiaY * 0.7 + invTorsoAccY * 0.45, FIXED_PHYSICS_DT, 1.0);
 
-      // Independent L/R chest springs (with opposite roll coupling from tiltVel)
-      const chestBaseX = -headVelX * 1.6 - recoilVel * 0.9 + invTorsoAccX * 0.95;
-      const chestBaseY = breathInertiaY * 1.85 - recoilVel * 1.2 + invTorsoAccY * 1.05;
-      sp.chestLSoftX.stepFixed(chestBaseX, FIXED_PHYSICS_DT, 1.0);
-      sp.chestLSoftY.stepFixed(chestBaseY - tiltVel * 2.2, FIXED_PHYSICS_DT, 1.0);
-      sp.chestRSoftX.stepFixed(chestBaseX, FIXED_PHYSICS_DT, 1.0);
-      sp.chestRSoftY.stepFixed(chestBaseY + tiltVel * 2.2, FIXED_PHYSICS_DT, 1.0);
+        // Independent L/R chest springs (with opposite roll coupling from tiltVel)
+        const chestBaseX = -headVelX * 1.6 - recoilVel * 0.9 + invTorsoAccX * 0.95;
+        const chestBaseY = breathInertiaY * 1.85 - recoilVel * 1.2 + invTorsoAccY * 1.05;
+        sp.chestLSoftX.stepFixed(chestBaseX, FIXED_PHYSICS_DT, 1.0);
+        sp.chestLSoftY.stepFixed(chestBaseY - tiltVel * 2.2, FIXED_PHYSICS_DT, 1.0);
+        sp.chestRSoftX.stepFixed(chestBaseX, FIXED_PHYSICS_DT, 1.0);
+        sp.chestRSoftY.stepFixed(chestBaseY + tiltVel * 2.2, FIXED_PHYSICS_DT, 1.0);
 
-      sp.absSoftX.stepFixed(-headVelX * 1.1 + invTorsoAccX * 0.75, FIXED_PHYSICS_DT, 1.0);
-      sp.absSoftY.stepFixed(breathInertiaY * 1.25 - recoilVel * 0.8 + invTorsoAccY * 0.85, FIXED_PHYSICS_DT, 1.0);
-      sp.armLSoftX.stepFixed(-sp.armL.v * 7.5 + invTorsoAccX * 0.45, FIXED_PHYSICS_DT, 1.0);
-      sp.armLSoftY.stepFixed(breathInertiaY * 0.8 + invTorsoAccY * 0.55, FIXED_PHYSICS_DT, 1.0);
-      sp.armRSoftX.stepFixed(-sp.armR.v * 7.5 + invTorsoAccX * 0.45, FIXED_PHYSICS_DT, 1.0);
-      sp.armRSoftY.stepFixed(breathInertiaY * 0.8 + invTorsoAccY * 0.55, FIXED_PHYSICS_DT, 1.0);
-      sp.pelvisSoftX.stepFixed(-bodySway * 1.2 + invTorsoAccX * 0.75, FIXED_PHYSICS_DT, 1.0);
-      sp.pelvisSoftY.stepFixed(breathInertiaY * 0.7 + invTorsoAccY * 0.80, FIXED_PHYSICS_DT, 1.0);
+        sp.absSoftX.stepFixed(-headVelX * 1.1 + invTorsoAccX * 0.75, FIXED_PHYSICS_DT, 1.0);
+        sp.absSoftY.stepFixed(breathInertiaY * 1.25 - recoilVel * 0.8 + invTorsoAccY * 0.85, FIXED_PHYSICS_DT, 1.0);
+        sp.armLSoftX.stepFixed(-sp.armL.v * 7.5 + invTorsoAccX * 0.45, FIXED_PHYSICS_DT, 1.0);
+        sp.armLSoftY.stepFixed(breathInertiaY * 0.8 + invTorsoAccY * 0.55, FIXED_PHYSICS_DT, 1.0);
+        sp.armRSoftX.stepFixed(-sp.armR.v * 7.5 + invTorsoAccX * 0.45, FIXED_PHYSICS_DT, 1.0);
+        sp.armRSoftY.stepFixed(breathInertiaY * 0.8 + invTorsoAccY * 0.55, FIXED_PHYSICS_DT, 1.0);
+        sp.pelvisSoftX.stepFixed(-bodySway * 1.2 + invTorsoAccX * 0.75, FIXED_PHYSICS_DT, 1.0);
+        sp.pelvisSoftY.stepFixed(breathInertiaY * 0.7 + invTorsoAccY * 0.80, FIXED_PHYSICS_DT, 1.0);
 
-      // Independent L/R thigh springs
-      const thighBaseX = -bodySway * 1.0 + invTorsoAccX * 0.65;
-      const thighBaseY = breathInertiaY * 0.55 + invTorsoAccY * 0.70;
-      sp.thighLSoftX.stepFixed(thighBaseX, FIXED_PHYSICS_DT, 1.0);
-      sp.thighLSoftY.stepFixed(thighBaseY - tiltVel * 1.4, FIXED_PHYSICS_DT, 1.0);
-      sp.thighRSoftX.stepFixed(thighBaseX, FIXED_PHYSICS_DT, 1.0);
-      sp.thighRSoftY.stepFixed(thighBaseY + tiltVel * 1.4, FIXED_PHYSICS_DT, 1.0);
+        // Independent L/R thigh springs
+        const thighBaseX = -bodySway * 1.0 + invTorsoAccX * 0.65;
+        const thighBaseY = breathInertiaY * 0.55 + invTorsoAccY * 0.70;
+        sp.thighLSoftX.stepFixed(thighBaseX, FIXED_PHYSICS_DT, 1.0);
+        sp.thighLSoftY.stepFixed(thighBaseY - tiltVel * 1.4, FIXED_PHYSICS_DT, 1.0);
+        sp.thighRSoftX.stepFixed(thighBaseX, FIXED_PHYSICS_DT, 1.0);
+        sp.thighRSoftY.stepFixed(thighBaseY + tiltVel * 1.4, FIXED_PHYSICS_DT, 1.0);
 
-      // 6) Localized pinpoint poke springs
-      for (let i = 0; i < pokeList.length; i++) {
-        pokeList[i].sx.stepFixed(0, FIXED_PHYSICS_DT, 1.0);
-        pokeList[i].sy.stepFixed(0, FIXED_PHYSICS_DT, 1.0);
+        // 6) Localized pinpoint poke springs
+        for (let i = 0; i < pokeList.length; i++) {
+          pokeList[i].sx.stepFixed(0, FIXED_PHYSICS_DT, 1.0);
+          pokeList[i].sy.stepFixed(0, FIXED_PHYSICS_DT, 1.0);
+        }
       }
     }
 
@@ -1894,19 +1911,8 @@ export class MechaSharkRig {
         ? Math.sin(this.time * 38.0) * 5.0 * Math.exp(-this.stateTime * 1.3) + recoil * 5.0 * physStr
         : recoil * 3.2 * physStr;
 
-    // 10. Apply poses to all 18 layers (zero per-frame closures or array allocations)
+    // 10. Apply poses to all layers (zero per-frame closures or array allocations)
     const lm = this.engine.layerMap;
-    const writePoke = (dst, id) => {
-      const ps = this.softMuscleEnabled ? this.pokeSprings[id] : null;
-      if (!ps) {
-        dst[0] = 0; dst[1] = 0; dst[2] = 0.5; dst[3] = 0.5;
-        return;
-      }
-      dst[0] = clamp(ps.sx.x * physStr * this.softMuscleScale, -15, 15);
-      dst[1] = clamp(ps.sy.x * physStr * this.softMuscleScale, -15, 15);
-      dst[2] = ps.fracX;
-      dst[3] = ps.fracY;
-    };
 
     // Smooth posture interpolation (eliminates abrupt head/body jumps when entering thinking/working/done)
     const kPosture = kJaw;
@@ -1982,7 +1988,7 @@ export class MechaSharkRig {
       p.deformParams[0] = hipSwayPx; p.deformParams[1] = crouchPx; p.deformParams[2] = 0; p.deformParams[3] = 0;
       p.softJiggle[0] = pelvisSX; p.softJiggle[1] = pelvisSY; p.softJiggle[2] = thighLSX; p.softJiggle[3] = thighLSY;
       p.softJiggleAux[0] = thighRSX; p.softJiggleAux[1] = thighRSY; p.softJiggleAux[2] = 0; p.softJiggleAux[3] = 0;
-      writePoke(p.softImpulse, "legs_base");
+      this._writePokeImpulse(p.softImpulse, "legs_base", physStr);
     }
 
     // Tail: root-led hybrid armored arc for base wag & music bob + 3-segment FK touch follow-through
@@ -2002,7 +2008,7 @@ export class MechaSharkRig {
       p.softJiggle[0] = chestLSX; p.softJiggle[1] = chestLSY; p.softJiggle[2] = absSX; p.softJiggle[3] = absSY;
       p.softJiggleAux[0] = chestRSX; p.softJiggleAux[1] = chestRSY; p.softJiggleAux[2] = 0; p.softJiggleAux[3] = 0;
       p.pelvisSoft[0] = pelvisSX; p.pelvisSoft[1] = pelvisSY;
-      writePoke(p.softImpulse, "torso_base");
+      this._writePokeImpulse(p.softImpulse, "torso_base", physStr);
     }
 
     // Arms: track exact deformed shoulder socket points on torso_base + proud `done` shoulder lift
@@ -2026,7 +2032,7 @@ export class MechaSharkRig {
       p.tx = shLX; p.ty = shLY + this._smoothArmLiftY; p.rot = armLRot;
       p.deformParams[0] = sp.armL.v * 0.055 * physStr * this.motionScale.armLag; p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
       p.softJiggle[0] = armLSX; p.softJiggle[1] = armLSY; p.softJiggle[2] = 0; p.softJiggle[3] = 0;
-      writePoke(p.softImpulse, "arm_left");
+      this._writePokeImpulse(p.softImpulse, "arm_left", physStr);
     }
     const armRLayer = lm.get("arm_right");
     if (armRLayer) {
@@ -2034,7 +2040,7 @@ export class MechaSharkRig {
       p.tx = shRX; p.ty = shRY + this._smoothArmLiftY; p.rot = armRRot;
       p.deformParams[0] = sp.armR.v * 0.055 * physStr * this.motionScale.armLag; p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
       p.softJiggle[0] = armRSX; p.softJiggle[1] = armRSY; p.softJiggle[2] = 0; p.softJiggle[3] = 0;
-      writePoke(p.softImpulse, "arm_right");
+      this._writePokeImpulse(p.softImpulse, "arm_right", physStr);
     }
 
     // Head base & neck collar: head follows upper body naturally without dropping abruptly on bass kicks
@@ -2054,7 +2060,7 @@ export class MechaSharkRig {
       p.tx = nkX + shakeX * 0.2; p.ty = nkY; p.rot = torsoLean * 0.35;
       p.deformParams[0] = headTx; p.deformParams[1] = headTy; p.deformParams[2] = headTilt; p.deformParams[3] = 0;
       p.softJiggle[0] = neckSX; p.softJiggle[1] = neckSY; p.softJiggle[2] = 0; p.softJiggle[3] = 0;
-      writePoke(p.softImpulse, "neck_collar");
+      this._writePokeImpulse(p.softImpulse, "neck_collar", physStr);
     }
 
     const headLayer = lm.get("head_base");

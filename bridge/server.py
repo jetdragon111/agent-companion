@@ -144,12 +144,6 @@ def _extract_reply_sentences(text: str, max_sentences: int = 3, max_chars: int =
     return result
 
 
-def _clean_markdown_snippet(text: str, max_chars: int = 96) -> str:
-    """Backwards-compatible single-sentence wrapper around `_extract_reply_sentences`."""
-    sents = _extract_reply_sentences(text, max_sentences=1, max_chars=max_chars)
-    return sents[0] if sents else ""
-
-
 def _read_latest_reply_from_file(path: str, max_sentences: int = 3, max_chars: int = 96) -> tuple[str | None, list[str]]:
     """Read tail of a single `transcript.jsonl` and extract `(reply_key, sentences)`."""
     try:
@@ -240,22 +234,6 @@ def extract_latest_reply_info(
         if key and sents:
             return key, sents
     return None, []
-
-
-def extract_latest_reply_snippet(
-    brain_root: str | None = None,
-    transcript_path: str | None = None,
-    max_chars: int = 96,
-    max_age_sec: float = 240.0,
-) -> str:
-    _, sents = extract_latest_reply_info(
-        brain_root=brain_root,
-        transcript_path=transcript_path,
-        max_sentences=1,
-        max_chars=max_chars,
-        max_age_sec=max_age_sec,
-    )
-    return sents[0] if sents else ""
 
 
 class StateHub:
@@ -571,6 +549,12 @@ class StateHub:
             self._last_reply_key = key
             return self._filter_announced_locked(sents)
 
+    def record_announced_reply_key(self, key: str):
+        if not key:
+            return
+        with self._lock:
+            self._last_reply_key = key
+
     def mark_reply_announced(
         self, transcript_path: str | None = None, require_new_this_turn: bool = False
     ) -> list[str]:
@@ -814,6 +798,7 @@ class TranscriptWatcher(threading.Thread):
         return None
 
     def _scan_transcripts(self):
+        now = time.time()
         pattern = os.path.join(self.brain_root, "*", ".system_generated", "logs", "transcript.jsonl")
         for path in glob.glob(pattern):
             try:
@@ -822,11 +807,12 @@ class TranscriptWatcher(threading.Thread):
                 continue
             prev = self._mtimes.get(path)
             if prev is None and not self._initial_seeded:
-                # Seed baseline on initial server startup so old turns are not replayed
+                # Seed baseline on initial server startup; skip parsing stale logs (>180s)
                 self._mtimes[path] = mt
-                latest = self._read_latest_planner_step(path)
-                if latest is not None:
-                    self._seen_keys[path] = self._step_signature(latest)
+                if (now - mt) <= 180.0:
+                    latest = self._read_latest_planner_step(path)
+                    if latest is not None:
+                        self._seen_keys[path] = self._step_signature(latest)
                 continue
 
             if prev is not None and mt <= prev + 0.005:
@@ -879,7 +865,9 @@ class TranscriptWatcher(threading.Thread):
                 tool_bubble = TOOL_BUBBLES.get(tool_name, f"{tool_name} 실행 중...")
                 fresh_mid = []
                 if sentences:
-                    self.hub.mark_reply_announced(transcript_path=path)
+                    step_idx = latest.get("step_index", "")
+                    created_at = latest.get("created_at", "")
+                    self.hub.record_announced_reply_key(f"{path}#{step_idx}:{created_at}:{sentences[0][:28]}")
                     fresh_mid = self.hub.filter_new_bubbles(sentences)
                 if fresh_mid:
                     mid_dur = max(1.4, 1.1 + 0.3 * len(fresh_mid))
@@ -915,7 +903,9 @@ class TranscriptWatcher(threading.Thread):
                 # Pure text reply (no tool calls): end UIA active-turn polling, enrich Stop's
                 # active responding if already running, otherwise enter `responding` briefly.
                 self.hub.mark_turn_ended()
-                self.hub.mark_reply_announced(transcript_path=path)
+                step_idx = latest.get("step_index", "")
+                created_at = latest.get("created_at", "")
+                self.hub.record_announced_reply_key(f"{path}#{step_idx}:{created_at}:{sentences[0][:28]}")
                 fresh_final = self.hub.filter_new_bubbles(sentences)
                 if fresh_final and not self.hub.enrich_active_responding(fresh_final):
                     self.hub.set_state(
@@ -1413,14 +1403,19 @@ class UiaStreamWatcher(threading.Thread):
                         prev_delta_len = dlen
                         if is_agent_said:
                             turn_completed_seen = True
+                            if prompt_sig:
+                                last_completed_prompt_sig = prompt_sig
+                            if clean_text:
+                                last_completed_text = clean_text
                             self.hub.mark_turn_ended()
 
             self._stop.wait(self.poll_interval)
 
 
 VALID_SKIN_LAYERS = {
-    "tail_back", "legs_base", "torso_base", "arm_left", "arm_right", "neck_collar",
-    "dorsal_fin", "mouth_inner", "jaw_lower", "eye_sclera_l", "eye_sclera_r",
+    "tail_back", "wing_left", "wing_right", "legs_base", "torso_base",
+    "arm_left", "arm_right", "neck_collar", "dorsal_fin", "horns",
+    "mouth_inner", "jaw_lower", "eye_sclera_l", "eye_sclera_r",
     "eye_iris_l", "eye_iris_r", "eyelid_l", "eyelid_r", "head_base", "brow_l", "brow_r",
 }
 
@@ -1478,6 +1473,7 @@ def discover_external_skins() -> list[dict]:
                 if not layers:
                     continue
                 label = sid
+                character = "mecha_shark"
                 meta = os.path.join(full, "skin.json")
                 if os.path.isfile(meta):
                     try:
@@ -1485,9 +1481,13 @@ def discover_external_skins() -> list[dict]:
                             obj = json.load(mf)
                         if isinstance(obj.get("label"), str) and obj["label"].strip():
                             label = obj["label"].strip()[:40]
+                        if isinstance(obj.get("character"), str):
+                            c_clean = obj["character"].strip().lower()
+                            if _is_safe_skin_id(c_clean):
+                                character = c_clean
                     except Exception:
                         pass
-                found[sid] = {"id": sid, "label": label, "layers": layers}
+                found[sid] = {"id": sid, "label": label, "character": character, "layers": layers}
             elif os.path.isfile(full) and name.lower().endswith(".png"):
                 stem = name[:-4]
                 sid = stem.lower()
@@ -1497,6 +1497,7 @@ def discover_external_skins() -> list[dict]:
                 found[sid] = {
                     "id": sid,
                     "label": stem,
+                    "character": "mecha_shark",
                     "layers": {"torso_base": f"/api/skins/{sid}/torso_base.png?v={ver}"},
                 }
     return list(found.values())

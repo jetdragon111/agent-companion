@@ -167,7 +167,6 @@ def clean_alpha_and_optimize(im: Image.Image, alpha_cutoff: int = 24, keep_main_
                                 a_px[cx, cy] = 0
 
     out = Image.merge("RGBA", (r_ch, g_ch, b_ch, a_clean))
-    px = out.load()
 
     # Zero RGB for all alpha==0 pixels first, then do 1px color dilation into alpha==0 neighbors
     # Wait: keeping RGB=0 on all alpha==0 gives best compression; in WebGL2 we use premultiplied

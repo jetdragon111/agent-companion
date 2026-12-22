@@ -1,4 +1,6 @@
+use crate::hook::tool_bubble;
 use crate::skins;
+use crate::WakeSignal;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -375,6 +377,7 @@ struct InnerState {
     work_last_ts: f64,
     last_reply_key: Option<String>,
     turn_start_reply_key: Option<String>,
+    reply_cursor_seeded: bool,
     turn_active: bool,
     turn_started_at: f64,
     turn_epoch: u64,
@@ -397,6 +400,7 @@ fn norm_bubble_head(s: &str) -> String {
 pub struct StateHub {
     inner: Mutex<InnerState>,
     state_code: AtomicU8,
+    uia_wake: WakeSignal,
     tx: broadcast::Sender<WidgetStateSnapshot>,
     rt_handle: Mutex<Option<tokio::runtime::Handle>>,
     on_emit: Mutex<Option<Arc<dyn Fn(&WidgetStateSnapshot) + Send + Sync>>>,
@@ -406,7 +410,6 @@ pub struct StateHub {
 impl StateHub {
     pub fn new() -> Arc<Self> {
         let now = now_secs();
-        let init_key = extract_latest_reply_info(None, 3, 96, 240.0).map(|(k, _)| k);
         let (tx, _) = broadcast::channel(64);
         Arc::new(Self {
             inner: Mutex::new(InnerState {
@@ -416,8 +419,9 @@ impl StateHub {
                 work_sec: 0.0,
                 idle_sec: 0.0,
                 work_last_ts: now,
-                last_reply_key: init_key.clone(),
-                turn_start_reply_key: init_key,
+                last_reply_key: None,
+                turn_start_reply_key: None,
+                reply_cursor_seeded: false,
                 turn_active: false,
                 turn_started_at: 0.0,
                 turn_epoch: 0,
@@ -440,11 +444,31 @@ impl StateHub {
                 },
             }),
             state_code: AtomicU8::new(STATE_IDLE),
+            uia_wake: WakeSignal::new(),
             tx,
             rt_handle: Mutex::new(tokio::runtime::Handle::try_current().ok()),
             on_emit: Mutex::new(None),
             on_skins_reload: Mutex::new(None),
         })
+    }
+
+    pub fn seed_initial_reply_key_if_unset(&self, key: Option<String>) {
+        let mut g = self.lock_inner();
+        g.reply_cursor_seeded = true;
+        if let Some(k) = key {
+            if g.last_reply_key.is_none() {
+                g.last_reply_key = Some(k.clone());
+            }
+            if g.turn_start_reply_key.is_none() {
+                g.turn_start_reply_key = Some(k);
+            }
+        }
+    }
+
+    pub fn record_announced_reply_key(&self, key: String) {
+        let mut g = self.lock_inner();
+        g.reply_cursor_seeded = true;
+        g.last_reply_key = Some(key);
     }
 
     /// Lock-free, zero-allocation state category read for background pollers.
@@ -691,20 +715,29 @@ impl StateHub {
         }
     }
 
+    /// Block with 0% CPU while no Antigravity turn is active; wakes immediately on `mark_turn_activity()`.
+    pub fn wait_for_uia_turn(&self) {
+        self.uia_wake
+            .wait_while_dormant(|| !self.uia_watch_status().active);
+    }
+
     pub fn mark_turn_activity(&self, new_turn: bool, bump_baseline: bool) {
-        let mut g = self.lock_inner();
-        g.turn_active = true;
-        g.turn_started_at = now_secs();
-        if new_turn {
-            g.turn_epoch = g.turn_epoch.wrapping_add(1);
-            g.uia_stream_active_this_turn = false;
-            g.uia_stream_started_at = 0.0;
-            g.uia_stream_bubbles.clear();
-        } else if bump_baseline {
-            g.baseline_epoch = g.baseline_epoch.wrapping_add(1);
-            g.uia_stream_active_this_turn = false;
-            g.uia_stream_bubbles.clear();
+        {
+            let mut g = self.lock_inner();
+            g.turn_active = true;
+            g.turn_started_at = now_secs();
+            if new_turn {
+                g.turn_epoch = g.turn_epoch.wrapping_add(1);
+                g.uia_stream_active_this_turn = false;
+                g.uia_stream_started_at = 0.0;
+                g.uia_stream_bubbles.clear();
+            } else if bump_baseline {
+                g.baseline_epoch = g.baseline_epoch.wrapping_add(1);
+                g.uia_stream_active_this_turn = false;
+                g.uia_stream_bubbles.clear();
+            }
         }
+        self.uia_wake.notify();
     }
 
     pub fn mark_turn_ended(&self) {
@@ -852,10 +885,12 @@ impl StateHub {
     }
 
     pub fn sync_turn_cursor(&self, transcript_path: Option<&str>) {
-        if let Some((key, _)) = extract_latest_reply_info(transcript_path, 3, 96, 240.0) {
-            let mut g = self.lock_inner();
-            g.last_reply_key = Some(key.clone());
-            g.turn_start_reply_key = Some(key);
+        let key = extract_latest_reply_info(transcript_path, 3, 96, 240.0).map(|(k, _)| k);
+        let mut g = self.lock_inner();
+        g.reply_cursor_seeded = true;
+        if let Some(k) = key {
+            g.last_reply_key = Some(k.clone());
+            g.turn_start_reply_key = Some(k);
         }
     }
 
@@ -864,6 +899,11 @@ impl StateHub {
             return Vec::new();
         };
         let mut g = self.lock_inner();
+        if !g.reply_cursor_seeded {
+            g.reply_cursor_seeded = true;
+            g.last_reply_key = Some(key);
+            return Vec::new();
+        }
         if g.last_reply_key.as_deref() == Some(key.as_str()) {
             return Vec::new();
         }
@@ -888,6 +928,7 @@ impl StateHub {
         if require_new_this_turn && g.turn_start_reply_key.as_deref() == Some(key.as_str()) {
             return Vec::new();
         }
+        g.reply_cursor_seeded = true;
         g.last_reply_key = Some(key);
         sents
     }
@@ -1269,23 +1310,11 @@ fn pick_tool_name(tool_calls: &[Value]) -> String {
     names.into_iter().next().unwrap_or_else(|| "tool".to_string())
 }
 
-fn watcher_tool_bubble(tool_name: &str) -> String {
-    match tool_name {
-        "read_file" | "view_file" => "파일 확인 중...".to_string(),
-        "edit_file" | "replace_file_content" | "multi_replace_file_content" => {
-            "파일 수정 중...".to_string()
-        }
-        "write_file" => "파일 작성 중...".to_string(),
-        "run_command" => "명령 실행 중...".to_string(),
-        "search_web" => "웹 검색 중...".to_string(),
-        "grep_search" => "코드 검색 중...".to_string(),
-        "find_by_name" => "파일 탐색 중...".to_string(),
-        "list_dir" => "폴더 확인 중...".to_string(),
-        "invoke_subagent" => "서브에이전트 작업 중...".to_string(),
-        "update_steps" => "진행 단계 업데이트 중...".to_string(),
-        "update_focus" => "작업 진행 중...".to_string(),
-        other => format!("{other} 실행 중..."),
-    }
+fn build_reply_key(path: &Path, obj: &Value, first_sentence: &str) -> String {
+    let step_idx = obj.get("step_index").map(|v| v.to_string()).unwrap_or_default();
+    let created_at = obj.get("created_at").and_then(|v| v.as_str()).unwrap_or("");
+    let head: String = first_sentence.chars().take(28).collect();
+    format!("{}#{}:{}:{}", path.display(), step_idx, created_at, head)
 }
 
 fn read_latest_planner_step(path: &Path) -> Option<Value> {
@@ -1444,7 +1473,8 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
     }
     tokio::spawn(async move {
         const FULL_SCAN_INTERVAL: Duration = Duration::from_secs(12);
-        const EMPTY_HOT_SCAN_INTERVAL: Duration = Duration::from_secs(3);
+        const EMPTY_HOT_SCAN_INTERVAL: Duration = Duration::from_secs(8);
+        const RESTING_FULL_SCAN_INTERVAL: Duration = Duration::from_secs(20);
 
         let mut mtimes: HashMap<PathBuf, f64> = HashMap::new();
         let mut seen_keys: HashMap<PathBuf, String> = HashMap::new();
@@ -1452,172 +1482,195 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
         let mut initial_seeded = false;
         let mut last_full_scan = Instant::now() - FULL_SCAN_INTERVAL;
 
+        // Seed initial latest reply key asynchronously off the UI thread so startup never blocks on disk I/O
+        let init_key = tokio::task::spawn_blocking(|| {
+            extract_latest_reply_info(None, 3, 96, 240.0).map(|(k, _)| k)
+        })
+        .await
+        .ok()
+        .flatten();
+        hub.seed_initial_reply_key_if_unset(init_key);
+
         loop {
+            let st_code = hub.current_state_code();
+            let is_resting = st_code == STATE_DROWSY || st_code == STATE_SLEEPING;
+
             if let Some(root) = brain_root_dir() {
                 if root.is_dir() {
                     let hint = hub.active_transcript_hint();
-                    let full_interval = if hot_paths.is_empty() {
+                    let full_interval = if is_resting {
+                        RESTING_FULL_SCAN_INTERVAL
+                    } else if hot_paths.is_empty() {
                         EMPTY_HOT_SCAN_INTERVAL
                     } else {
                         FULL_SCAN_INTERVAL
                     };
                     let do_full_scan = !initial_seeded || last_full_scan.elapsed() >= full_interval;
 
-                    let cur_mtimes = std::mem::take(&mut mtimes);
-                    let cur_seen = std::mem::take(&mut seen_keys);
-                    let cur_hot = std::mem::take(&mut hot_paths);
+                    // Skip spawning a blocking task when there are no hot files/hints and full scan is not due
+                    if do_full_scan || !hot_paths.is_empty() || hint.is_some() {
+                        let cur_mtimes = std::mem::take(&mut mtimes);
+                        let cur_seen = std::mem::take(&mut seen_keys);
+                        let cur_hot = std::mem::take(&mut hot_paths);
 
-                    let res = tokio::task::spawn_blocking(move || {
-                        poll_transcripts_tiered(
-                            &root,
-                            cur_mtimes,
-                            cur_seen,
-                            cur_hot,
-                            hint,
-                            initial_seeded,
-                            do_full_scan,
-                        )
-                    })
-                    .await;
+                        let res = tokio::task::spawn_blocking(move || {
+                            poll_transcripts_tiered(
+                                &root,
+                                cur_mtimes,
+                                cur_seen,
+                                cur_hot,
+                                hint,
+                                initial_seeded,
+                                do_full_scan,
+                            )
+                        })
+                        .await;
 
-                    if let Ok(poll) = res {
-                        mtimes = poll.mtimes;
-                        seen_keys = poll.seen_keys;
-                        hot_paths = poll.hot_paths;
-                        initial_seeded = poll.initial_seeded;
-                        if poll.did_full_scan {
-                            last_full_scan = Instant::now();
-                        }
+                        if let Ok(poll) = res {
+                            mtimes = poll.mtimes;
+                            seen_keys = poll.seen_keys;
+                            hot_paths = poll.hot_paths;
+                            initial_seeded = poll.initial_seeded;
+                            if poll.did_full_scan {
+                                last_full_scan = Instant::now();
+                            }
 
-                        for (path, latest) in poll.events {
-                            let tool_calls = latest.get("tool_calls").and_then(|v| v.as_array());
-                            let has_tools = tool_calls.map(|a| !a.is_empty()).unwrap_or(false);
-                            let raw_content = latest
-                                .get("content")
-                                .or_else(|| latest.get("response"))
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            let sentences = if !raw_content.trim().is_empty()
-                                && !raw_content.trim_start().starts_with("Created At:")
-                            {
-                                extract_reply_sentences(raw_content, 3, 96)
-                            } else {
-                                Vec::new()
-                            };
-                            let path_str = path.to_string_lossy().to_string();
-
-                            if has_tools {
-                                hub.mark_turn_activity(false, true);
-                                let tool_name = pick_tool_name(tool_calls.unwrap());
-                                if tool_name == "ask_question" || tool_name == "request_review" {
-                                    let mut q_bubble = "어떻게 진행할까요? 선택을 기다리고 있어요!".to_string();
-                                    if let Some(tcs) = tool_calls {
-                                        for tc in tcs {
-                                            if tc.get("name").and_then(|v| v.as_str()) == Some("ask_question") {
-                                                let args_val = tc.get("arguments").or_else(|| tc.get("args"));
-                                                let parsed_args = match args_val {
-                                                    Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
-                                                    Some(v) => Some(v.clone()),
-                                                    None => None,
-                                                };
-                                                if let Some(q) = parsed_args
-                                                    .as_ref()
-                                                    .and_then(|a| a.get("questions"))
-                                                    .and_then(|qs| qs.as_array())
-                                                    .and_then(|arr| arr.first())
-                                                    .and_then(|item| item.get("question"))
-                                                    .and_then(|v| v.as_str())
-                                                {
-                                                    if let Some(first) = extract_reply_sentences(q, 1, 90).into_iter().next() {
-                                                        q_bubble = first;
-                                                    }
-                                                }
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    let _ = hub.set_state(
-                                        "waiting",
-                                        "watcher",
-                                        &tool_name,
-                                        None,
-                                        Some(300.0),
-                                        "idle",
-                                        &q_bubble,
-                                        Vec::new(),
-                                    );
-                                    continue;
-                                }
-                                let tool_bub = watcher_tool_bubble(&tool_name);
-                                let fresh_mid = if !sentences.is_empty() {
-                                    hub.mark_reply_announced(Some(&path_str), false);
-                                    hub.filter_new_bubbles(sentences)
+                            for (path, latest) in poll.events {
+                                let tool_calls = latest.get("tool_calls").and_then(|v| v.as_array());
+                                let has_tools = tool_calls.map(|a| !a.is_empty()).unwrap_or(false);
+                                let raw_content = latest
+                                    .get("content")
+                                    .or_else(|| latest.get("response"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                let sentences = if !raw_content.trim().is_empty()
+                                    && !raw_content.trim_start().starts_with("Created At:")
+                                {
+                                    extract_reply_sentences(raw_content, 3, 96)
                                 } else {
                                     Vec::new()
                                 };
-                                if !fresh_mid.is_empty() {
-                                    let mid_dur = (1.1 + 0.3 * fresh_mid.len() as f64).max(1.4);
-                                    let _ = hub.set_sequence(
-                                        vec![
-                                            SeqStep {
-                                                state: "responding".to_string(),
-                                                duration: mid_dur,
-                                                min_duration: 1.4,
-                                                detail: "summary".to_string(),
-                                                camera: None,
-                                                bubble: String::new(),
-                                                bubbles: fresh_mid,
-                                                extract_bubble: false,
-                                            },
-                                            SeqStep {
-                                                state: "working".to_string(),
-                                                duration: 0.0,
-                                                min_duration: 0.0,
-                                                detail: tool_name.clone(),
-                                                camera: None,
-                                                bubble: tool_bub,
-                                                bubbles: Vec::new(),
-                                                extract_bubble: false,
-                                            },
-                                        ],
-                                        "watcher",
-                                        &tool_name,
-                                        Some(path_str),
-                                    );
-                                } else {
-                                    let _ = hub.set_state(
-                                        "working",
-                                        "watcher",
-                                        &tool_name,
-                                        None,
-                                        Some(300.0),
-                                        "idle",
-                                        &tool_bub,
-                                        Vec::new(),
-                                    );
-                                }
-                            } else if !sentences.is_empty() {
-                                hub.mark_turn_ended();
-                                hub.mark_reply_announced(Some(&path_str), false);
-                                let fresh_final = hub.filter_new_bubbles(sentences);
-                                if !fresh_final.is_empty() && !hub.enrich_active_responding(fresh_final.clone()) {
-                                    let _ = hub.set_state(
-                                        "responding",
-                                        "watcher",
-                                        "replying",
-                                        None,
-                                        Some(3.0),
-                                        "idle",
-                                        "",
-                                        fresh_final,
-                                    );
+                                let path_str = path.to_string_lossy().to_string();
+
+                                if has_tools {
+                                    hub.mark_turn_activity(false, true);
+                                    let tool_name = pick_tool_name(tool_calls.unwrap());
+                                    if tool_name == "ask_question" || tool_name == "request_review" {
+                                        let mut q_bubble = "어떻게 진행할까요? 선택을 기다리고 있어요!".to_string();
+                                        if let Some(tcs) = tool_calls {
+                                            for tc in tcs {
+                                                if tc.get("name").and_then(|v| v.as_str()) == Some("ask_question") {
+                                                    let args_val = tc.get("arguments").or_else(|| tc.get("args"));
+                                                    let parsed_args = match args_val {
+                                                        Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
+                                                        Some(v) => Some(v.clone()),
+                                                        None => None,
+                                                    };
+                                                    if let Some(q) = parsed_args
+                                                        .as_ref()
+                                                        .and_then(|a| a.get("questions"))
+                                                        .and_then(|qs| qs.as_array())
+                                                        .and_then(|arr| arr.first())
+                                                        .and_then(|item| item.get("question"))
+                                                        .and_then(|v| v.as_str())
+                                                    {
+                                                        if let Some(first) = extract_reply_sentences(q, 1, 90).into_iter().next() {
+                                                            q_bubble = first;
+                                                        }
+                                                    }
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        let _ = hub.set_state(
+                                            "waiting",
+                                            "watcher",
+                                            &tool_name,
+                                            None,
+                                            Some(300.0),
+                                            "idle",
+                                            &q_bubble,
+                                            Vec::new(),
+                                        );
+                                        continue;
+                                    }
+                                    let tool_bub = tool_bubble(&tool_name);
+                                    let fresh_mid = if !sentences.is_empty() {
+                                        hub.record_announced_reply_key(build_reply_key(&path, &latest, &sentences[0]));
+                                        hub.filter_new_bubbles(sentences)
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    if !fresh_mid.is_empty() {
+                                        let mid_dur = (1.1 + 0.3 * fresh_mid.len() as f64).max(1.4);
+                                        let _ = hub.set_sequence(
+                                            vec![
+                                                SeqStep {
+                                                    state: "responding".to_string(),
+                                                    duration: mid_dur,
+                                                    min_duration: 1.4,
+                                                    detail: "summary".to_string(),
+                                                    camera: None,
+                                                    bubble: String::new(),
+                                                    bubbles: fresh_mid,
+                                                    extract_bubble: false,
+                                                },
+                                                SeqStep {
+                                                    state: "working".to_string(),
+                                                    duration: 0.0,
+                                                    min_duration: 0.0,
+                                                    detail: tool_name.clone(),
+                                                    camera: None,
+                                                    bubble: tool_bub,
+                                                    bubbles: Vec::new(),
+                                                    extract_bubble: false,
+                                                },
+                                            ],
+                                            "watcher",
+                                            &tool_name,
+                                            Some(path_str),
+                                        );
+                                    } else {
+                                        let _ = hub.set_state(
+                                            "working",
+                                            "watcher",
+                                            &tool_name,
+                                            None,
+                                            Some(300.0),
+                                            "idle",
+                                            &tool_bub,
+                                            Vec::new(),
+                                        );
+                                    }
+                                } else if !sentences.is_empty() {
+                                    hub.mark_turn_ended();
+                                    hub.record_announced_reply_key(build_reply_key(&path, &latest, &sentences[0]));
+                                    let fresh_final = hub.filter_new_bubbles(sentences);
+                                    if !fresh_final.is_empty() && !hub.enrich_active_responding(fresh_final.clone()) {
+                                        let _ = hub.set_state(
+                                            "responding",
+                                            "watcher",
+                                            "replying",
+                                            None,
+                                            Some(3.0),
+                                            "idle",
+                                            "",
+                                            fresh_final,
+                                        );
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-            let poll_ms = if hub.uia_watch_status().active { 350 } else { 1000 };
+            let poll_ms = if hub.uia_watch_status().active {
+                350
+            } else if is_resting {
+                2000
+            } else {
+                1000
+            };
             tokio::time::sleep(Duration::from_millis(poll_ms)).await;
         }
     });
@@ -2096,5 +2149,44 @@ mod tests {
         assert_eq!(p2.events.len(), 1, "hot-only poll must detect updated active transcript");
         assert_eq!(p2.events[0].0, log_a);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn uia_wake_never_misses_turn_activity() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+        let hub = StateHub::new();
+        let stop = Arc::new(AtomicBool::new(false));
+        let wakes = Arc::new(AtomicUsize::new(0));
+
+        let h = Arc::clone(&hub);
+        let s = Arc::clone(&stop);
+        let w = Arc::clone(&wakes);
+        let worker = std::thread::spawn(move || loop {
+            h.wait_for_uia_turn();
+            if s.load(Ordering::Acquire) {
+                break;
+            }
+            w.fetch_add(1, Ordering::SeqCst);
+            h.mark_turn_ended();
+        });
+
+        for expected in 1..=40 {
+            hub.mark_turn_activity(true, false);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while wakes.load(Ordering::SeqCst) < expected {
+                assert!(
+                    Instant::now() < deadline,
+                    "UIA Condvar missed wakeup at turn {expected} (wakes={})",
+                    wakes.load(Ordering::SeqCst)
+                );
+                std::thread::yield_now();
+            }
+        }
+
+        stop.store(true, Ordering::Release);
+        hub.mark_turn_activity(true, false);
+        worker.join().expect("uia worker should exit cleanly");
+        assert_eq!(wakes.load(Ordering::SeqCst), 40);
     }
 }

@@ -32,7 +32,7 @@ Transparent background clicks pass through to underlying windows. Use the HUD ge
 Swap character layers without rebuilding:
 
 1. Right-click the tray icon > **Character Variant** > **Open Skins Folder...** (`%APPDATA%\MechaSharkCompanion\skins\`, or `./skins/` next to a portable `.exe`).
-2. Drop a folder with `1752x2336` transparent RGBA PNGs aligned to the standard character layer bounds (for example `skins/my-skin/torso_base.png` and an optional `skin.json` like `{"label": "my-skin"}`).
+2. Drop a folder with transparent RGBA PNGs aligned to the target character canvas (`1752x2336` for Mecha-Shark, `1784x2240` for Quasar; for example `skins/my-skin/torso_base.png` and an optional `skin.json` like `{"label": "my-skin", "character": "mecha_shark"}`).
 3. Changes hot-reload automatically, or click the HUD refresh button (or tray **Reload Skins**).
 
 [scripts/Install-Skin.bat](scripts/Install-Skin.bat) and [scripts/Uninstall-Skin.bat](scripts/Uninstall-Skin.bat) provide one-click installation for skin packs.

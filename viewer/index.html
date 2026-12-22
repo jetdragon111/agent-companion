@@ -539,8 +539,8 @@
           waitingDefault: "Ready to proceed? Waiting for your confirmation!",
           skinMissing: "Could not load the selected skin assets.",
           skinsFound: (n) => `${n} skin(s) detected`,
-          testBubbles: [
-            "Hi! I'm Mecha-Shark, your interactive desktop companion.",
+          testBubbles: (name) => [
+            `Hi! I'm ${name}, your interactive desktop companion.`,
             "Try poking or petting me, or press H to open controls!",
           ],
           states: {
@@ -614,8 +614,8 @@
           waitingDefault: "이대로 진행할까요? 확인을 기다리고 있어요!",
           skinMissing: "선택한 스킨 에셋을 불러올 수 없습니다.",
           skinsFound: (n) => `스킨 ${n}개 감지됨`,
-          testBubbles: [
-            "안녕하세요! 메카-샤크 데스크톱 컴패니언입니다.",
+          testBubbles: (name) => [
+            `안녕하세요! ${name} 데스크톱 컴패니언입니다.`,
             "클릭하거나 쓰다듬어 보시고, H 키로 설정을 열어보세요!",
           ],
           states: {
@@ -1279,7 +1279,6 @@
         document.body.classList.remove("transparent-mode", "checker-mode");
         if (mode === "transparent") document.body.classList.add("transparent-mode");
         if (mode === "checker") document.body.classList.add("checker-mode");
-        engine.transparentBg = mode === "transparent";
         document.querySelectorAll("[data-bg]").forEach((b) => {
           b.classList.toggle("active", b.dataset.bg === mode);
         });
@@ -1528,7 +1527,9 @@
         const prevState = rig.stateName === "responding" ? "idle" : rig.stateName;
         lastReplyBatchSig = "";
         recentSentHeads.clear();
-        applyState("responding", "intro", "", true, tr().testBubbles);
+        const charLabel = formatDisplayName(manifest.character || currentCharId);
+        const testLines = typeof tr().testBubbles === "function" ? tr().testBubbles(charLabel) : tr().testBubbles;
+        applyState("responding", "intro", "", true, testLines);
         bubbleTestReturnTimer = setTimeout(() => {
           bubbleTestReturnTimer = null;
           if (rig.stateName === "responding") {
@@ -1631,7 +1632,9 @@
         if (dragMode === "poke" && totalMove > 7) {
           if (downHit) {
             dragMode =
-              downHit.zone === "head" || downHit.zone === "dorsal_fin" ? "pet" : "rub";
+              downHit.zone === "head" || downHit.zone === "dorsal_fin" || downHit.zone === "horns"
+                ? "pet"
+                : "rub";
           } else {
             dragMode = "pan";
           }
@@ -1643,7 +1646,7 @@
           petAccumDy += dyPx;
           if (petAccumDist > 12) {
             const liveHit = engine.hitTestPoint(e.clientX, e.clientY) || downHit;
-            if (liveHit && (liveHit.zone === "head" || liveHit.zone === "dorsal_fin")) {
+            if (liveHit && (liveHit.zone === "head" || liveHit.zone === "dorsal_fin" || liveHit.zone === "horns")) {
               rig.handlePet(liveHit, petAccumDx, petAccumDy);
             } else if (liveHit) {
               rig.handleRub(liveHit, petAccumDx, petAccumDy);
@@ -1778,9 +1781,11 @@
       const valRimIntensity = document.getElementById("valRimIntensity");
       const DEFAULT_RIM_INTENSITY = 0.35;
 
+      let rimPersistTimer = null;
       function applyAmbientRim(enabled, intensity = engine.rimIntensity, persist = true, syncBackend = true) {
         const on = Boolean(enabled);
         const inten = Math.max(0, Math.min(1, Number(intensity)));
+        const prevOn = engine.rimEnabled;
         engine.rimEnabled = on;
         engine.rimIntensity = Number.isNaN(inten) ? DEFAULT_RIM_INTENSITY : inten;
         swAmbientRim.setAttribute("aria-checked", on ? "true" : "false");
@@ -1789,12 +1794,15 @@
         valRimIntensity.textContent = `${Math.round(engine.rimIntensity * 100)}%`;
         paintSliderTrack(slRimIntensity);
         if (persist) {
-          try {
-            localStorage.setItem("mechaShark.ambientRim", on ? "1" : "0");
-            localStorage.setItem("mechaShark.rimIntensity", String(engine.rimIntensity));
-          } catch (_) {}
+          if (rimPersistTimer) clearTimeout(rimPersistTimer);
+          rimPersistTimer = setTimeout(() => {
+            try {
+              localStorage.setItem("mechaShark.ambientRim", engine.rimEnabled ? "1" : "0");
+              localStorage.setItem("mechaShark.rimIntensity", String(engine.rimIntensity));
+            } catch (_) {}
+          }, 120);
         }
-        if (isTauri && syncBackend) {
+        if (isTauri && syncBackend && (on !== prevOn || !persist)) {
           tauriInvoke("set_ambient_rim", { enabled: on })
             .then((p) => {
               if (p && typeof p.r === "number") engine.setAmbientRimColor(p.r, p.g, p.b, p.strength);
@@ -1812,7 +1820,7 @@
           const savedInt = parseFloat(localStorage.getItem("mechaShark.rimIntensity"));
           if (!Number.isNaN(savedInt)) initRimInt = savedInt;
         } catch (_) {}
-        applyAmbientRim(initRimOn, initRimInt, false, true);
+        applyAmbientRim(initRimOn, initRimInt, false, !isTauri);
       }
 
       swAmbientRim.addEventListener("click", () => {
@@ -1820,7 +1828,8 @@
       });
       slRimIntensity.addEventListener("input", () => {
         const v = parseFloat(slRimIntensity.value);
-        applyAmbientRim(v > 0.005 ? true : engine.rimEnabled, v, true, true);
+        const nextOn = v > 0.005 ? true : engine.rimEnabled;
+        applyAmbientRim(nextOn, v, true, nextOn !== engine.rimEnabled);
       });
 
       // Phase 7-2: WASAPI Loopback Audio Reactive (rhythm-only, default OFF)
@@ -1830,9 +1839,11 @@
       const valAudioSens = document.getElementById("valAudioSens");
       const DEFAULT_AUDIO_SENS = 1.0;
 
+      let audioPersistTimer = null;
       function applyAudioReactive(enabled, sensitivity = rig.audioSensitivity, persist = true, syncBackend = true) {
         const on = Boolean(enabled);
         const sens = Math.max(0, Math.min(1.5, Number(sensitivity)));
+        const prevOn = rig.audioReactiveEnabled;
         rig.audioReactiveEnabled = on;
         rig.audioSensitivity = Number.isNaN(sens) ? DEFAULT_AUDIO_SENS : sens;
         if (!on) rig.setAudioBands(0, 0, 0, 0, 0, 0.9);
@@ -1842,12 +1853,15 @@
         valAudioSens.textContent = `${Math.round(rig.audioSensitivity * 100)}%`;
         paintSliderTrack(slAudioSens);
         if (persist) {
-          try {
-            localStorage.setItem("mechaShark.audioReactive", on ? "1" : "0");
-            localStorage.setItem("mechaShark.audioSens", String(rig.audioSensitivity));
-          } catch (_) {}
+          if (audioPersistTimer) clearTimeout(audioPersistTimer);
+          audioPersistTimer = setTimeout(() => {
+            try {
+              localStorage.setItem("mechaShark.audioReactive", rig.audioReactiveEnabled ? "1" : "0");
+              localStorage.setItem("mechaShark.audioSens", String(rig.audioSensitivity));
+            } catch (_) {}
+          }, 120);
         }
-        if (isTauri && syncBackend) {
+        if (isTauri && syncBackend && (on !== prevOn || !persist)) {
           tauriInvoke("set_audio_reactive", { enabled: on }).catch(() => {});
         }
       }
@@ -1861,7 +1875,7 @@
           const savedSens = parseFloat(localStorage.getItem("mechaShark.audioSens"));
           if (!Number.isNaN(savedSens)) initAudioSens = savedSens;
         } catch (_) {}
-        applyAudioReactive(initAudioOn, initAudioSens, false, true);
+        applyAudioReactive(initAudioOn, initAudioSens, false, !isTauri);
       }
 
       swAudioReactive.addEventListener("click", () => {
@@ -1869,8 +1883,35 @@
       });
       slAudioSens.addEventListener("input", () => {
         const v = parseFloat(slAudioSens.value);
-        applyAudioReactive(v > 0.01 ? true : rig.audioReactiveEnabled, v, true, true);
+        const nextOn = v > 0.01 ? true : rig.audioReactiveEnabled;
+        applyAudioReactive(nextOn, v, true, nextOn !== rig.audioReactiveEnabled);
       });
+
+      if (isTauri) {
+        // Hydrate authoritative backend settings once on startup without redundant disk writes
+        tauriInvoke("get_settings")
+          .then((st) => {
+            if (!st || typeof st !== "object") return;
+            if (typeof st.lang === "string" && (st.lang === "ko" || st.lang === "en") && st.lang !== currentLang) {
+              applyLanguage(st.lang, false);
+            }
+            if (typeof st.ambientRim === "boolean") {
+              applyAmbientRim(st.ambientRim, engine.rimIntensity, false, false);
+            }
+            if (st.ambientRimRgba && typeof st.ambientRimRgba.r === "number") {
+              engine.setAmbientRimColor(
+                st.ambientRimRgba.r,
+                st.ambientRimRgba.g,
+                st.ambientRimRgba.b,
+                st.ambientRimRgba.strength
+              );
+            }
+            if (typeof st.audioReactive === "boolean") {
+              applyAudioReactive(st.audioReactive, rig.audioSensitivity, false, false);
+            }
+          })
+          .catch(() => {});
+      }
 
       const params = new URLSearchParams(window.location.search);
       let savedFps = 60;
@@ -2246,8 +2287,10 @@
           const wasVisible = desktopVisible;
           desktopVisible = vis;
           if (vis && !wasVisible) {
-            bumpRenderActivity();
-            if (typeof wakeRenderLoop === "function") wakeRenderLoop();
+            lastInteractionAt = performance.now();
+            if (!document.hidden && typeof wakeRenderLoop === "function") {
+              wakeRenderLoop(true);
+            }
           }
         });
 
@@ -2443,7 +2486,6 @@
       let lastWallTime = Date.now();
       let fpsFrames = 0;
       let fpsAccum = 0;
-      let pausedTimer = null;
       let frameDelayTimer = null;
       let rafScheduled = false;
 
@@ -2466,10 +2508,6 @@
       }
 
       wakeRenderLoop = (resetClock = true) => {
-        if (pausedTimer) {
-          clearTimeout(pausedTimer);
-          pausedTimer = null;
-        }
         if (frameDelayTimer) {
           clearTimeout(frameDelayTimer);
           frameDelayTimer = null;
@@ -2477,8 +2515,8 @@
           scheduleNextFrame();
           return;
         }
-        if (resetClock) {
-          lastTime = performance.now();
+        if (resetClock || !rafScheduled) {
+          if (resetClock) lastTime = performance.now();
           scheduleNextFrame();
         }
       };
@@ -2517,16 +2555,12 @@
         rafScheduled = false;
         const wallNow = Date.now();
         if (document.hidden || !desktopVisible) {
+          // Pause render loop completely (0 Hz) while hidden/off-desktop;
+          // visibilitychange / window:visibility wakes and reconciles wallDt on return.
           const hiddenDt = Math.max(0, (wallNow - lastWallTime) / 1000);
           lastWallTime = wallNow;
           lastTime = now;
           if (hiddenDt > 0) rig.advanceWallClock(hiddenDt);
-          if (!pausedTimer) {
-            pausedTimer = setTimeout(() => {
-              pausedTimer = null;
-              scheduleNextFrame();
-            }, 350);
-          }
           return;
         }
 
