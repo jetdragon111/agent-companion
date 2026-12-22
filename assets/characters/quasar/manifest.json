@@ -1,5 +1,5 @@
 {
-  "version": "1.3.0",
+  "version": "1.4.0",
   "character": "Quasar",
   "characterId": "quasar",
   "defaultVariant": "standard",
@@ -56,6 +56,7 @@
       "neck": [882, 545]
     },
     "eyelidSlidePx": -52.0,
+    "eyelidSquintFloor": 0.18,
     "jawDropPx": {
       "mouthInner": 18.0,
       "jawLower": 28.0
@@ -79,10 +80,10 @@
       "browFarParallaxDamp": 0.06
     },
     "blush": {
-      "rightCenter": [788.0, 326.0],
-      "leftCenter": [960.0, 316.0],
-      "radius": [42.0, 22.0],
-      "mouthFadeY": [352.0, 328.0]
+      "rightCenter": [756.0, 306.0],
+      "leftCenter": [966.0, 294.0],
+      "radius": [29.0, 14.0],
+      "mouthFadeY": [324.0, 305.0]
     },
     "hitZoneSplits": {
       "armHandNormY": 0.575,

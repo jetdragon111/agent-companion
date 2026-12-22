@@ -136,6 +136,7 @@ export class MechaSharkRig {
     this.softMuscleEnabled = feat.softMuscle !== false;
     this.softMuscleScale = typeof feat.softMuscleScale === "number" ? feat.softMuscleScale : 1.0;
     this.allowClosedJaw = Boolean(feat.allowClosedJaw);
+    this.eyelidSquintFloor = Number(this.rigConfig.eyelidSquintFloor) || 0.0;
     const layerIds = new Set((manifest.layers || []).map((l) => l.id));
     this._hasDorsalFin = layerIds.has("dorsal_fin");
     this._hasHorns = layerIds.has("horns");
@@ -1079,6 +1080,13 @@ export class MechaSharkRig {
         gazeX: glanceX,
         gazeY: 0.62,
       });
+    } else if (zone === "abs" && material === "muscle") {
+      this._setReaction("rub_abs", 0.65, {
+        browDelta: 0.18,
+        squintDelta: 0.12,
+        gazeX: glanceX,
+        gazeY: 0.52,
+      });
     } else {
       this._setReaction("rub_body", 0.6, {
         browDelta: zone === "chest" ? -0.18 : 0.12,
@@ -1240,7 +1248,11 @@ export class MechaSharkRig {
     }
 
     const maxBase = this.stateName === "drowsy" ? 0.56 : 0.85;
-    const targetLid = clamp(baseLid + reactSquint, 0, maxBase);
+    const effSquint =
+      reactSquint > 0.005 && this.eyelidSquintFloor > 0
+        ? reactSquint + this.eyelidSquintFloor * smoothstep(0.0, 0.10, reactSquint)
+        : reactSquint;
+    const targetLid = clamp(baseLid + effSquint, 0, maxBase);
 
     if (this.blinkPhase >= 0) {
       this.blinkPhase += dt / this.blinkDuration;

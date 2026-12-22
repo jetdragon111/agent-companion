@@ -1325,7 +1325,14 @@ fn read_latest_planner_step(path: &Path) -> Option<Value> {
             continue;
         }
         if let Ok(obj) = serde_json::from_str::<Value>(ln) {
-            if obj.get("type").and_then(|v| v.as_str()) == Some("PLANNER_RESPONSE") {
+            let typ = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let src = obj.get("source").and_then(|v| v.as_str()).unwrap_or("");
+            // If the user just submitted a prompt and no model reply has been written after it yet,
+            // stop immediately so we never replay the previous turn's PLANNER_RESPONSE.
+            if typ == "USER_INPUT" || src == "USER_EXPLICIT" {
+                return None;
+            }
+            if typ == "PLANNER_RESPONSE" {
                 return Some(obj);
             }
         }
@@ -2167,8 +2174,8 @@ mod tests {
             if s.load(Ordering::Acquire) {
                 break;
             }
-            w.fetch_add(1, Ordering::SeqCst);
             h.mark_turn_ended();
+            w.fetch_add(1, Ordering::SeqCst);
         });
 
         for expected in 1..=40 {
@@ -2188,5 +2195,43 @@ mod tests {
         hub.mark_turn_activity(true, false);
         worker.join().expect("uia worker should exit cleanly");
         assert_eq!(wakes.load(Ordering::SeqCst), 40);
+    }
+
+    #[test]
+    fn read_latest_planner_step_stops_at_user_input() {
+        let tmp = std::env::temp_dir().join(format!(
+            "mecha_shark_user_input_guard_{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&tmp);
+        let file = tmp.join("transcript.jsonl");
+
+        // Previous assistant reply followed by a brand-new USER_INPUT line (no new reply yet)
+        let content = concat!(
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:00Z","content":"이전 응답입니다."}"#,
+            "\n",
+            r#"{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-01-01T00:05:00Z","content":"새 질문입니다."}"#,
+            "\n"
+        );
+        fs::write(&file, content).unwrap();
+        assert!(
+            read_latest_planner_step(&file).is_none(),
+            "must return None when USER_INPUT is newer than the last PLANNER_RESPONSE"
+        );
+
+        // Once the model writes a new PLANNER_RESPONSE after USER_INPUT, return it normally
+        let content2 = format!(
+            "{}{}\n",
+            content,
+            r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:05:02Z","content":"새 응답입니다."}"#
+        );
+        fs::write(&file, content2).unwrap();
+        let latest = read_latest_planner_step(&file).expect("new reply must be returned");
+        assert_eq!(
+            latest.get("content").and_then(|v| v.as_str()),
+            Some("새 응답입니다.")
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

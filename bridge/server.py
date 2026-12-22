@@ -793,8 +793,11 @@ class TranscriptWatcher(threading.Thread):
                 obj = json.loads(ln)
             except json.JSONDecodeError:
                 continue
-            if isinstance(obj, dict) and obj.get("type") == "PLANNER_RESPONSE":
-                return obj
+            if isinstance(obj, dict):
+                if obj.get("type") == "USER_INPUT" or obj.get("source") == "USER_EXPLICIT":
+                    return None
+                if obj.get("type") == "PLANNER_RESPONSE":
+                    return obj
         return None
 
     def _scan_transcripts(self):
@@ -1296,10 +1299,15 @@ class UiaStreamWatcher(threading.Thread):
                 if parsed:
                     prompt_sig, is_agent_said, waiting_kind, composer_has_draft, clean_text = parsed
                     if is_agent_said and (
-                        (last_completed_prompt_sig and prompt_sig == last_completed_prompt_sig)
+                        (not seen_working_this_turn)
+                        or (last_completed_prompt_sig and prompt_sig == last_completed_prompt_sig)
                         or (last_completed_text and clean_text == last_completed_text)
-                        or (not seen_working_this_turn and prev_turn_prompt_sig and prompt_sig == prev_turn_prompt_sig)
+                        or (prev_turn_prompt_sig and prompt_sig == prev_turn_prompt_sig)
                     ):
+                        if prompt_sig and not last_completed_prompt_sig:
+                            last_completed_prompt_sig = prompt_sig
+                        if clean_text and not last_completed_text:
+                            last_completed_text = clean_text
                         self._stop.wait(0.22)
                         continue
                     if not is_agent_said:

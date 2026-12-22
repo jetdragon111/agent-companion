@@ -659,8 +659,10 @@
         }
       }
 
-      // Stacked floating speech bubble controller (up to 3 bubbles, typewriter reveal, click-to-dismiss)
+      // Stacked floating speech bubble controller (up to 3 bubbles on wide windows; compact 1-bubble caption on small windows)
       const MAX_STACK_BUBBLES = 3;
+      const isCompactBubbleViewport = () => window.innerWidth <= 520 || window.innerHeight <= 560;
+      const getMaxStackBubbles = () => (isCompactBubbleViewport() ? 1 : MAX_STACK_BUBBLES);
       const activeBubbles = [];
       let pendingSeqTimers = [];
       let lastReplyBatchSig = "";
@@ -741,7 +743,8 @@
           clearStatusBubbles(true);
         } else {
           clearStatusBubbles(true);
-          while (activeBubbles.length >= MAX_STACK_BUBBLES) {
+          const maxBubbles = getMaxStackBubbles();
+          while (activeBubbles.length >= maxBubbles) {
             removeBubbleEntry(activeBubbles[0], true);
           }
         }
@@ -849,11 +852,12 @@
           return;
         }
 
-        const staggerMs = opts.staggerMs ?? 1200;
-        const baseDur = opts.durationMs ?? 7000;
+        const compact = isCompactBubbleViewport();
+        const staggerMs = opts.staggerMs ?? (compact ? 2400 : 1200);
+        const baseDur = opts.durationMs ?? (compact ? 5600 : 7000);
         newItems.forEach((sentence, idx) => {
           const delay = idx * staggerMs;
-          const dur = baseDur + (newItems.length - 1 - idx) * 900;
+          const dur = compact ? baseDur : baseDur + (newItems.length - 1 - idx) * 900;
           if (delay === 0) {
             pushBubble(sentence, { ...opts, statusStyle: false, durationMs: dur });
           } else {
@@ -1292,11 +1296,24 @@
         bumpRenderActivity();
         rig.triggerBlink();
       });
+      function syncHudViewportLayout() {
+        const hudVisible = !document.body.classList.contains("hud-hidden");
+        const useBottomSheet = hudVisible && window.innerWidth <= 680;
+        engine.setHudBottomInset(useBottomSheet ? 0.50 : 0.0);
+        if (isCompactBubbleViewport()) {
+          while (activeBubbles.length > 1) {
+            removeBubbleEntry(activeBubbles[0], true);
+          }
+        }
+      }
+
       function toggleHudVisibility() {
         bumpRenderActivity();
         const hidden = document.body.classList.toggle("hud-hidden");
         invalidateUiRects();
+        setTimeout(invalidateUiRects, 220);
         engine.updateCanvasRect();
+        syncHudViewportLayout();
         if (!hidden) {
           fpsLabel.textContent = currentFpsDisplay;
           refreshHeaderBadgeTooltip();
@@ -1580,6 +1597,7 @@
       window.addEventListener("resize", () => {
         engine.updateCanvasRect();
         invalidateUiRects();
+        syncHudViewportLayout();
       });
 
       if (isTauri) {
@@ -1944,6 +1962,8 @@
           }
         } catch (_) {}
       }
+
+      syncHudViewportLayout();
 
       if (params.get("state")) applyState(params.get("state"));
       if (params.get("camera")) applyCamera(params.get("camera"), true);

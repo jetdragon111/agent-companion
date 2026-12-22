@@ -1631,8 +1631,8 @@ mod tests {
                 if d.load(Ordering::Acquire) {
                     break;
                 }
-                c.fetch_add(1, Ordering::SeqCst);
                 a.store(false, Ordering::Release);
+                c.fetch_add(1, Ordering::SeqCst);
             }
         });
 

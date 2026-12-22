@@ -2,6 +2,22 @@
 
 All notable changes to Mecha-Shark Companion are documented in this file.
 
+## v1.4.0
+
+### Multi-Character Support & Quasar (Mecha-Dragon) Companion
+- Added multi-character architecture (`assets/characters/registry.json`) with instant character switching in both the HUD and System Tray, full WebGL2 resource disposal on swap, and per-character external skin scoping (`skin.json` optional `"character"` field, default `"mecha_shark"`).
+- Added **Quasar**, a 20-layer native 4:5 (`1784x2240`) white-armored mecha-dragon companion featuring articulated back-shoulder wings (`wing_flap` GPU deform mode 8), horns petting, heavy mechanical inertia with subtle tactile armor give, closed-mouth rest with full speech pseudo-visemes, canonical blue eyes/wing membranes across all 9 states, high-contrast white-armor VFX, calibrated cheek blush placement, and subtle eyelid lowering on sensitive-zone touches (`eyelidSquintFloor`).
+
+### Small-Window UX, Layout & Antigravity Live Bridge Fixes
+- Redesigned speech and status bubbles (`#bubbleStack`) to dock at the bottom edge of the viewport so responses never cover the character's face or expressions; compact windows (`<= 520px` width or `<= 560px` height) automatically display 1 concise caption bubble at a time with comfortable pacing.
+- Added a responsive small-window bottom-sheet HUD overlay (`<= 680px` width) that docks Settings in the lower half while smoothly lifting the character's upper body into the unobstructed upper half (preserving the classic right-side split on wider windows `> 680px`).
+- Fixed previous-turn agent reply replays when submitting new user prompts: `uia_watcher.rs` (and `bridge/server.py`) now strictly ignore any stale `Agent said` block observed before `Agent working` renders for the new turn, and `read_latest_planner_step()` stops immediately upon encountering a newer `USER_INPUT` entry in `transcript.jsonl`.
+
+### Performance, Memory, VRAM & Storage Optimizations
+- Switched dormant Windows UIA streaming watcher (`src-tauri/src/uia_watcher.rs`) from 260ms polling to a race-free `Condvar` `WakeSignal` (0% idle CPU, 512 KB stack) with unit-test verification, moved startup reply-cursor seeding off the UI thread, cached announced reply keys in memory to avoid redundant 512 KB transcript re-reads, and skipped empty resting `spawn_blocking` ticks.
+- Unified 5 `%APPDATA%\MechaSharkCompanion\*.txt` preference files into a single `settings.json` (with automatic one-time legacy migration), scoped the System Tray **Character Variant** submenu to the active character, and reduced idle cursor/skin watcher overhead.
+- Optimized WebGL2 runtime & staging: removed duplicated 20-tap blur shader code from `FRAG_SRC`, skipped `torso_base` source mipmaps while FBO-baked (with texture reuse on slider drag), added lazy `invWorldMat` inversion, pooled VFX particles (O(1) reuse), paused hidden/occluded rendering at 0 Hz, added per-layer crop padding (`16/18/36px`) + optional `oxipng` auto-detect + minified staged manifests (`Mecha-Shark 22.6 MB`, `Quasar 28.3 MB` GPU RGBA), and gitignored raw character source PNGs (`assets/characters/*/raw/`).
+
 ## v1.3.0
 
 ### Rigging Physics, Expressions & QA Upgrades (WebGL2 / Tauri v2)

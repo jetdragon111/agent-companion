@@ -703,6 +703,8 @@ export class WebGL2RigEngine {
     // Camera state (smoothly lerped toward target)
     this.camera = { centerX: 0.5, centerY: 0.505, zoom: 1.0 };
     this.cameraTarget = { centerX: 0.5, centerY: 0.505, zoom: 1.0 };
+    this.viewBottomInset = 0.0;
+    this.viewBottomInsetTarget = 0.0;
     this.suitSmooth = 0.78;
     this.suitPattern = 0.65;
     this.rimEnabled = true;
@@ -1914,6 +1916,11 @@ export class WebGL2RigEngine {
     this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
   }
 
+  setHudBottomInset(ratio = 0.0) {
+    const clamped = Math.max(0.0, Math.min(0.55, Number(ratio) || 0.0));
+    this.viewBottomInsetTarget = clamped;
+  }
+
   _computeViewProj(out) {
     const vw = Math.max(1, this.canvas.width);
     const vh = Math.max(1, this.canvas.height);
@@ -1937,8 +1944,18 @@ export class WebGL2RigEngine {
     // Pixel space (y down) -> WebGL clip space (x: -1..1, y: +1..-1)
     const sx = 1.0 / halfW;
     const sy = -1.0 / halfH;
+    let shiftNdcY = 0.0;
+    if (this.viewBottomInset > 0.001) {
+      // Gently lift character upper body into the unobstructed top half when a small-window
+      // bottom-sheet HUD is open, while keeping the head/crown cleanly inside the top edge.
+      const desiredShift = this.viewBottomInset * 0.92;
+      const headTopPx = this.canvasHeight * 0.045;
+      const headTopNdc = (cy - headTopPx) / Math.max(1.0, halfH);
+      const maxSafeShift = Math.max(0.0, 0.96 - headTopNdc);
+      shiftNdcY = Math.min(desiredShift, maxSafeShift);
+    }
     const tx = -cx * sx;
-    const ty = -cy * sy;
+    const ty = -cy * sy + shiftNdcY;
 
     out[0] = sx; out[1] = 0;  out[2] = 0;
     out[3] = 0;  out[4] = sy; out[5] = 0;
@@ -1995,6 +2012,7 @@ export class WebGL2RigEngine {
     this.camera.centerX += (this.cameraTarget.centerX - this.camera.centerX) * k;
     this.camera.centerY += (this.cameraTarget.centerY - this.camera.centerY) * k;
     this.camera.zoom += (this.cameraTarget.zoom - this.camera.zoom) * k;
+    this.viewBottomInset += (this.viewBottomInsetTarget - this.viewBottomInset) * k;
     const kRim = 1 - Math.exp(-4.5 * Math.min(dt, 0.05));
     this.rimColor[0] += (this.rimColorTarget[0] - this.rimColor[0]) * kRim;
     this.rimColor[1] += (this.rimColorTarget[1] - this.rimColor[1]) * kRim;

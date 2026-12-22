@@ -85,25 +85,32 @@ body.hud-hidden #stage {
   width: 100%;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 680px) {
   #stage {
     right: 0;
     width: 100%;
   }
 }
 
-/* 5.7 Speech & Status Bubbles */
+/* 5.7 Speech & Status Bubbles (Bottom-docked caption bar so face/expressions stay clear) */
 .bubble-stack {
   position: fixed;
-  top: 16px;
-  left: 16px;
+  bottom: 14px;
+  left: 14px;
+  right: 334px;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 7px;
-  max-width: min(316px, calc(100vw - 64px));
+  gap: 6px;
+  max-width: min(360px, calc(100vw - 348px));
   z-index: 22;
   pointer-events: none;
+  transition: bottom 0.2s ease, right 0.2s ease, max-width 0.2s ease;
+}
+
+body.hud-hidden .bubble-stack {
+  right: 14px;
+  max-width: min(360px, calc(100vw - 28px));
 }
 
 .speech-bubble {
@@ -197,6 +204,64 @@ body.hud-hidden .panel {
   opacity: 0;
   pointer-events: none;
   transform: translateX(14px);
+}
+
+/* Small-window bottom-sheet HUD overlay (<= 680px): keeps upper body visible in top half */
+@media (max-width: 680px) {
+  .panel {
+    top: auto;
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    width: auto;
+    max-width: none;
+    height: min(50vh, calc(100vh - 68px));
+    min-height: 120px;
+    transform: translateY(0);
+  }
+
+  body.hud-hidden .panel {
+    transform: translateY(14px);
+  }
+
+  .panel-scroll {
+    padding: 11px 12px;
+    gap: 11px;
+  }
+
+  .panel-footer {
+    padding: 8px 12px;
+  }
+
+  .bubble-stack,
+  body.hud-hidden .bubble-stack {
+    left: 10px;
+    right: 10px;
+    max-width: calc(100vw - 20px);
+    align-items: stretch;
+  }
+
+  body.hud-hidden .bubble-stack {
+    bottom: 10px;
+  }
+
+  body:not(.hud-hidden) .bubble-stack {
+    bottom: calc(min(50vh, 100vh - 68px) + 18px);
+  }
+}
+
+@media (max-width: 520px), (max-height: 560px) {
+  .speech-bubble {
+    padding: 7px 10px 7px 11px;
+    font-size: 11.5px;
+    line-height: 1.38;
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);
+  }
+
+  .speech-bubble.status-style {
+    padding: 6px 10px 6px 11px;
+    font-size: 11px;
+  }
 }
 
 .panel-scroll {
@@ -896,7 +961,7 @@ body.hud-hidden #debugOverlay {
   width: 100%;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 680px) {
   #debugOverlay {
     right: 0;
     width: 100%;

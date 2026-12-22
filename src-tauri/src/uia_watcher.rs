@@ -727,16 +727,19 @@ pub fn is_stale_completed_turn(
     if !parsed.is_agent_said {
         return false;
     }
+    // PreInvocation activates UIA before the LLM starts generating, so any completed
+    // `Agent said` block seen before Electron renders `Agent working` for the new turn
+    // is ALWAYS a stale previous turn (including Turn 1 after launch or conversation switches).
+    if !seen_working_this_turn {
+        return true;
+    }
     if !last_completed_prompt_sig.is_empty() && parsed.prompt_sig == last_completed_prompt_sig {
         return true;
     }
     if !last_completed_text.is_empty() && parsed.clean_text == last_completed_text {
         return true;
     }
-    if !seen_working_this_turn
-        && !prev_turn_prompt_sig.is_empty()
-        && parsed.prompt_sig == prev_turn_prompt_sig
-    {
+    if !prev_turn_prompt_sig.is_empty() && parsed.prompt_sig == prev_turn_prompt_sig {
         return true;
     }
     false
@@ -829,6 +832,12 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                             &prev_turn_prompt_sig,
                             seen_working_this_turn,
                         ) {
+                            if !parsed.prompt_sig.is_empty() && last_completed_prompt_sig.is_empty() {
+                                last_completed_prompt_sig = parsed.prompt_sig.clone();
+                            }
+                            if !parsed.clean_text.is_empty() && last_completed_text.is_empty() {
+                                last_completed_text = parsed.clean_text.clone();
+                            }
                             std::thread::sleep(Duration::from_millis(220));
                             continue;
                         }
@@ -1189,6 +1198,16 @@ Message input";
             "",
             "",
             "이전 요청입니다",
+            false
+        ));
+        // Even on Turn 1 after app launch or after switching conversations (when all
+        // previous-turn signatures are empty), an `Agent said` block seen before
+        // `Agent working` renders is still treated as stale so it never replays.
+        assert!(is_stale_completed_turn(
+            &prev_completed,
+            "",
+            "",
+            "",
             false
         ));
         // Once the new turn renders `Agent working`, never treat it as stale
