@@ -1,0 +1,17 @@
+{
+  "defaultCharacter": "mecha_shark",
+  "characters": [
+    {
+      "id": "mecha_shark",
+      "label": "Mecha-Shark",
+      "manifest": "manifest.json",
+      "assetsBase": "./"
+    },
+    {
+      "id": "quasar",
+      "label": "Quasar",
+      "manifest": "characters/quasar/manifest.json",
+      "assetsBase": "characters/quasar/"
+    }
+  ]
+}

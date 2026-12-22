@@ -17,9 +17,12 @@ uniform mat3 uWorldMat;       // Layer world transform (pixel space -> pixel spa
 uniform mat3 uInvMaskMat;     // Inverse world transform of clipping mask layer
 uniform vec4 uMaskRect;       // (mx0, my0, mw, mh) canonical pixel rect of clipping mask texture
 uniform mat3 uViewProj;       // Camera ortho projection (pixel space -> clip space)
-uniform vec2 uCanvasSize;     // (1752.0, 2336.0)
+uniform vec2 uCanvasSize;     // Canonical canvas pixel size (e.g. 1752x2336 or 1784x2240)
 uniform vec2 uPivotPx;        // Layer pivot in pixel space
-uniform int  uDeformMode;     // 0=rigid, 1=torso_breath, 2=tail_bend, 3=arm_pendulum, 4=legs_anchor, 5=jaw_open, 6=neck_soft, 7=eyelid_curve
+uniform vec2 uHeadPivotPx;    // Head pivot in pixel space (used by neck_soft)
+uniform vec2 uTailAxis;       // Normalized tail spine axis vector (per-character)
+uniform float uTailSegLen;    // Tail FK segment length in canonical px (per-character)
+uniform int  uDeformMode;     // 0=rigid, 1=torso_breath, 2=tail_bend, 3=arm_pendulum, 4=legs_anchor, 5=jaw_open, 6=neck_soft, 7=eyelid_curve, 8=wing_flap
 uniform vec4 uDeformParams;   // Mode-specific deform parameters
 uniform vec4 uSoftJiggle;     // (primaryX, primaryY, secondaryX, secondaryY) in px
 uniform vec4 uSoftJiggleAux;  // Independent right-side soft-body pair (chestRX, chestRY / thighRX, thighRY) in px
@@ -88,9 +91,9 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
   if (uDeformMode == 2) {
     // tail_bend: arc-length-preserving 3-segment spine FK + smooth LBS (zero shear, locked pelvic root)
     // uDeformParams.xyz = (a0, a1, a2) incremental segment bend angles in radians
-    const vec2 axis = vec2(0.921728, 0.387837);
-    const vec2 perp = vec2(-0.387837, 0.921728);
-    const float segL = 280.0;
+    vec2 axis = normalize(uTailAxis);
+    vec2 perp = vec2(-axis.y, axis.x);
+    float segL = max(80.0, uTailSegLen);
 
     vec2 rel = pos - uPivotPx;
     float along = dot(rel, axis);
@@ -189,7 +192,7 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
     float followX = smoothstep(0.18, 0.31, frac.x) * smoothstep(0.82, 0.69, frac.x);
     float upperFollow = followY * followX;
 
-    vec2 headPivot = vec2(uCanvasSize.x * 0.5, uCanvasSize.y * 0.1648);
+    vec2 headPivot = uHeadPivotPx;
     vec2 rel = pos - headPivot;
     float a = uDeformParams.z * upperFollow;
     float c = cos(a);
@@ -206,6 +209,25 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
     float lowerEdge = smoothstep(0.35, 1.0, frac.y);
     float archY = -smileArch * 4.5 * centerX * centerX * lowerEdge;
     return pos + vec2(0.0, archY);
+  }
+  if (uDeformMode == 8) {
+    // wing_flap: lock inner back-shoulder root at uPivotPx while applying smooth mechanical
+    // wingtip inertial lag & calm fold/spread along outer wingspan (zero mesh folding)
+    float flapAngle = uDeformParams.x;
+    float tipLag = uDeformParams.y;
+    float foldAmt = uDeformParams.z;
+    float sideSign = uDeformParams.w; // +1 = wing_left (viewer right), -1 = wing_right (viewer left)
+    vec2 rel = pos - uPivotPx;
+    float spanDist = max(0.0, rel.x * sideSign);
+    float spanT = clamp(spanDist / 680.0, 0.0, 1.0);
+    float rootLock = smoothstep(0.03, 0.24, spanT);
+    float rotA = (flapAngle * spanT + tipLag * spanT * spanT) * rootLock * sideSign;
+    float c = cos(rotA);
+    float s = sin(rotA);
+    vec2 rpos = uPivotPx + vec2(rel.x * c - rel.y * s, rel.x * s + rel.y * c);
+    float foldIn = -rel.x * (foldAmt * 0.12) * rootLock;
+    float foldDrop = foldAmt * 26.0 * spanT * rootLock;
+    return rpos + vec2(foldIn, foldDrop);
   }
   return pos;
 }
@@ -701,6 +723,7 @@ const DEFORM_MODE_MAP = {
   jaw_open: 5,
   neck_soft: 6,
   eyelid_curve: 7,
+  wing_flap: 8,
 };
 
 function smoothstepJS(e0, e1, x) {
@@ -730,6 +753,15 @@ export class WebGL2RigEngine {
     this.layerMap = new Map();
     this.canvasWidth = 1752;
     this.canvasHeight = 2336;
+    this.headPivotPx = [876.0, 385.0];
+    this.tailAxis = [0.921728, 0.387837];
+    this.tailSegLen = 280.0;
+    this.features = {
+      hipSeamFeather: true,
+      suitFinish: true,
+      softMuscle: true,
+      vfxTheme: "shark",
+    };
     this.blushCfg = {
       rightCenter: [784.0, 298.0],
       leftCenter: [968.0, 298.0],
@@ -827,6 +859,9 @@ export class WebGL2RigEngine {
       viewProj: gl.getUniformLocation(prog, "uViewProj"),
       canvasSize: gl.getUniformLocation(prog, "uCanvasSize"),
       pivotPx: gl.getUniformLocation(prog, "uPivotPx"),
+      headPivotPx: gl.getUniformLocation(prog, "uHeadPivotPx"),
+      tailAxis: gl.getUniformLocation(prog, "uTailAxis"),
+      tailSegLen: gl.getUniformLocation(prog, "uTailSegLen"),
       deformMode: gl.getUniformLocation(prog, "uDeformMode"),
       deformParams: gl.getUniformLocation(prog, "uDeformParams"),
       softJiggle: gl.getUniformLocation(prog, "uSoftJiggle"),
@@ -902,7 +937,7 @@ export class WebGL2RigEngine {
    * Re-bakes only when `torso_base` texture or `suitSmooth` slider changes; eliminates 20 taps/px per frame.
    */
   _ensureTorsoSuitBake(layer) {
-    if (!this._bakeProgram || !this._bakeFbo || !layer || layer.id !== "torso_base") {
+    if (!this.features.suitFinish || !this._bakeProgram || !this._bakeFbo || !layer || layer.id !== "torso_base") {
       return null;
     }
     if (this.suitSmooth <= 0.001) {
@@ -985,7 +1020,7 @@ export class WebGL2RigEngine {
       return def.cropRect;
     }
     const bb = def.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
-    const pad = def.mesh?.softMuscle ? 28 : 20;
+    const pad = 36;
     const rx0 = Math.max(0, Math.floor(bb[0]) - pad);
     const ry0 = Math.max(0, Math.floor(bb[1]) - pad);
     const rx1 = Math.min(this.canvasWidth, Math.ceil(bb[2]) + 1 + pad);
@@ -1045,7 +1080,27 @@ export class WebGL2RigEngine {
     }
   }
 
+  _disposeAllCharacterResources() {
+    this._disposeBakedTorso();
+    const disposedTextures = new Set();
+    for (const asset of this._layerAssetCache.values()) {
+      if (asset?.texture) disposedTextures.add(asset.texture);
+      this._disposeAsset(asset);
+    }
+    this._layerAssetCache.clear();
+    for (const layer of this.layers) {
+      if (layer?.texture && !disposedTextures.has(layer.texture)) {
+        this._disposeAsset({ texture: layer.texture, mesh: layer.mesh });
+      }
+    }
+    this.layers = [];
+    this.layerMap.clear();
+    this.evalOrder = [];
+    if (this.vfx?.clear) this.vfx.clear();
+  }
+
   async loadManifest(manifestUrl, assetsBaseUrl = "../assets/") {
+    this._disposeAllCharacterResources();
     this.assetsBaseUrl = assetsBaseUrl;
     const res = await fetch(manifestUrl);
     if (!res.ok) throw new Error(`Failed to fetch manifest: ${res.status}`);
@@ -1055,6 +1110,24 @@ export class WebGL2RigEngine {
     this.currentVariant = this.manifest.defaultVariant || "standard";
     this._baseVariants = { ...(this.manifest.variants || { standard: { label: "standard", layers: {} } }) };
     this._externalVariants = {};
+
+    const feat = this.manifest.rigConfig?.features || {};
+    this.features = {
+      hipSeamFeather: feat.hipSeamFeather !== false,
+      suitFinish: feat.suitFinish !== false,
+      softMuscle: feat.softMuscle !== false,
+      vfxTheme: feat.vfxTheme || "shark",
+    };
+    const tailCfg = this.manifest.rigConfig?.tail || {};
+    this.tailAxis = Array.isArray(tailCfg.axis) && tailCfg.axis.length === 2
+      ? [Number(tailCfg.axis[0]) || 0.921728, Number(tailCfg.axis[1]) || 0.387837]
+      : [0.921728, 0.387837];
+    this.tailSegLen = typeof tailCfg.segLength === "number" ? tailCfg.segLength : 280.0;
+
+    const headDef = (this.manifest.layers || []).find((l) => l.id === "head_base");
+    this.headPivotPx = headDef?.pivot
+      ? [headDef.pivot[0] * this.canvasWidth, headDef.pivot[1] * this.canvasHeight]
+      : [this.canvasWidth * 0.5, this.canvasHeight * 0.1648];
 
     const blush = this.manifest.rigConfig?.blush;
     if (blush) {
@@ -1066,8 +1139,12 @@ export class WebGL2RigEngine {
       };
     }
     this._staticUniformsDirty = true;
-    if (this.manifest.rigConfig?.vfx && this.vfx?.setConfig) {
-      this.vfx.setConfig(this.manifest.rigConfig.vfx);
+    if (this.vfx?.setConfig) {
+      this.vfx.setConfig(this.manifest.rigConfig?.vfx || {}, {
+        canvasWidth: this.canvasWidth,
+        canvasHeight: this.canvasHeight,
+        theme: this.features.vfxTheme,
+      });
     }
 
     // Set initial camera from preset 'full'
@@ -1077,7 +1154,7 @@ export class WebGL2RigEngine {
       this.cameraTarget = { ...this.camera };
     }
 
-    // Load layer textures sequentially to avoid an 18-way concurrent decode RAM spike
+    // Load layer textures sequentially to avoid a concurrent decode RAM spike
     const sorted = [...this.manifest.layers].sort((a, b) => a.z - b.z);
     const loadedLayers = [];
     for (const def of sorted) {
@@ -1088,9 +1165,11 @@ export class WebGL2RigEngine {
         parentId: def.parent,
         clipMaskId: def.clipMask || null,
         emissive: !!def.emissive,
+        canvasWidth: this.canvasWidth,
+        canvasHeight: this.canvasHeight,
         pivotPx: [def.pivot[0] * this.canvasWidth, def.pivot[1] * this.canvasHeight],
         deformMode: DEFORM_MODE_MAP[def.mesh?.mode || "rigid"] ?? 0,
-        patternBounds: def.mesh?.softMuscle ? this._computeLayerPatternBounds(def) : null,
+        patternBounds: def.mesh?.softMuscle && this.features.suitFinish ? this._computeLayerPatternBounds(def) : null,
         activeFile: asset.file,
         texture: asset.texture,
         texRect: asset.texRect,
@@ -1775,6 +1854,12 @@ export class WebGL2RigEngine {
     let zone = "chest";
     if (hitLayer.id === "dorsal_fin") {
       zone = "dorsal_fin";
+    } else if (hitLayer.id === "horns") {
+      zone = "horns";
+    } else if (hitLayer.id === "wing_left") {
+      zone = "wing_left";
+    } else if (hitLayer.id === "wing_right") {
+      zone = "wing_right";
     } else if (
       hitLayer.id === "head_base" ||
       hitLayer.id.startsWith("brow_") ||
@@ -1809,7 +1894,10 @@ export class WebGL2RigEngine {
     let material = "armor";
     if (zone === "tail") {
       material = "tail";
+    } else if (zone === "wing_left" || zone === "wing_right") {
+      material = "wing";
     } else if (
+      this.features.softMuscle &&
       zone !== "feet" &&
       zone !== "hand_left" &&
       zone !== "hand_right" &&
@@ -1985,6 +2073,9 @@ export class WebGL2RigEngine {
     if (this._staticUniformsDirty) {
       this._staticUniformsDirty = false;
       gl.uniform2f(this.uniforms.canvasSize, this.canvasWidth, this.canvasHeight);
+      gl.uniform2f(this.uniforms.headPivotPx, this.headPivotPx[0], this.headPivotPx[1]);
+      gl.uniform2f(this.uniforms.tailAxis, this.tailAxis[0], this.tailAxis[1]);
+      gl.uniform1f(this.uniforms.tailSegLen, this.tailSegLen);
       gl.uniform2f(this.uniforms.blushCenterR, this.blushCfg.rightCenter[0], this.blushCfg.rightCenter[1]);
       gl.uniform2f(this.uniforms.blushCenterL, this.blushCfg.leftCenter[0], this.blushCfg.leftCenter[1]);
       gl.uniform2f(this.uniforms.blushRadius, this.blushCfg.radius[0], this.blushCfg.radius[1]);
@@ -2082,18 +2173,26 @@ export class WebGL2RigEngine {
       gl.uniform1f(this.uniforms.opacity, p.opacity);
       gl.uniform1i(this.uniforms.isBloom, 0);
       gl.uniform1f(this.uniforms.blush, p.blush || 0);
-      const hasSuitPattern = Boolean(layer.def.mesh?.softMuscle);
-      gl.uniform1f(this.uniforms.suitSmooth, isTorso && !useBakedTorso ? this.suitSmooth : 0.0);
+      const hasSuitPattern = this.features.suitFinish && Boolean(layer.def.mesh?.softMuscle);
+      gl.uniform1f(this.uniforms.suitSmooth, this.features.suitFinish && isTorso && !useBakedTorso ? this.suitSmooth : 0.0);
       gl.uniform1f(this.uniforms.suitPattern, hasSuitPattern ? this.suitPattern : 0.0);
-      gl.uniform1f(this.uniforms.hipSeamFeather, isTorso ? 1.0 : 0.0);
-      const allowRim = this.rimEnabled && !layer.emissive && !layer.clipMaskId && layer.id !== "eye_sclera_l" && layer.id !== "eye_sclera_r";
+      gl.uniform1f(this.uniforms.hipSeamFeather, this.features.hipSeamFeather && isTorso ? 1.0 : 0.0);
+      const allowRim =
+        this.rimEnabled &&
+        !layer.emissive &&
+        !layer.clipMaskId &&
+        layer.id !== "eye_sclera_l" &&
+        layer.id !== "eye_sclera_r" &&
+        layer.id !== "jaw_lower" &&
+        layer.id !== "mouth_inner";
       const isFacePart =
         layer.id === "head_base" ||
         layer.id === "jaw_lower" ||
         layer.id === "mouth_inner" ||
         layer.id === "brow_l" ||
         layer.id === "brow_r" ||
-        layer.id === "dorsal_fin";
+        layer.id === "dorsal_fin" ||
+        layer.id === "horns";
       const layerRimScale = isFacePart ? 0.50 : 1.20;
       const layerRimRadius = isFacePart ? 14.0 : 34.0;
       gl.uniform1f(

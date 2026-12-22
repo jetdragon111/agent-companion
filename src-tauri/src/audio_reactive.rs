@@ -46,7 +46,7 @@ impl Default for AudioEnergyPayload {
 }
 
 /// Lightweight 3-band IIR crossover + adaptive AGC + bass onset beat detector +
-/// 128-sample onset autocorrelation for music-vs-speech periodicity & tempo tracking (zero FFT/ML deps).
+/// 160-sample onset autocorrelation for music-vs-speech periodicity & tempo tracking (zero FFT/ML deps).
 pub struct ThreeBandAnalyzer {
     a_bass: f32,
     a_mid: f32,

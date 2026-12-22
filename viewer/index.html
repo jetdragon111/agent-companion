@@ -96,8 +96,16 @@
         </button>
       </div>
 
-      <!-- Order 4: Character Skin -->
-      <div class="panel-section">
+      <!-- Order 4: Character & Skin -->
+      <div class="panel-section" id="secCharacter">
+        <div class="section-header">
+          <span class="section-title" data-i18n="secCharacter">Character</span>
+        </div>
+        <div class="segmented" id="characterButtons"></div>
+        <select class="skin-select" id="characterSelect" style="display:none" aria-label="Character"></select>
+      </div>
+
+      <div class="panel-section" id="secVariantSection">
         <div class="section-header">
           <span class="section-title" data-i18n="secVariant">Character Skin</span>
           <div class="header-actions">
@@ -258,12 +266,12 @@
               <input type="range" class="graphite-slider" id="slGlow" min="0.4" max="2.0" step="0.05" value="1" />
             </div>
 
-            <div class="slider-group">
+            <div class="slider-group" id="suitSmoothGroup">
               <div class="slider-head"><span data-i18n="slSuitSmooth">Suit Soften</span><span id="valSuitSmooth">78%</span></div>
               <input type="range" class="graphite-slider" id="slSuitSmooth" min="0" max="1" step="0.02" value="0.78" />
             </div>
 
-            <div class="slider-group">
+            <div class="slider-group" id="suitPatternGroup">
               <div class="slider-head"><span data-i18n="slSuitPattern">Suit Pattern</span><span id="valSuitPattern">65%</span></div>
               <input type="range" class="graphite-slider" id="slSuitPattern" min="0" max="1" step="0.02" value="0.65" />
             </div>
@@ -318,6 +326,8 @@
     const accStateLabel = document.getElementById("accStateLabel");
     const fpsLabel = document.getElementById("fpsLabel");
     const stateButtonsEl = document.getElementById("stateButtons");
+    const characterButtonsEl = document.getElementById("characterButtons");
+    const characterSelectEl = document.getElementById("characterSelect");
     const variantButtonsEl = document.getElementById("variantButtons");
     const variantSelectEl = document.getElementById("variantSelect");
     const cameraButtonsEl = document.getElementById("cameraButtons");
@@ -411,10 +421,56 @@
         });
       }
 
-      const manifest = await engine.loadManifest("../assets/manifest.json", "../assets/");
-      charTitleEl.textContent = formatDisplayName(manifest.character || "Mecha-Shark");
+      // Load multi-character registry (falls back cleanly to default Mecha-Shark)
+      let characterList = [
+        { id: "mecha_shark", label: "Mecha-Shark", manifest: "manifest.json", assetsBase: "./" },
+      ];
+      try {
+        const regRes = await fetch("../assets/characters/registry.json");
+        if (regRes.ok) {
+          const reg = await regRes.json();
+          if (Array.isArray(reg.characters) && reg.characters.length > 0) {
+            characterList = reg.characters;
+          }
+        }
+      } catch (_) {}
 
-      const rig = new MechaSharkRig(engine, manifest, {
+      const bootParams = new URLSearchParams(window.location.search);
+      const urlChar = (bootParams.get("character") || "").trim().toLowerCase();
+      let initialCharId = characterList[0].id;
+      if (isTauri) {
+        try {
+          const prefChar = await tauriInvoke("get_active_character");
+          if (prefChar && characterList.some((c) => c.id === prefChar)) {
+            initialCharId = prefChar;
+          }
+        } catch (_) {}
+      }
+      try {
+        const savedChar = localStorage.getItem("mechaShark.character");
+        if (!isTauri && savedChar && characterList.some((c) => c.id === savedChar)) {
+          initialCharId = savedChar;
+        }
+      } catch (_) {}
+      if (urlChar && characterList.some((c) => c.id === urlChar)) {
+        initialCharId = urlChar;
+      }
+
+      let currentCharId = initialCharId;
+      const resolveCharEntry = (id) =>
+        characterList.find((c) => c.id === id) || characterList[0];
+
+      const initEntry = resolveCharEntry(currentCharId);
+      const initManifestUrl = `../assets/${initEntry.manifest}`;
+      const initAssetsBase =
+        initEntry.assetsBase === "./" || !initEntry.assetsBase
+          ? "../assets/"
+          : `../assets/${initEntry.assetsBase}`;
+
+      let manifest = await engine.loadManifest(initManifestUrl, initAssetsBase);
+      charTitleEl.textContent = formatDisplayName(manifest.character || initEntry.label || "Companion");
+
+      let rig = new MechaSharkRig(engine, manifest, {
         onSfx: (eventName, meta) => sfx.play(eventName, meta),
         onAutoStateChange: (nextState) => syncStateBadgeUi(nextState),
       });
@@ -431,6 +487,7 @@
           btnReset: "Reset",
           btnPanView: "Pan View",
           btnMoveResize: "Move / Resize Window",
+          secCharacter: "Character",
           secVariant: "Character Skin",
           secState: "Antigravity State",
           subHintState: "Preview states (keys 1-9)",
@@ -505,6 +562,7 @@
           btnReset: "초기화",
           btnPanView: "시점 이동",
           btnMoveResize: "창 이동/크기",
+          secCharacter: "캐릭터",
           secVariant: "캐릭터 스킨",
           secState: "Antigravity 상태",
           subHintState: "상태 미리보기 (숫자 1-9)",
@@ -823,6 +881,125 @@
         stateBtnMap.set(key, btn);
       }
 
+      // Dynamic Character selector (Studio Graphite segmented <= 3, dropdown > 3)
+      const secCharacterEl = document.getElementById("secCharacter");
+      const suitSmoothGroupEl = document.getElementById("suitSmoothGroup");
+      const suitPatternGroupEl = document.getElementById("suitPatternGroup");
+      const charBtnMap = new Map();
+      let allExternalSkins = [];
+      let isSwitchingCharacter = false;
+
+      function syncCharacterFeatureUi() {
+        const showSuit = engine.features?.suitFinish !== false;
+        if (suitSmoothGroupEl) suitSmoothGroupEl.style.display = showSuit ? "" : "none";
+        if (suitPatternGroupEl) suitPatternGroupEl.style.display = showSuit ? "" : "none";
+      }
+      syncCharacterFeatureUi();
+
+      function renderCharacterButtons() {
+        if (!secCharacterEl || !characterButtonsEl || !characterSelectEl) return;
+        if (characterList.length <= 1) {
+          secCharacterEl.style.display = "none";
+          return;
+        }
+        secCharacterEl.style.display = "";
+        characterButtonsEl.innerHTML = "";
+        characterSelectEl.innerHTML = "";
+        charBtnMap.clear();
+        if (characterList.length <= 3) {
+          characterButtonsEl.style.display = "grid";
+          characterSelectEl.style.display = "none";
+          for (const ch of characterList) {
+            const btn = document.createElement("button");
+            btn.className = "seg-btn" + (ch.id === currentCharId ? " active" : "");
+            btn.textContent = ch.label || formatDisplayName(ch.id);
+            btn.addEventListener("click", () => {
+              sfx.unlock();
+              applyCharacter(ch.id, true);
+            });
+            characterButtonsEl.appendChild(btn);
+            charBtnMap.set(ch.id, btn);
+          }
+        } else {
+          characterButtonsEl.style.display = "none";
+          characterSelectEl.style.display = "block";
+          for (const ch of characterList) {
+            const opt = document.createElement("option");
+            opt.value = ch.id;
+            opt.textContent = ch.label || formatDisplayName(ch.id);
+            opt.selected = ch.id === currentCharId;
+            characterSelectEl.appendChild(opt);
+          }
+        }
+      }
+      characterSelectEl?.addEventListener("change", () => {
+        sfx.unlock();
+        applyCharacter(characterSelectEl.value, true);
+      });
+      renderCharacterButtons();
+
+      async function applyCharacter(charId, persist = true) {
+        const target = characterList.find((c) => c.id === charId);
+        if (!target || target.id === currentCharId || isSwitchingCharacter) {
+          return { ok: target?.id === currentCharId, character: currentCharId };
+        }
+        isSwitchingCharacter = true;
+        bumpRenderActivity();
+        try {
+          const prevState = rig.stateName;
+          const prevAudioEnabled = rig.audioReactiveEnabled;
+          const prevAudioSens = rig.audioSensitivity;
+          const prevOverrides = { ...rig.overrides };
+          const prevWorkSec = rig.cumulativeWorkSec;
+          const prevIdleSec = rig.idleElapsed;
+
+          const manifestUrl = `../assets/${target.manifest}`;
+          const assetsBase =
+            target.assetsBase === "./" || !target.assetsBase
+              ? "../assets/"
+              : `../assets/${target.assetsBase}`;
+          manifest = await engine.loadManifest(manifestUrl, assetsBase);
+          currentCharId = target.id;
+
+          rig = new MechaSharkRig(engine, manifest, {
+            onSfx: (eventName, meta) => sfx.play(eventName, meta),
+            onAutoStateChange: (nextState) => syncStateBadgeUi(nextState),
+          });
+          rig.audioReactiveEnabled = prevAudioEnabled;
+          rig.audioSensitivity = prevAudioSens;
+          rig.overrides.physicsStrength = prevOverrides.physicsStrength;
+          rig.overrides.eyeGlow = prevOverrides.eyeGlow;
+          rig.cumulativeWorkSec = prevWorkSec;
+          rig.idleElapsed = prevIdleSec;
+          rig.setState(manifest.states[prevState] ? prevState : "idle", { forceEffects: false });
+
+          charTitleEl.textContent = formatDisplayName(manifest.character || target.label || currentCharId);
+          for (const [id, b] of charBtnMap) b.classList.toggle("active", id === currentCharId);
+          if (characterSelectEl && characterSelectEl.value !== currentCharId) {
+            characterSelectEl.value = currentCharId;
+          }
+          syncCharacterFeatureUi();
+          await syncExternalSkins(allExternalSkins, null);
+          applyCamera(currentCamPreset || (isTauri ? "upper" : "full"), true, false);
+          syncStateBadgeUi(rig.stateName, currentStatusDetail);
+
+          if (persist) {
+            try {
+              localStorage.setItem("mechaShark.character", currentCharId);
+            } catch (_) {}
+            if (isTauri) {
+              tauriInvoke("set_active_character", { charId: currentCharId }).catch(() => {});
+            }
+          }
+          return { ok: true, character: currentCharId };
+        } catch (err) {
+          console.error("[Character] Switch failed:", err);
+          return { ok: false, character: currentCharId, error: err?.message };
+        } finally {
+          isSwitchingCharacter = false;
+        }
+      }
+
       // Dynamic Character Skin selector (segmented for <= 3 skins, dropdown for > 3 skins)
       const variantBtnMap = new Map();
       function renderVariantButtons() {
@@ -891,14 +1068,18 @@
       }
 
       async function syncExternalSkins(list, activateId = null) {
-        engine.setExternalVariants(Array.isArray(list) ? list : []);
+        allExternalSkins = Array.isArray(list) ? list : [];
+        const scoped = allExternalSkins.filter(
+          (s) => (s?.character || "mecha_shark").toLowerCase() === currentCharId
+        );
+        engine.setExternalVariants(scoped);
         renderVariantButtons();
         const current = engine.getVariant();
         const avail = engine.getVariants();
         if (activateId && avail[activateId]) {
           await applyVariant(activateId, true, false);
         } else if (!avail[current]) {
-          await applyVariant("standard", true, false);
+          await applyVariant("standard", false, false);
         } else if (current !== "standard") {
           await applyVariant(current, false, false);
         }
@@ -1801,6 +1982,26 @@
             child: engine.transformLayerPoint("jaw_lower", jawHingeX, jawHingeY),
           },
         ];
+        if (sockets.wingLeft && engine.layerMap.has("wing_left")) {
+          const wL = sockets.wingLeft;
+          const [wLDx, wLDy] = torsoLayer ? evalTorsoDeform(wL[0], wL[1], torsoLayer, tp[0], tp[1], tp[2]) : [0, 0];
+          const wLPiv = engine.layerMap.get("wing_left").pivotPx;
+          pairs.push({
+            id: "wingL",
+            parent: engine.transformLayerPoint("torso_base", wL[0] + wLDx, wL[1] + wLDy),
+            child: engine.transformLayerPoint("wing_left", wLPiv[0], wLPiv[1]),
+          });
+        }
+        if (sockets.wingRight && engine.layerMap.has("wing_right")) {
+          const wR = sockets.wingRight;
+          const [wRDx, wRDy] = torsoLayer ? evalTorsoDeform(wR[0], wR[1], torsoLayer, tp[0], tp[1], tp[2]) : [0, 0];
+          const wRPiv = engine.layerMap.get("wing_right").pivotPx;
+          pairs.push({
+            id: "wingR",
+            parent: engine.transformLayerPoint("torso_base", wR[0] + wRDx, wR[1] + wRDy),
+            child: engine.transformLayerPoint("wing_right", wRPiv[0], wRPiv[1]),
+          });
+        }
         for (const m of pairs) {
           m.errPx = Math.hypot(m.child.x - m.parent.x, m.child.y - m.parent.y);
         }
@@ -2074,7 +2275,8 @@
         tauriListen("tray:command", (ev) => {
           const cmd = ev.payload;
           if (!cmd || typeof cmd !== "object") return;
-          if (cmd.type === "variant" && cmd.value) applyVariant(cmd.value);
+          if (cmd.type === "character" && cmd.value) applyCharacter(cmd.value, false);
+          else if (cmd.type === "variant" && cmd.value) applyVariant(cmd.value);
           else if (cmd.type === "lang" && cmd.value) applyLanguage(cmd.value, false);
           else if (cmd.type === "camera" && cmd.value) applyCamera(cmd.value);
           else if (cmd.type === "fps" && cmd.value) applyFpsCap(Number(cmd.value));
@@ -2111,6 +2313,9 @@
       window.MechaSharkWidget = {
         setState: (st, detail = "", bubble = "", bubbles = null) =>
           applyState(st, detail, bubble, false, bubbles),
+        setCharacter: (charId) => applyCharacter(charId, true),
+        getCharacter: () => currentCharId,
+        getCharacters: () => characterList.map((c) => ({ id: c.id, label: c.label })),
         setVariant: (variantId) => applyVariant(variantId),
         getVariant: () => engine.getVariant(),
         getVariants: () => engine.getVariants(),

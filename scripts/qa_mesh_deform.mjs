@@ -5,7 +5,7 @@
  * Verifies:
  *   1. Triangle signed-area inversion & collapse sweep (area > 0, area / area0 >= 0.15)
  *      1A: Live MechaSharkRig simulation across all 9 states x physicsStrength x gaze + pokes
- *      1B: Analytical extremes across all 6 active deform modes (real baked aSoftWeight)
+ *      1B: Analytical extremes across all 7 active deform modes (real baked aSoftWeight)
  *   2. Socket-seam weld accuracy (<= 0.01 px) for shoulders, neck, and upper pelvis
  *   3. 120Hz fixed-timestep determinism & FPS-invariance (60 fps vs 30 fps)
  *   4. Staggered facial reaction timing (gaze -> brow/lid -> jaw) & continuous pet elapsed preservation
@@ -253,6 +253,7 @@ const DEFORM_MODE_MAP = {
   jaw_open: 5,
   neck_soft: 6,
   eyelid_curve: 7,
+  wing_flap: 8,
 };
 
 function computeLocalizedPoke(fx, fy, softImpulse) {
@@ -461,6 +462,26 @@ function applyLocalDeform(
     const lowerEdge = smoothstep(0.35, 1.0, fy);
     const archY = -smileArch * 4.5 * centerX * centerX * lowerEdge;
     return [px, py + archY];
+  }
+  if (mode === 8) {
+    // wing_flap
+    const flapAngle = deformParams[0];
+    const tipLag = deformParams[1];
+    const foldAmt = deformParams[2];
+    const sideSign = deformParams[3] || 1.0;
+    const rx = px - pivotPx[0];
+    const ry = py - pivotPx[1];
+    const spanDist = Math.max(0.0, rx * sideSign);
+    const spanT = clamp(spanDist / 680.0, 0.0, 1.0);
+    const rootLock = smoothstep(0.03, 0.24, spanT);
+    const rotA = (flapAngle * spanT + tipLag * spanT * spanT) * rootLock * sideSign;
+    const c = Math.cos(rotA);
+    const s = Math.sin(rotA);
+    const rpx = pivotPx[0] + (rx * c - ry * s);
+    const rpy = pivotPx[1] + (rx * s + ry * c);
+    const foldIn = -rx * (foldAmt * 0.12) * rootLock;
+    const foldDrop = foldAmt * 26.0 * spanT * rootLock;
+    return [rpx + foldIn, rpy + foldDrop];
   }
   return [px, py];
 }
@@ -1461,6 +1482,43 @@ function runSuite7QaMatrix(manifest, meshes, canvasSize) {
   return { poses: m1.cells.length, inverted: m1.inverted, minRatio: m1.minRatio, maxHipSeamErr: m1.maxHipSeamErr };
 }
 
+function runSuite8MultiCharacters() {
+  const regPath = path.join(ASSETS_DIR, "characters", "registry.json");
+  if (!fs.existsSync(regPath)) return [];
+  const reg = JSON.parse(fs.readFileSync(regPath, "utf-8"));
+  const reports = [];
+  for (const entry of reg.characters || []) {
+    if (!entry || !entry.id || entry.manifest === "manifest.json") continue;
+    const mPath = path.join(ASSETS_DIR, entry.manifest);
+    const manifest = JSON.parse(fs.readFileSync(mPath, "utf-8"));
+    const canvasSize = [manifest.canvas.width, manifest.canvas.height];
+    const deformableDefs = manifest.layers.filter((l) => (l.mesh?.mode || "rigid") !== "rigid");
+    const meshes = deformableDefs.map((def) => buildGridMesh(manifest, def, null));
+    const mat = runSuite7QaMatrix(manifest, meshes, canvasSize);
+
+    // Verify wing_flap & rigid-armor invariants (zero soft jiggle when softMuscle=false)
+    const engine = createMockEngine(manifest);
+    const rig = new MechaSharkRig(engine, manifest, { seed: 777 });
+    rig.setState("done");
+    for (let i = 0; i < 45; i++) rig.update(1 / 60, 1 / 60);
+    const torsoPose = engine.layerMap.get("torso_base")?.pose;
+    const wingLPose = engine.layerMap.get("wing_left")?.pose;
+    if (manifest.rigConfig?.features?.softMuscle === false) {
+      const maxSoft = Math.max(
+        ...torsoPose.softJiggle.map(Math.abs),
+        ...torsoPose.softJiggleAux.map(Math.abs),
+        ...torsoPose.pelvisSoft.map(Math.abs)
+      );
+      assert(maxSoft === 0, `[Suite 8:${entry.id}] softMuscle=false character leaked softJiggle=${maxSoft}`);
+    }
+    if (wingLPose) {
+      assert(wingLPose.deformParams[2] < -0.1, `[Suite 8:${entry.id}] Wing did not spread on done: fold=${wingLPose.deformParams[2]}`);
+    }
+    reports.push({ id: entry.id, layers: manifest.layers.length, ...mat });
+  }
+  return reports;
+}
+
 function main() {
   const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf-8"));
   const canvasSize = [manifest.canvas.width, manifest.canvas.height];
@@ -1483,6 +1541,7 @@ function main() {
   const s5 = runSuite5YawAndBleed(manifest);
   const s6 = runSuite6PhaseB(manifest);
   const s7 = runSuite7QaMatrix(manifest, meshes, canvasSize);
+  const s8 = runSuite8MultiCharacters();
 
   console.log("[QA PASS] Mesh Deform & Phase A/B/C Verification");
   console.log(
@@ -1510,6 +1569,11 @@ function main() {
   console.log(
     `  7  QA matrix (P3) : ${s7.poses} poses (9 states x 3 gazes), inverted=${s7.inverted}, minAreaRatio=${s7.minRatio.toFixed(3)}, hipSeamErr=${s7.maxHipSeamErr.toFixed(5)}px, deterministic=OK`
   );
+  for (const r of s8) {
+    console.log(
+      `  8  Multi-char [${r.id}]: ${r.layers} layers, ${r.poses} poses, inverted=${r.inverted}, minAreaRatio=${r.minRatio.toFixed(3)}, hipSeamErr=${r.maxHipSeamErr.toFixed(5)}px, rigid+wing=OK`
+    );
+  }
 }
 
 main();

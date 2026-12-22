@@ -5,7 +5,7 @@ prepare_assets.py — Deterministic asset pipeline for Mecha-Shark WebGL2 Live2D
 Reads raw Nano Banana 3 decomposed sprites from `img/` and produces:
   1. `assets/raw/robot_shark.png`  (immutable 1752x2336 master copy)
   2. `assets/raw/base_rgba.png`    (clean background-removed RGBA reference)
-  3. `assets/layers/*.png`         (17 pixel-locked 1752x2336 cleaned RGBA layers)
+  3. `assets/layers/*.png`         (18 pixel-locked 1752x2336 cleaned RGBA layers)
 
 Key operations:
   - Registers the 3:2 upper-half face sprite set (2494x1664) onto (1752x1168) at (0,0)
@@ -15,9 +15,8 @@ Key operations:
   - Splits `eyelid_both.png` into `eyelid_l.png` and `eyelid_r.png`.
   - Extracts tint-ready luminance-mapped `eye_iris_l.png` and `eye_iris_r.png` (with vertical
     shark slit pupil preserved) directly from `robot_shark.png`.
-  - Cleans stray semi-transparent alpha noise, removes hidden non-zero RGB in alpha==0
-    regions (drastically reducing PNG size while applying 1px edge color bleed for clean
-    WebGL2 linear filtering).
+  - Cleans stray semi-transparent alpha noise and zeros hidden non-zero RGB in alpha==0
+    regions (drastically reducing PNG size).
 """
 
 import os
@@ -130,8 +129,7 @@ def extract_base_rgba(master_path: str, out_path: str):
 def clean_alpha_and_optimize(im: Image.Image, alpha_cutoff: int = 24, keep_main_components: bool = True) -> Image.Image:
     """
     Remove stray low-alpha noise pixels, prune tiny disconnected dust specks,
-    zero RGB in fully transparent pixels (shrinks PNG by ~15x), and apply 1px
-    edge color bleed so WebGL2 linear filtering never samples dark transparent fringes.
+    and zero RGB in fully transparent pixels (shrinks PNG by ~15x).
     """
     im = im.convert("RGBA")
     w, h = im.size

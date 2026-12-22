@@ -11,7 +11,7 @@ Interactive 2.5D desktop companion overlay for Windows. Runs standalone with tra
 Get the latest Windows build from [Releases](../../releases):
 
 - **`Mecha-Shark-Companion-windows-x64-recommended.zip` (Recommended)**: Tauri v2 + WebView2 build. Most stable, actively developed primary build across Windows 10/11 GPUs and VMs. Extract and run `Mecha-Shark-Companion.exe`.
-- **`Mecha-Shark-Companion-windows-x64-native-experimental.zip` (Experimental)**: Pure-Rust (`wgpu` / DirectX 12) single-process build without WebView2. Frozen experimental build; may have GPU driver, DPI, or input quirks.
+- **`Mecha-Shark-Companion-windows-x64-native-experimental.zip` (Experimental)**: Pure-Rust (`wgpu` / DirectX 12) single-process build without WebView2. Frozen experimental build at v1.2.2 (does not include v1.3.0 ambient rim lighting, audio reactivity, or rigging upgrades; may have GPU driver, DPI, or input quirks).
 
 > Unsigned open-source build. If Windows SmartScreen appears on first launch, click **More info > Run anyway**, or build from source below.
 
@@ -22,18 +22,18 @@ Get the latest Windows build from [Releases](../../releases):
 | Poke, rub, or pet | `Click` / `Drag` on character |
 | Pan viewpoint | `Right-Drag`, `Middle-Drag`, `Ctrl + Drag`, or HUD **Pan View** |
 | Zoom viewpoint | `Scroll` (`Reset` restores preset) |
-| Move / resize window | `Shift + Drag` or `Alt + Drag`; toggle **Unlock Move & Resize** for edge handles |
+| Move / resize window | `Shift + Drag` or `Alt + Drag`; toggle HUD **Move / Resize Window** (or tray **Unlock Move & Resize**) for edge handles |
 | Shortcuts | `H` toggle HUD, `1`-`9` preview states, `Esc` lock move/pan |
 
-Transparent background clicks pass through to underlying windows. Use the HUD gear icon (`⚙`) or the system tray to switch language (`EN` / `한국어`), skins, camera presets, SFX, FPS cap, ambient rim lighting, system audio reactivity, and virtual desktop visibility.
+Transparent background clicks pass through to underlying windows. Use the HUD gear icon (`⚙`) or the system tray to switch characters (`Mecha-Shark` / `Quasar`), language (`EN` / `한국어`), skins, camera presets, SFX, FPS cap, ambient rim lighting, system audio reactivity, and virtual desktop visibility.
 
 ## Custom Skins
 
 Swap character layers without rebuilding:
 
 1. Right-click the tray icon > **Character Variant** > **Open Skins Folder...** (`%APPDATA%\MechaSharkCompanion\skins\`, or `./skins/` next to a portable `.exe`).
-2. Drop a folder with `1752x2336` transparent RGBA PNGs (for example `skins/my-skin/torso_base.png` and an optional `skin.json` like `{"label": "my-skin"}`).
-3. Changes hot-reload automatically, or click **Reload Skins**.
+2. Drop a folder with `1752x2336` transparent RGBA PNGs aligned to the standard character layer bounds (for example `skins/my-skin/torso_base.png` and an optional `skin.json` like `{"label": "my-skin"}`).
+3. Changes hot-reload automatically, or click the HUD refresh button (or tray **Reload Skins**).
 
 [scripts/Install-Skin.bat](scripts/Install-Skin.bat) and [scripts/Uninstall-Skin.bat](scripts/Uninstall-Skin.bat) provide one-click installation for skin packs.
 

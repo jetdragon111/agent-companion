@@ -214,11 +214,111 @@ function cropRgba(src, srcW, rx0, ry0, rw, rh) {
   return out;
 }
 
+function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json") {
+  const manifestPath = path.join(srcDir, manifestRel);
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
+  const layersSrc = path.join(srcDir, "layers");
+  const layersDst = path.join(dstDir, "layers");
+  fs.mkdirSync(layersDst, { recursive: true });
+
+  const layerDefByFile = new Map();
+  for (const layer of manifest.layers || []) {
+    if (layer.file) {
+      layerDefByFile.set(path.basename(layer.file).toLowerCase(), layer);
+    }
+  }
+
+  let copiedLayers = 0;
+  let fullPixels = 0;
+  let croppedPixels = 0;
+  let fullBytes = 0;
+  let croppedBytes = 0;
+
+  for (const name of fs.readdirSync(layersSrc).sort()) {
+    if (!name.toLowerCase().endsWith(".png")) continue;
+    const srcPath = path.join(layersSrc, name);
+    const dstPath = path.join(layersDst, name);
+    const srcBuf = fs.readFileSync(srcPath);
+    fullBytes += srcBuf.length;
+
+    const def = layerDefByFile.get(name.toLowerCase());
+    const decoded = def ? decodeRgbaPng(srcBuf) : null;
+
+    if (decoded && decoded.width === manifest.canvas.width && decoded.height === manifest.canvas.height) {
+      const { width, height, rgba } = decoded;
+      fullPixels += width * height;
+
+      let minX = width;
+      let minY = height;
+      let maxX = -1;
+      let maxY = -1;
+      for (let y = 0; y < height; y++) {
+        const rowOff = y * width * 4;
+        for (let x = 0; x < width; x++) {
+          if (rgba[rowOff + x * 4 + 3] > 0) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+
+      if (maxX >= minX && maxY >= minY) {
+        if (Array.isArray(def.bbox) && def.bbox.length === 4) {
+          minX = Math.min(minX, Math.floor(def.bbox[0]));
+          minY = Math.min(minY, Math.floor(def.bbox[1]));
+          maxX = Math.max(maxX, Math.ceil(def.bbox[2]));
+          maxY = Math.max(maxY, Math.ceil(def.bbox[3]));
+        }
+        // Padding covers mesh pad (16px) + shader 2-ring Ambient Rim radius (34px)
+        const pad = 36;
+        const rx0 = Math.max(0, minX - pad);
+        const ry0 = Math.max(0, minY - pad);
+        const rx1 = Math.min(width, maxX + 1 + pad);
+        const ry1 = Math.min(height, maxY + 1 + pad);
+        const rw = Math.max(1, rx1 - rx0);
+        const rh = Math.max(1, ry1 - ry0);
+
+        const croppedRgba = cropRgba(rgba, width, rx0, ry0, rw, rh);
+        const outPng = encodeRgbaPng(croppedRgba, rw, rh);
+        fs.writeFileSync(dstPath, outPng);
+        def.cropRect = [rx0, ry0, rw, rh];
+        croppedPixels += rw * rh;
+        croppedBytes += outPng.length;
+      } else {
+        fs.writeFileSync(dstPath, srcBuf);
+        croppedPixels += width * height;
+        croppedBytes += srcBuf.length;
+      }
+    } else {
+      fs.writeFileSync(dstPath, srcBuf);
+      croppedBytes += srcBuf.length;
+    }
+    copiedLayers++;
+  }
+
+  fs.writeFileSync(
+    path.join(dstDir, manifestRel),
+    JSON.stringify(manifest, null, 2) + "\n",
+    "utf-8"
+  );
+
+  return {
+    name: manifest.character || path.basename(srcDir),
+    copiedLayers,
+    fullPixels,
+    croppedPixels,
+    fullBytes,
+    croppedBytes,
+  };
+}
+
 fs.rmSync(DIST, { recursive: true, force: true });
 const distViewer = path.join(DIST, "viewer");
-const distLayers = path.join(DIST, "assets", "layers");
+const distAssets = path.join(DIST, "assets");
 fs.mkdirSync(distViewer, { recursive: true });
-fs.mkdirSync(distLayers, { recursive: true });
+fs.mkdirSync(distAssets, { recursive: true });
 
 for (const name of fs.readdirSync(VIEWER_SRC)) {
   const src = path.join(VIEWER_SRC, name);
@@ -227,91 +327,26 @@ for (const name of fs.readdirSync(VIEWER_SRC)) {
   }
 }
 
-const manifest = JSON.parse(fs.readFileSync(path.join(ASSETS_SRC, "manifest.json"), "utf-8"));
-const layerDefByFile = new Map();
-for (const layer of manifest.layers || []) {
-  if (layer.file) {
-    layerDefByFile.set(path.basename(layer.file).toLowerCase(), layer);
+const stats = [];
+// 1. Root default character (Mecha-Shark, backward-compatible with external skins & frozen native/)
+stats.push(stageCharacterDir(ASSETS_SRC, distAssets, "manifest.json"));
+
+// 2. Multi-character registry & additional characters (e.g. Quasar)
+const regSrc = path.join(ASSETS_SRC, "characters", "registry.json");
+if (fs.existsSync(regSrc)) {
+  const distChars = path.join(distAssets, "characters");
+  fs.mkdirSync(distChars, { recursive: true });
+  fs.copyFileSync(regSrc, path.join(distChars, "registry.json"));
+  const reg = JSON.parse(fs.readFileSync(regSrc, "utf-8"));
+  for (const entry of reg.characters || []) {
+    if (!entry || !entry.id || entry.manifest === "manifest.json") continue;
+    const charSrc = path.join(ASSETS_SRC, "characters", entry.id);
+    const charDst = path.join(distChars, entry.id);
+    if (fs.existsSync(path.join(charSrc, "manifest.json"))) {
+      stats.push(stageCharacterDir(charSrc, charDst, "manifest.json"));
+    }
   }
 }
-
-const layersSrc = path.join(ASSETS_SRC, "layers");
-let copiedLayers = 0;
-let fullPixels = 0;
-let croppedPixels = 0;
-let fullBytes = 0;
-let croppedBytes = 0;
-
-for (const name of fs.readdirSync(layersSrc).sort()) {
-  if (!name.toLowerCase().endsWith(".png")) continue;
-  const srcPath = path.join(layersSrc, name);
-  const dstPath = path.join(distLayers, name);
-  const srcBuf = fs.readFileSync(srcPath);
-  fullBytes += srcBuf.length;
-
-  const def = layerDefByFile.get(name.toLowerCase());
-  const decoded = def ? decodeRgbaPng(srcBuf) : null;
-
-  if (decoded && decoded.width === manifest.canvas.width && decoded.height === manifest.canvas.height) {
-    const { width, height, rgba } = decoded;
-    fullPixels += width * height;
-
-    // Scan exact non-transparent bounding box and union with manifest bbox
-    let minX = width;
-    let minY = height;
-    let maxX = -1;
-    let maxY = -1;
-    for (let y = 0; y < height; y++) {
-      const rowOff = y * width * 4;
-      for (let x = 0; x < width; x++) {
-        if (rgba[rowOff + x * 4 + 3] > 0) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-
-    if (maxX >= minX && maxY >= minY) {
-      if (Array.isArray(def.bbox) && def.bbox.length === 4) {
-        minX = Math.min(minX, Math.floor(def.bbox[0]));
-        minY = Math.min(minY, Math.floor(def.bbox[1]));
-        maxX = Math.max(maxX, Math.ceil(def.bbox[2]));
-        maxY = Math.max(maxY, Math.ceil(def.bbox[3]));
-      }
-      // Padding covers mesh pad (16px) + shader 2-ring neighborhood kernel (24px on softMuscle)
-      const pad = def.mesh?.softMuscle ? 28 : 20;
-      const rx0 = Math.max(0, minX - pad);
-      const ry0 = Math.max(0, minY - pad);
-      const rx1 = Math.min(width, maxX + 1 + pad);
-      const ry1 = Math.min(height, maxY + 1 + pad);
-      const rw = Math.max(1, rx1 - rx0);
-      const rh = Math.max(1, ry1 - ry0);
-
-      const croppedRgba = cropRgba(rgba, width, rx0, ry0, rw, rh);
-      const outPng = encodeRgbaPng(croppedRgba, rw, rh);
-      fs.writeFileSync(dstPath, outPng);
-      def.cropRect = [rx0, ry0, rw, rh];
-      croppedPixels += rw * rh;
-      croppedBytes += outPng.length;
-    } else {
-      fs.writeFileSync(dstPath, srcBuf);
-      croppedPixels += width * height;
-      croppedBytes += srcBuf.length;
-    }
-  } else {
-    fs.writeFileSync(dstPath, srcBuf);
-    croppedBytes += srcBuf.length;
-  }
-  copiedLayers++;
-}
-
-fs.writeFileSync(
-  path.join(DIST, "assets", "manifest.json"),
-  JSON.stringify(manifest, null, 2) + "\n",
-  "utf-8"
-);
 
 const sfxSrc = path.join(ASSETS_SRC, "sfx");
 if (fs.existsSync(sfxSrc) && fs.statSync(sfxSrc).isDirectory()) {
@@ -326,10 +361,12 @@ fs.writeFileSync(
   "utf-8"
 );
 
-const fullMb = ((fullPixels * 4) / (1024 * 1024)).toFixed(1);
-const cropMb = ((croppedPixels * 4) / (1024 * 1024)).toFixed(1);
-const pct = fullPixels > 0 ? (100 * (1 - croppedPixels / fullPixels)).toFixed(1) : "0.0";
-console.log(
-  `[stage] Staged viewer + manifest + ${copiedLayers} tight-cropped layer PNGs -> ${DIST} ` +
-    `(uncompressed GPU RGBA: ${fullMb} MB -> ${cropMb} MB, -${pct}%; PNGs: ${(fullBytes / 1048576).toFixed(2)} MB -> ${(croppedBytes / 1048576).toFixed(2)} MB)`
-);
+for (const st of stats) {
+  const fullMb = ((st.fullPixels * 4) / (1024 * 1024)).toFixed(1);
+  const cropMb = ((st.croppedPixels * 4) / (1024 * 1024)).toFixed(1);
+  const pct = st.fullPixels > 0 ? (100 * (1 - st.croppedPixels / st.fullPixels)).toFixed(1) : "0.0";
+  console.log(
+    `[stage] ${st.name}: ${st.copiedLayers} tight-cropped layer PNGs ` +
+      `(GPU RGBA: ${fullMb} MB -> ${cropMb} MB, -${pct}%; PNGs: ${(st.fullBytes / 1048576).toFixed(2)} MB -> ${(st.croppedBytes / 1048576).toFixed(2)} MB)`
+  );
+}

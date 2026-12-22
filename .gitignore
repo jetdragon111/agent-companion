@@ -20,8 +20,7 @@ assets/qa_preview/
 AGENTS.md
 PLAN.md
 UI_GUIDELINES.md
-optimization_and_next_brief.md
-rigging_reference_analysis.md
+Quasar_character_sheet.txt
 scripts/dev_ops.ps1
 
 # Tauri v2 / Node / Native Rust build outputs & external skin packs

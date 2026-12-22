@@ -7,12 +7,15 @@ use std::time::UNIX_EPOCH;
 
 const VALID_LAYERS: &[&str] = &[
     "tail_back",
+    "wing_left",
+    "wing_right",
     "legs_base",
     "torso_base",
     "arm_left",
     "arm_right",
     "neck_collar",
     "dorsal_fin",
+    "horns",
     "mouth_inner",
     "jaw_lower",
     "eye_sclera_l",
@@ -30,6 +33,8 @@ const VALID_LAYERS: &[&str] = &[
 pub struct ExternalSkin {
     pub id: String,
     pub label: String,
+    /// Target character ID (defaults to `"mecha_shark"` for 100% backward compatibility)
+    pub character: String,
     /// Map of layer_id -> URL (`skin://<id>/<layer>.png?v=<ts>` for Tauri IPC or `http://...` for HTTP)
     pub layers: BTreeMap<String, String>,
 }
@@ -148,6 +153,7 @@ fn scan_skin_folder(id: &str, folder: &Path, url_prefix: &str) -> Option<Externa
     }
 
     let mut label = id.to_string();
+    let mut character = "mecha_shark".to_string();
     let meta_path = folder.join("skin.json");
     if let Ok(raw) = fs::read_to_string(&meta_path) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
@@ -157,12 +163,19 @@ fn scan_skin_folder(id: &str, folder: &Path, url_prefix: &str) -> Option<Externa
                     label = t;
                 }
             }
+            if let Some(c) = val.get("character").and_then(|v| v.as_str()) {
+                let c_clean = c.trim().to_ascii_lowercase();
+                if is_safe_segment(&c_clean) {
+                    character = c_clean;
+                }
+            }
         }
     }
 
     Some(ExternalSkin {
         id: id.to_string(),
         label,
+        character,
         layers,
     })
 }
@@ -210,6 +223,7 @@ pub fn discover_skins(url_prefix: &str) -> Vec<ExternalSkin> {
                 map.entry(id.clone()).or_insert(ExternalSkin {
                     id,
                     label: stem.to_string(),
+                    character: "mecha_shark".to_string(),
                     layers,
                 });
             }

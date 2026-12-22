@@ -71,8 +71,9 @@ function smoothstep(edge0, edge1, x) {
 export function evalTorsoDeformInto(px, py, torsoLayer, breath, lean, chestPuff = 0, out) {
   const pad = 16;
   const bb = torsoLayer.def.bbox;
+  const canvasH = torsoLayer.canvasHeight || 2336;
   const y0 = Math.max(0, bb[1] - pad);
-  const y1 = Math.min(2336, bb[3] + pad);
+  const y1 = Math.min(canvasH, bb[3] + pad);
   const fracY = clamp((py - y0) / Math.max(1, y1 - y0), 0, 1);
 
   const upperW = smoothstep(0.84, 0.14, fracY);
@@ -99,6 +100,9 @@ const ZONE_EFFECTS = {
   fin_pat:    { overload: -3.2, happiness: +4.8 },
   head:       { overload: +0.8, happiness: +2.0 },
   dorsal_fin: { overload: +1.8, happiness: -0.6 },
+  horns:      { overload: +1.2, happiness: +0.4 },
+  wing_left:  { overload: +1.0, happiness: +1.2 },
+  wing_right: { overload: +1.0, happiness: +1.2 },
   neck:       { overload: +2.6, happiness: -1.0 },
   chest:      { overload: +1.4, happiness: +0.8 },
   abs:        { overload: +1.8, happiness:  0.0 },
@@ -128,6 +132,22 @@ export class MechaSharkRig {
     this.engine = engine;
     this.manifest = manifest;
     this.rigConfig = manifest.rigConfig || {};
+    const feat = this.rigConfig.features || {};
+    this.softMuscleEnabled = feat.softMuscle !== false;
+    this.errorTailTap = Boolean(feat.errorTailTap);
+    this.allowClosedJaw = Boolean(feat.allowClosedJaw);
+    const ms = this.rigConfig.motionScale || {};
+    this.motionScale = {
+      armSwing: ms.armSwingScale ?? 1.0,
+      armLag: ms.armLagScale ?? 1.0,
+      hipSway: ms.hipSwayScale ?? 1.0,
+      crouch: ms.crouchScale ?? 1.0,
+      torsoLean: ms.torsoLeanScale ?? 1.0,
+      autoLook: ms.autoLookScale ?? 1.0,
+      gazeHoldSec: ms.gazeHoldSec ?? 2.2,
+      browMaxDownPx: ms.browMaxDownPx ?? 6.0,
+      browRot: ms.browRotScale ?? 1.0,
+    };
     this.onSfx = typeof opts.onSfx === "function" ? opts.onSfx : () => {};
     this.onAutoStateChange = typeof opts.onAutoStateChange === "function" ? opts.onAutoStateChange : null;
 
@@ -266,18 +286,24 @@ export class MechaSharkRig {
     };
 
     const tailSeg0 = getPhys("tail_back", 26, 4.0, 1.1);
+    const jawSpring = new Spring(140, 15.5, 1.0);
+    jawSpring.x = init.jawTarget || 0;
     this.springs = {
       headX: new Spring(46, 9.2, 1.0),
       headY: new Spring(46, 9.2, 1.0),
       headTilt: new Spring(42, 8.2, 1.0),
       dorsalFin: getPhys("dorsal_fin", 65, 7.5, 0.7),
+      horns: getPhys("horns", 95, 11.0, 0.8),
+      wingL: getPhys("wing_left", 26, 4.8, 1.25),
+      wingR: getPhys("wing_right", 26, 4.8, 1.25),
+      wingFold: new Spring(18, 5.2, 1.0),
       tailSeg0,
       tailSeg1: new Spring(22, 3.4, 1.05),
       tailSeg2: new Spring(18, 2.9, 0.95),
       tailBend: tailSeg0,
       armL: getPhys("arm_left", 32, 5.2, 1.0),
       armR: getPhys("arm_right", 32, 5.2, 1.0),
-      jaw: new Spring(140, 15.5, 1.0),
+      jaw: jawSpring,
       mouthWidth: new Spring(110, 14.0, 1.0),
       cornerLift: new Spring(65, 10.5, 1.0),
       recoil: new Spring(95, 7.5, 1.0),
@@ -475,8 +501,10 @@ export class MechaSharkRig {
       const sign = this._audioBeatSign;
       this._audioBeatSign = -sign;
       this._audioBeatCooldown = 0.38;
-      // Gentle dorsal fin perk on rhythmic musical beats only
+      // Gentle dorsal fin / wingtip perk on rhythmic musical beats only
       this.springs.dorsalFin.impulse(bt * r * 0.14 * sens * sign);
+      this.springs.wingL.impulse(-bt * r * 0.16 * sens);
+      this.springs.wingR.impulse(-bt * r * 0.16 * sens);
     }
   }
 
@@ -496,7 +524,9 @@ export class MechaSharkRig {
       this.springs.recoil.impulse(-2.2);
       this.springs.headY.impulse(-0.95);
       this.springs.dorsalFin.impulse(0.85);
-      this._impulseChest(0, -52);
+      this.springs.wingL.impulse(-0.36);
+      this.springs.wingR.impulse(-0.36);
+      if (this.softMuscleEnabled) this._impulseChest(0, -52);
       this._setReaction("startle", 0.75, { browDelta: -0.45, squintDelta: -0.2, jawBump: 0.22 });
       this.onSfx("touch_startle", { happiness: this._happiness });
     }
@@ -571,17 +601,23 @@ export class MechaSharkRig {
     if (name === "error") {
       this.springs.recoil.impulse(3.2);
       this.springs.headTilt.impulse(-0.72);
-      this._impulseChest(0, 70);
-      this.springs.absSoftY.impulse(55);
-      this.springs.pelvisSoftY.impulse(42);
+      this.springs.wingL.impulse(-0.55);
+      this.springs.wingR.impulse(-0.55);
+      if (this.softMuscleEnabled) {
+        this._impulseChest(0, 70);
+        this.springs.absSoftY.impulse(55);
+        this.springs.pelvisSoftY.impulse(42);
+      }
       this.engine.vfx?.burstErrorFault();
       this.onSfx("state_error", { happiness: this._happiness });
     } else if (name === "done") {
       this._impulseTail(1.0);
       this.springs.chestPuff.impulse(0.85);
-      this._impulseChest(0, -24);
+      if (this.softMuscleEnabled) this._impulseChest(0, -24);
       this.springs.armL.impulse(-0.18);
       this.springs.armR.impulse(0.18);
+      this.springs.wingL.impulse(-0.46);
+      this.springs.wingR.impulse(-0.46);
       this.springs.dorsalFin.impulse(0.55);
       this._happiness = clamp(this._happiness + 6, 0, 100);
       this._overload = clamp(this._overload - 8, 0, 100);
@@ -591,6 +627,8 @@ export class MechaSharkRig {
     } else if (name === "waiting") {
       this.springs.headTilt.impulse(0.32);
       this.springs.dorsalFin.impulse(0.52);
+      this.springs.wingL.impulse(-0.22);
+      this.springs.wingR.impulse(-0.22);
       this.springs.headY.impulse(-0.18);
       this._impulseTail(0.45);
       this.engine.vfx?.burstWaitingPrompt(8);
@@ -792,20 +830,34 @@ export class MechaSharkRig {
     this._applyMeterDelta(zone, material === "armor" && zone !== "head" && zone !== "dorsal_fin" ? 0.25 : 1.0);
 
     // Strictly apply soft-muscle vertex bounce ONLY when touching dark synthetic musculature
-    if (material === "muscle") {
+    if (material === "muscle" && this.softMuscleEnabled) {
       this._applyMuscleImpulse(hit, dirX, dirY, 1.0);
     }
 
-    if (zone === "head" || zone === "dorsal_fin") {
+    if (zone === "head" || zone === "dorsal_fin" || zone === "horns") {
       this.springs.dorsalFin.impulse(sideSign * 0.85);
+      this.springs.horns.impulse(sideSign * 0.25);
       this.springs.headTilt.impulse(sideSign * 0.28);
       this.springs.headY.impulse(-0.32);
       if (!wasDrowsy) {
         this._setReaction("poke_head", 0.55, {
-          browDelta: zone === "dorsal_fin" ? -0.35 : -0.18,
+          browDelta: zone === "dorsal_fin" || zone === "horns" ? -0.30 : -0.18,
           gazeX: glanceX,
           gazeY: -0.45,
         });
+        this.onSfx("touch_armor", { happiness: this._happiness });
+      }
+    } else if (zone === "wing_left" || zone === "wing_right") {
+      if (zone === "wing_left") {
+        this.springs.wingL.impulse(-0.55);
+        this.springs.wingR.impulse(-0.12);
+      } else {
+        this.springs.wingR.impulse(-0.55);
+        this.springs.wingL.impulse(-0.12);
+      }
+      this.springs.headTilt.impulse(zone === "wing_left" ? 0.14 : -0.14);
+      if (!wasDrowsy) {
+        this._setReaction("poke_wing", 0.62, { browDelta: -0.22, gazeX: glanceX, gazeY: 0.18 });
         this.onSfx("touch_armor", { happiness: this._happiness });
       }
     } else if (zone === "neck") {
@@ -833,7 +885,7 @@ export class MechaSharkRig {
       }
     } else if (zone === "arm_left" || zone === "arm_right" || zone === "hand_left" || zone === "hand_right") {
       const isLeft = zone === "arm_left" || zone === "hand_left";
-      const swing = zone.startsWith("hand_") ? 0.34 : 0.42;
+      const swing = (zone.startsWith("hand_") ? 0.34 : 0.42) * this.motionScale.armSwing;
       if (isLeft) {
         this.springs.armL.impulse(-swing);
       } else {
@@ -901,10 +953,10 @@ export class MechaSharkRig {
    */
   handlePet(hit, dxPx = 0, dyPx = 0) {
     if (!hit) return;
-    if (hit.zone !== "head" && hit.zone !== "dorsal_fin") return;
+    if (hit.zone !== "head" && hit.zone !== "dorsal_fin" && hit.zone !== "horns") return;
 
     this._wakeFromDrowsy(false);
-    const key = hit.zone === "dorsal_fin" ? "fin_pat" : "head_pat";
+    const key = hit.zone === "dorsal_fin" || hit.zone === "horns" ? "fin_pat" : "head_pat";
     this._applyMeterDelta(key, 0.35);
     this.cumulativeWorkSec = Math.max(0, this.cumulativeWorkSec - 4.0);
 
@@ -940,7 +992,7 @@ export class MechaSharkRig {
    */
   handleRub(hit, dxPx = 0, dyPx = 0) {
     if (!hit) return;
-    if (hit.zone === "head" || hit.zone === "dorsal_fin") {
+    if (hit.zone === "head" || hit.zone === "dorsal_fin" || hit.zone === "horns") {
       this.handlePet(hit, dxPx, dyPx);
       return;
     }
@@ -961,8 +1013,20 @@ export class MechaSharkRig {
     const meterScale = material === "muscle" || zone === "tail" ? strokeUnits : strokeUnits * 0.22;
     this._applyMeterDelta(zone, meterScale);
 
-    if (material === "muscle") {
+    if (material === "muscle" && this.softMuscleEnabled) {
       this._applyMuscleImpulse(hit, dirX, dirY, 0.68 * speedScale);
+    }
+
+    if (zone === "wing_left" || zone === "wing_right") {
+      const wImp = clamp(-dirY * 0.24 * speedScale - Math.abs(dirX) * 0.10, -0.36, 0.36);
+      if (zone === "wing_left") this.springs.wingL.impulse(wImp);
+      else this.springs.wingR.impulse(wImp);
+      this._setReaction("rub_wing", 0.65, { browDelta: -0.22, gazeX: glanceX, gazeY: 0.20 });
+      if (this._rubSfxCooldown <= 0) {
+        this._rubSfxCooldown = 0.44;
+        this.onSfx("touch_armor", { happiness: this._happiness, gesture: "rub" });
+      }
+      return;
     }
 
     if (zone === "tail") {
@@ -976,9 +1040,9 @@ export class MechaSharkRig {
     }
 
     if (zone === "arm_left" || zone === "hand_left") {
-      this.springs.armL.impulse(clamp(-dirX * 0.14 * speedScale, -0.25, 0.25));
+      this.springs.armL.impulse(clamp(-dirX * 0.14 * speedScale * this.motionScale.armSwing, -0.25, 0.25));
     } else if (zone === "arm_right" || zone === "hand_right") {
-      this.springs.armR.impulse(clamp(-dirX * 0.14 * speedScale, -0.25, 0.25));
+      this.springs.armR.impulse(clamp(-dirX * 0.14 * speedScale * this.motionScale.armSwing, -0.25, 0.25));
     }
 
     if (zone === "pelvis" && material === "muscle") {
@@ -1149,15 +1213,15 @@ export class MechaSharkRig {
     else if (this.stateName === "error") baseLid = 0.14;
     else if (this.stateName === "done") baseLid = 0.34;     // clearly visible satisfied smile squint (~21% iris)
     else if (this.stateName === "drowsy") {
-      // Gently bobbing sleepy eyelids (~13-38% iris covered), strictly below 50% closed
+      // Gently bobbing sleepy half-lids (~36-54% closed) so drowsiness reads clearly
       const drowsyCycle = Math.sin(this.time * 0.85) * 0.5 + 0.5;
-      baseLid = clamp(0.28 + Math.pow(drowsyCycle, 1.25) * 0.18, 0.26, 0.47);
+      baseLid = clamp(0.36 + Math.pow(drowsyCycle, 1.25) * 0.18, 0.34, 0.55);
     } else if (this.stateName === "idle") {
       // Gentle warm eye softness at high hidden happiness
       baseLid = smoothstep(60, 95, this._happiness) * 0.14;
     }
 
-    const maxBase = this.stateName === "drowsy" ? 0.46 : 0.85;
+    const maxBase = this.stateName === "drowsy" ? 0.56 : 0.85;
     const targetLid = clamp(baseLid + reactSquint, 0, maxBase);
 
     if (this.blinkPhase >= 0) {
@@ -1397,8 +1461,8 @@ export class MechaSharkRig {
     // Balanced anti-side-eye gaze tracking for irises (distance falloff + glance-and-return + tanh ~48% max deflection)
     // Decoupled head yaw uses wider range so 2.5D head turn & foreshortening are clearly readable without cross-eyed irises.
     this.gazeStillTimer += safeDt;
-    if (this.gazeStillTimer > 2.2 || !this.pointerActive || this.pointerDistNorm > 1.75) {
-      this.gazeAttention = lerp(this.gazeAttention, 0.0, 1 - Math.exp(-1.35 * safeDt));
+    if (this.gazeStillTimer > this.motionScale.gazeHoldSec || !this.pointerActive || this.pointerDistNorm > 1.75) {
+      this.gazeAttention = lerp(this.gazeAttention, 0.0, 1 - Math.exp(-1.15 * safeDt));
     }
 
     const distFalloff = 1.0 / (1.0 + Math.pow(Math.max(0, this.pointerDistNorm - 0.35) * 0.85, 2));
@@ -1410,8 +1474,8 @@ export class MechaSharkRig {
     const headPtrY = Math.tanh(this.rawPointerY * 1.15) * 0.78 * headDistFalloff;
 
     // Base procedural gaze when pointer attention is relaxed
-    let autoLookX = Math.sin(this.time * 0.44) * 0.20;
-    let autoLookY = Math.sin(this.time * 0.29 + 0.8) * 0.12;
+    let autoLookX = Math.sin(this.time * 0.44) * 0.20 * this.motionScale.autoLook;
+    let autoLookY = Math.sin(this.time * 0.29 + 0.8) * 0.12 * this.motionScale.autoLook;
 
     if (this.stateName === "thinking") {
       // Strained thinking: eyes drift slowly upward-sideways as if wrestling a hard problem
@@ -1530,12 +1594,44 @@ export class MechaSharkRig {
     const bassWave0 = Math.sin(this._audioGroovePhase);
     const bassWave1 = Math.sin(this._audioGroovePhase - 0.32);
     const bassWave2 = Math.sin(this._audioGroovePhase - 0.64);
+    // Cohesive tail motion (smooth weighted root-led arc; zero mid-tail squash/stretch)
     const tailActive0 =
       Math.sin(this.tailPhase) * 0.044 * wagScale + wagSlow * 0.45 + bassAmp * (0.090 * bassWave0 - 0.012);
     const tailActive1 =
       Math.sin(this.tailPhase - 0.28) * 0.062 * wagScale + wagSlow * 0.55 + bassAmp * (0.052 * bassWave1 - 0.007);
     const tailActive2 =
       Math.sin(this.tailPhase - 0.58) * 0.078 * wagScale + wagSlow * 0.65 + bassAmp * (0.040 * bassWave2 - 0.005);
+
+    // Wing posture choreography (mechanical inertia & state-expressive spread/fold for winged characters)
+    let wingBase = -breath * 0.022;
+    let wingFoldGoal = 0.0;
+    if (this.stateName === "sleeping") {
+      wingBase += 0.075;
+      wingFoldGoal = 0.68;
+    } else if (this.stateName === "drowsy") {
+      wingBase += 0.045;
+      wingFoldGoal = 0.35;
+    } else if (this.stateName === "thinking") {
+      wingBase += 0.024;
+      wingFoldGoal = 0.22;
+    } else if (this.stateName === "working") {
+      wingBase -= 0.010;
+      wingFoldGoal = -0.05;
+    } else if (this.stateName === "waiting") {
+      wingBase -= 0.032 + Math.sin(this.time * 2.2) * 0.012;
+      wingFoldGoal = -0.10;
+    } else if (this.stateName === "responding") {
+      wingBase -= 0.015;
+      wingFoldGoal = -0.08;
+    } else if (this.stateName === "done") {
+      wingBase -= 0.055;
+      wingFoldGoal = -0.26;
+    } else if (this.stateName === "error") {
+      wingBase -= 0.068;
+      wingFoldGoal = -0.32;
+    }
+    const wingLGoal = wingBase - grooveBob * 0.028 + bodySway * 0.012;
+    const wingRGoal = wingBase - grooveBob * 0.028 - bodySway * 0.012;
 
     // Arm posture: relaxed proud posture on `done` + subtle smooth upper-body groove follow (+15% upper-body balance)
     const armStateBias =
@@ -1546,8 +1642,9 @@ export class MechaSharkRig {
         : this.stateName === "working"
         ? -0.012
         : 0.0;
-    const armLBase = -breath * 0.022 - armStateBias + bodySway * 0.010 - grooveBob * 0.019 + grooveSway * 0.014;
-    const armRBase = breath * 0.022 + armStateBias + bodySway * 0.010 + grooveBob * 0.019 + grooveSway * 0.014;
+    const armScale = this.motionScale.armSwing;
+    const armLBase = (-breath * 0.022 - armStateBias + bodySway * 0.010 - grooveBob * 0.019 + grooveSway * 0.014) * armScale;
+    const armRBase = (breath * 0.022 + armStateBias + bodySway * 0.010 + grooveBob * 0.019 + grooveSway * 0.014) * armScale;
 
     // 6. Blink, Smile Eyelid Arch, & Pseudo-Viseme Jaw/Mouth targets (P2-7)
     const reactSquint = reactBrowStrength * this.reaction.squintDelta;
@@ -1568,17 +1665,30 @@ export class MechaSharkRig {
     let mouthWidthGoal = 0.0;
     if (this.stateName === "responding") {
       const baseSpeechJaw = this._computeSpeechJaw(this.time);
-      if (this.externalAudioAmp === null && this.speechViseme.timer > 0) {
-        const visBlend = smoothstep(0, 0.08, this.speechViseme.timer);
-        jawGoal = lerp(baseSpeechJaw, this.speechViseme.jaw, visBlend);
-        mouthWidthGoal = this.speechViseme.width * visBlend;
+      const rawSpeech =
+        this.externalAudioAmp === null && this.speechViseme.timer > 0
+          ? lerp(baseSpeechJaw, this.speechViseme.jaw, smoothstep(0, 0.08, this.speechViseme.timer))
+          : baseSpeechJaw;
+      if (this.allowClosedJaw) {
+        // Full expressive speech range from calmly closed (-0.48) to clearly open (+1.02)
+        jawGoal = lerp(-0.48, 1.02, clamp(rawSpeech, 0, 1));
       } else {
-        jawGoal = baseSpeechJaw;
-        mouthWidthGoal = Math.sin(this.time * 5.2) * 0.035;
+        jawGoal = rawSpeech;
+      }
+      if (this.externalAudioAmp === null && this.speechViseme.timer > 0) {
+        mouthWidthGoal = this.speechViseme.width * smoothstep(0, 0.08, this.speechViseme.timer);
+      } else {
+        mouthWidthGoal = Math.sin(this.time * 5.2) * 0.040;
       }
     } else if (this.stateName === "error") {
-      jawGoal = 0.24 + Math.abs(Math.sin(this.time * 7.5)) * 0.10;
-      mouthWidthGoal = 0.030;
+      if (this.allowClosedJaw) {
+        // Stern clenched jaw on error (never goofy open smile)
+        jawGoal = s.jawTarget;
+        mouthWidthGoal = -0.025;
+      } else {
+        jawGoal = 0.24 + Math.abs(Math.sin(this.time * 7.5)) * 0.10;
+        mouthWidthGoal = 0.030;
+      }
     } else if (this.stateName === "done") {
       mouthWidthGoal = 0.045;
     } else if (this.stateName === "waiting") {
@@ -1590,9 +1700,10 @@ export class MechaSharkRig {
     if (this.stateName === "done") cornerLiftGoal = 0.80;
     else if (this.stateName === "waiting") cornerLiftGoal = 0.45;
     else if (this.stateName === "responding") cornerLiftGoal = 0.25;
-    else if (this.stateName === "idle") cornerLiftGoal = happyBoost * 0.40;
-    else if (this.stateName === "error") cornerLiftGoal = -0.75;
-    else if (this.stateName === "thinking") cornerLiftGoal = -0.35;
+    else if (this.stateName === "idle") cornerLiftGoal = this.allowClosedJaw ? -0.15 : happyBoost * 0.40;
+    else if (this.stateName === "error") cornerLiftGoal = this.allowClosedJaw ? -1.0 : -0.75;
+    else if (this.stateName === "thinking") cornerLiftGoal = this.allowClosedJaw ? -0.55 : -0.35;
+    else if (this.stateName === "working") cornerLiftGoal = this.allowClosedJaw ? -0.35 : 0.0;
     if (this.reaction.kind === "pet_happy") {
       cornerLiftGoal = clamp(cornerLiftGoal + reactJawStrength * 0.75, -1.0, 1.0);
     } else if (this.reaction.kind === "poke_pelvis" || this.reaction.kind === "startle") {
@@ -1636,12 +1747,21 @@ export class MechaSharkRig {
       // 3) Recoil
       sp.recoil.stepFixed(0, FIXED_PHYSICS_DT, physStr);
 
-      // 4) Secondary inertial, 3-segment tail FK chain, & mouth/jaw springs
+      // 4) Secondary inertial, wing inertia, 3-segment tail FK chain, & mouth/jaw springs
       sp.dorsalFin.stepFixed(
         -sp.headTilt.v * 0.06 - sp.headX.v * 0.025,
         FIXED_PHYSICS_DT,
         1.0
       );
+      sp.horns.stepFixed(
+        -sp.headTilt.v * 0.018 - sp.headX.v * 0.008,
+        FIXED_PHYSICS_DT,
+        1.0
+      );
+      const wingInert = invTorsoAccY * 0.0022 - sp.recoil.v * 0.018;
+      sp.wingL.stepFixed(wingLGoal + wingInert, FIXED_PHYSICS_DT, 1.0);
+      sp.wingR.stepFixed(wingRGoal + wingInert, FIXED_PHYSICS_DT, 1.0);
+      sp.wingFold.stepFixed(wingFoldGoal, FIXED_PHYSICS_DT, 1.0);
       sp.tailSeg0.stepFixed(
         -sp.headX.x * 0.030 - sp.headX.v * 0.014 + invTorsoAccX * 0.008,
         FIXED_PHYSICS_DT,
@@ -1657,7 +1777,7 @@ export class MechaSharkRig {
         FIXED_PHYSICS_DT,
         1.0
       );
-      const armImpulse = -sp.headX.v * 0.015 * physStr;
+      const armImpulse = -sp.headX.v * 0.015 * physStr * this.motionScale.armSwing;
       sp.armL.stepFixed(armLBase + armImpulse, FIXED_PHYSICS_DT, 1.0);
       sp.armR.stepFixed(armRBase + armImpulse, FIXED_PHYSICS_DT, 1.0);
       sp.jaw.stepFixed(jawGoal, FIXED_PHYSICS_DT, 1.0);
@@ -1715,28 +1835,29 @@ export class MechaSharkRig {
     const tailA2 = clamp(tailActive2 + sp.tailSeg2.x * physStr, -0.28, 0.28);
     const armLRot = sp.armL.x;
     const armRRot = sp.armR.x;
-    const jawOpen = clamp(sp.jaw.x, 0, 1.1);
+    const jawOpen = clamp(sp.jaw.x, this.allowClosedJaw ? -0.95 : 0.0, 1.1);
     const mouthWidth = clamp(sp.mouthWidth.x, -0.08, 0.07);
     const cornerLift = clamp(sp.cornerLift.x, -1.0, 1.0);
 
-    const neckSX = clamp(sp.neckSoftX.x * physStr, -9, 9);
-    const neckSY = clamp(sp.neckSoftY.x * physStr, -9, 10);
-    const chestLSX = clamp(sp.chestLSoftX.x * physStr, -16, 16);
-    const chestLSY = clamp(sp.chestLSoftY.x * physStr, -16, 15);
-    const chestRSX = clamp(sp.chestRSoftX.x * physStr, -16, 16);
-    const chestRSY = clamp(sp.chestRSoftY.x * physStr, -16, 15);
-    const absSX = clamp(sp.absSoftX.x * physStr, -16, 16);
-    const absSY = clamp(sp.absSoftY.x * physStr, -16, 16);
-    const armLSX = clamp(sp.armLSoftX.x * physStr, -14, 14);
-    const armLSY = clamp(sp.armLSoftY.x * physStr, -14, 14);
-    const armRSX = clamp(sp.armRSoftX.x * physStr, -14, 14);
-    const armRSY = clamp(sp.armRSoftY.x * physStr, -14, 14);
-    const pelvisSX = clamp(sp.pelvisSoftX.x * physStr, -16, 16);
-    const pelvisSY = clamp(sp.pelvisSoftY.x * physStr, -15, 16);
-    const thighLSX = clamp(sp.thighLSoftX.x * physStr, -16, 16);
-    const thighLSY = clamp(sp.thighLSoftY.x * physStr, -15, 16);
-    const thighRSX = clamp(sp.thighRSoftX.x * physStr, -16, 16);
-    const thighRSY = clamp(sp.thighRSoftY.x * physStr, -15, 16);
+    const softMul = this.softMuscleEnabled ? physStr : 0.0;
+    const neckSX = clamp(sp.neckSoftX.x * softMul, -9, 9);
+    const neckSY = clamp(sp.neckSoftY.x * softMul, -9, 10);
+    const chestLSX = clamp(sp.chestLSoftX.x * softMul, -16, 16);
+    const chestLSY = clamp(sp.chestLSoftY.x * softMul, -16, 15);
+    const chestRSX = clamp(sp.chestRSoftX.x * softMul, -16, 16);
+    const chestRSY = clamp(sp.chestRSoftY.x * softMul, -16, 15);
+    const absSX = clamp(sp.absSoftX.x * softMul, -16, 16);
+    const absSY = clamp(sp.absSoftY.x * softMul, -16, 16);
+    const armLSX = clamp(sp.armLSoftX.x * softMul, -14, 14);
+    const armLSY = clamp(sp.armLSoftY.x * softMul, -14, 14);
+    const armRSX = clamp(sp.armRSoftX.x * softMul, -14, 14);
+    const armRSY = clamp(sp.armRSoftY.x * softMul, -14, 14);
+    const pelvisSX = clamp(sp.pelvisSoftX.x * softMul, -16, 16);
+    const pelvisSY = clamp(sp.pelvisSoftY.x * softMul, -15, 16);
+    const thighLSX = clamp(sp.thighLSoftX.x * softMul, -16, 16);
+    const thighLSY = clamp(sp.thighLSoftY.x * softMul, -15, 16);
+    const thighRSX = clamp(sp.thighRSoftX.x * softMul, -16, 16);
+    const thighRSY = clamp(sp.thighRSoftY.x * softMul, -15, 16);
 
     // 8. Eye glow pulse, speech-reactive boost, rhythm/listening audio pulse & error optic glitch
     let pulse = 1.0 + Math.sin(this.time * s.eyePulseSpeed * Math.PI * 2) * s.eyePulseAmp;
@@ -1772,7 +1893,7 @@ export class MechaSharkRig {
     // 10. Apply poses to all 18 layers (zero per-frame closures or array allocations)
     const lm = this.engine.layerMap;
     const writePoke = (dst, id) => {
-      const ps = this.pokeSprings[id];
+      const ps = this.softMuscleEnabled ? this.pokeSprings[id] : null;
       if (!ps) {
         dst[0] = 0; dst[1] = 0; dst[2] = 0.5; dst[3] = 0.5;
         return;
@@ -1823,14 +1944,13 @@ export class MechaSharkRig {
         : 0;
     this._smoothNodY = lerp(this._smoothNodY, nodTarget, kPosture);
 
-    // Root: legs_base (feet grounded; upper pelvic overlap + calm tempo-locked musical groove, +15% upper-body balance)
-    const hipSwayPx = bodySway * 7.5 + headX * 5.0 + shakeX * 0.35 + grooveSway * 7.6;
-    const crouchPx = breathSigned * 2.2 + this._smoothCrouch + grooveBob * 4.7;
+    // Root: legs_base (feet grounded; motionScale.hipSway/crouch/torsoLean keeps heavy mecha stance planted)
+    const hipSwayPx = (bodySway * 7.5 + headX * 5.0 + shakeX * 0.35 + grooveSway * 7.6) * this.motionScale.hipSway;
+    const crouchPx = (breathSigned * 2.2 + this._smoothCrouch + grooveBob * 4.7) * this.motionScale.crouch;
     const torsoLean =
-      bodySway * 0.011 +
-      headX * 0.016 +
+      (bodySway * 0.011 + headX * 0.016) * this.motionScale.torsoLean +
       grooveSway * 0.013 +
-      (this.stateName === "working" ? Math.sin(this.time * 2.6) * 0.006 : 0);
+      (this.stateName === "working" ? Math.sin(this.time * 2.6) * 0.006 * Math.max(0.35, this.motionScale.torsoLean) : 0);
 
     // Update finite-difference torso kinematics for reverse-acceleration injection on subsequent frames
     if (safeDt > 1e-4) {
@@ -1900,7 +2020,7 @@ export class MechaSharkRig {
     if (armLLayer) {
       const p = armLLayer.pose;
       p.tx = shLX; p.ty = shLY + this._smoothArmLiftY; p.rot = armLRot;
-      p.deformParams[0] = sp.armL.v * 0.055 * physStr; p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
+      p.deformParams[0] = sp.armL.v * 0.055 * physStr * this.motionScale.armLag; p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
       p.softJiggle[0] = armLSX; p.softJiggle[1] = armLSY; p.softJiggle[2] = 0; p.softJiggle[3] = 0;
       writePoke(p.softImpulse, "arm_left");
     }
@@ -1908,7 +2028,7 @@ export class MechaSharkRig {
     if (armRLayer) {
       const p = armRLayer.pose;
       p.tx = shRX; p.ty = shRY + this._smoothArmLiftY; p.rot = armRRot;
-      p.deformParams[0] = sp.armR.v * 0.055 * physStr; p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
+      p.deformParams[0] = sp.armR.v * 0.055 * physStr * this.motionScale.armLag; p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
       p.softJiggle[0] = armRSX; p.softJiggle[1] = armRSY; p.softJiggle[2] = 0; p.softJiggle[3] = 0;
       writePoke(p.softImpulse, "arm_right");
     }
@@ -1939,13 +2059,54 @@ export class MechaSharkRig {
       p.tx = headTx; p.ty = headTy; p.rot = headTilt; p.blush = this.blushFactor;
     }
 
-    // Dorsal fin: counter-parallax + proud perk-up + spring inertial lag (tightly clamped to skull)
+    // Wings: welded to torso_base upper-back sockets + mechanical flap inertia & fold
+    const wingLLayer = lm.get("wing_left");
+    const wingRLayer = lm.get("wing_right");
+    if (wingLLayer || wingRLayer) {
+      const wLPt = sockets?.wingLeft;
+      const wRPt = sockets?.wingRight;
+      let wLX = 0, wLY = 0, wRX = 0, wRY = 0;
+      if (torsoLayer) {
+        if (wLPt) {
+          evalTorsoDeformInto(wLPt[0], wLPt[1], torsoLayer, breath, torsoLean, chestPuff, defOut);
+          wLX = defOut[0]; wLY = defOut[1];
+        }
+        if (wRPt) {
+          evalTorsoDeformInto(wRPt[0], wRPt[1], torsoLayer, breath, torsoLean, chestPuff, defOut);
+          wRX = defOut[0]; wRY = defOut[1];
+        }
+      }
+      const wFold = clamp(sp.wingFold.x, -0.45, 0.85);
+      if (wingLLayer) {
+        const p = wingLLayer.pose;
+        const flap = clamp(sp.wingL.x * physStr, -0.16, 0.16);
+        const tipLag = clamp(sp.wingL.v * 0.045 * physStr, -0.10, 0.10);
+        p.tx = wLX; p.ty = wLY; p.rot = flap * 0.42;
+        p.deformParams[0] = flap * 0.72; p.deformParams[1] = tipLag; p.deformParams[2] = wFold; p.deformParams[3] = 1.0;
+      }
+      if (wingRLayer) {
+        const p = wingRLayer.pose;
+        const flap = clamp(sp.wingR.x * physStr, -0.16, 0.16);
+        const tipLag = clamp(sp.wingR.v * 0.045 * physStr, -0.10, 0.10);
+        p.tx = wRX; p.ty = wRY; p.rot = -flap * 0.42;
+        p.deformParams[0] = flap * 0.72; p.deformParams[1] = tipLag; p.deformParams[2] = wFold; p.deformParams[3] = -1.0;
+      }
+    }
+
+    // Dorsal fin / Horns: counter-parallax behind skull
     const finLayer = lm.get("dorsal_fin");
     if (finLayer) {
       const p = finLayer.pose;
       p.tx = -parallaxX * 0.34;
       p.ty = -parallaxY * 0.22 + this._smoothFinLiftY;
       p.rot = clamp(finLag, -0.13, 0.13);
+    }
+    const hornsLayer = lm.get("horns");
+    if (hornsLayer) {
+      const p = hornsLayer.pose;
+      p.tx = -parallaxX * 0.30;
+      p.ty = -parallaxY * 0.18;
+      p.rot = clamp(sp.horns.x * physStr, -0.05, 0.05);
     }
 
     // Mouth inner & Jaw lower: locked cheek hinges + expressive jaw speech drop + pseudo-viseme width & corner lift (P2-7)
@@ -1956,6 +2117,7 @@ export class MechaSharkRig {
     if (mouthLayer) {
       const p = mouthLayer.pose;
       p.tx = parallaxX * 0.04; p.ty = parallaxY * 0.04; p.sy = 1.0;
+      p.intensity = 1.0;
       p.deformParams[0] = jawOpen; p.deformParams[1] = mouthDropPx; p.deformParams[2] = mouthWidth; p.deformParams[3] = cornerLift;
     }
     const jawLayer = lm.get("jaw_lower");
@@ -2004,13 +2166,13 @@ export class MechaSharkRig {
     const irisY = clamp(lookY * (irisCfg?.y ?? 9.0), irisCfg?.clampY?.[0] ?? -7, irisCfg?.clampY?.[1] ?? 9);
     const irisScale =
       this.stateName === "error"
-        ? 0.93
+        ? this.allowClosedJaw ? 0.84 : 0.93
         : this.stateName === "waiting"
         ? 1.05
         : this.stateName === "done"
         ? 1.04
         : this.stateName === "thinking"
-        ? 0.96
+        ? this.allowClosedJaw ? 0.92 : 0.96
         : 1.0;
 
     const irisL = lm.get("eye_iris_l");
@@ -2067,23 +2229,30 @@ export class MechaSharkRig {
         : 0.0;
     const asym = thinkAsym + reactBrowStrength * this.reaction.browAsym;
 
+    const speechBrowLift =
+      this.stateName === "responding" && this.motionScale.browRot > 1.2
+        ? -Math.max(0, jawOpen) * 4.2
+        : 0;
     const browBaseY = clamp(
       (this.overrides.brow !== null ? baseMood * 7.0 : s.browOffsetY * this.engine.canvasHeight) +
         lookY * 2.0 -
-        jawOpen * 2.0 +
+        Math.max(0, jawOpen) * 2.0 +
+        speechBrowLift +
         this.sleepyFactor * 1.5,
-      -10.0,
-      6.0
+      -12.0,
+      this.motionScale.browMaxDownPx
     );
 
-    const browLRot = -(baseMood + asym) * 0.17;
-    const browRRot = (baseMood - asym * 0.55) * 0.17;
+    const browRotGain = 0.17 * this.motionScale.browRot;
+    const browLRot = -(baseMood + asym) * browRotGain;
+    const browRRot = (baseMood - asym * 0.55) * browRotGain;
+    const asymDropL = this.motionScale.browMaxDownPx < 4.0 ? asym * 2.2 : asym * 6.5;
 
     const browL = lm.get("brow_l");
     if (browL) {
       const p = browL.pose;
       p.tx = parallaxX * (browParallax - farL * browFarParallaxDamp);
-      p.ty = parallaxY * 0.25 + browBaseY + asym * 6.5;
+      p.ty = Math.min(this.motionScale.browMaxDownPx, parallaxY * 0.25 + browBaseY + asymDropL);
       p.sx = 1.0 - farL * browShrink + farR * browExpand;
       p.rot = browLRot;
     }
@@ -2091,7 +2260,7 @@ export class MechaSharkRig {
     if (browR) {
       const p = browR.pose;
       p.tx = parallaxX * (browParallax - farR * browFarParallaxDamp);
-      p.ty = parallaxY * 0.25 + browBaseY - asym * 3.5;
+      p.ty = Math.min(this.motionScale.browMaxDownPx, parallaxY * 0.25 + browBaseY - asym * 3.5);
       p.sx = 1.0 - farR * browShrink + farL * browExpand;
       p.rot = browRRot;
     }

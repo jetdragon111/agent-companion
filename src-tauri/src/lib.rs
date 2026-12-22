@@ -295,6 +295,50 @@ fn get_audio_reactive(state: State<'_, AppState>) -> bool {
     state.audio_reactive_enabled.load(Ordering::Relaxed)
 }
 
+fn read_character_pref() -> String {
+    let Some(dir) = app_data_dir() else {
+        return "mecha_shark".to_string();
+    };
+    let raw = std::fs::read_to_string(dir.join("character.txt")).unwrap_or_default();
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if !trimmed.is_empty()
+        && trimmed.len() <= 48
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        trimmed
+    } else {
+        "mecha_shark".to_string()
+    }
+}
+
+fn write_character_pref(char_id: &str) {
+    let clean = char_id.trim().to_ascii_lowercase();
+    if clean.is_empty()
+        || clean.len() > 48
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return;
+    }
+    if let Some(dir) = app_data_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("character.txt"), format!("{clean}\n"));
+    }
+}
+
+#[tauri::command]
+fn get_active_character() -> String {
+    read_character_pref()
+}
+
+#[tauri::command]
+fn set_active_character(char_id: String) {
+    write_character_pref(&char_id);
+}
+
 #[tauri::command]
 fn set_language(state: State<'_, AppState>, lang: String) {
     let is_ko = lang.eq_ignore_ascii_case("ko");
@@ -1034,6 +1078,8 @@ pub fn run() {
             list_external_skins,
             read_skin_layer,
             set_active_skin,
+            get_active_character,
+            set_active_character,
             open_skins_folder,
             reload_skins,
             set_language,
@@ -1080,7 +1126,14 @@ pub fn run() {
                 }
             });
 
-            // 3. Build System Tray menu (standard + dynamically discovered external skins)
+            // 3. Build System Tray menu (characters + standard & external skins)
+            let char_shark =
+                MenuItem::with_id(app, "char:mecha_shark", "Mecha-Shark", true, None::<&str>)?;
+            let char_quasar =
+                MenuItem::with_id(app, "char:quasar", "Quasar", true, None::<&str>)?;
+            let sub_char =
+                Submenu::with_items(app, "Character", true, &[&char_shark, &char_quasar])?;
+
             let var_std = MenuItem::with_id(app, "var:standard", "standard", true, None::<&str>)?;
             let sub_variant = Submenu::new(app, "Character Variant", true)?;
             sub_variant.append(&var_std)?;
@@ -1220,6 +1273,7 @@ pub fn run() {
             let menu = Menu::with_items(
                 app,
                 &[
+                    &sub_char,
                     &sub_variant,
                     &sub_cam,
                     &sub_sfx,
@@ -1268,6 +1322,11 @@ pub fn run() {
                 })
                 .on_menu_event(|app, event| {
                     let id = event.id.as_ref();
+                    if let Some(char_id) = id.strip_prefix("char:") {
+                        write_character_pref(char_id);
+                        emit_tray_cmd(app, json!({"type": "character", "value": char_id}));
+                        return;
+                    }
                     if let Some(var_id) = id.strip_prefix("var:") {
                         emit_tray_cmd(app, json!({"type": "variant", "value": var_id}));
                         return;
