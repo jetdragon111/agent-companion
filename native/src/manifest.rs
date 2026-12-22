@@ -352,31 +352,31 @@ pub struct LayerDef {
     pub physics: Option<PhysicsSpec>,
 }
 
-/// Embedded tight-cropped staged assets from `dist/assets/` for zero-dependency single-binary portability.
+/// Embedded tight-cropped staged assets from `dist/assets/characters/mecha_shark/` for zero-dependency single-binary portability.
 pub fn embedded_manifest_json() -> &'static str {
-    include_str!("../../dist/assets/manifest.json")
+    include_str!("../../dist/assets/characters/mecha_shark/manifest.json")
 }
 
 pub fn embedded_layer_png(id: &str) -> Option<&'static [u8]> {
     match id {
-        "tail_back" => Some(include_bytes!("../../dist/assets/layers/tail_back.png")),
-        "legs_base" => Some(include_bytes!("../../dist/assets/layers/legs_base.png")),
-        "torso_base" => Some(include_bytes!("../../dist/assets/layers/torso_base.png")),
-        "arm_left" => Some(include_bytes!("../../dist/assets/layers/arm_left.png")),
-        "arm_right" => Some(include_bytes!("../../dist/assets/layers/arm_right.png")),
-        "neck_collar" => Some(include_bytes!("../../dist/assets/layers/neck_collar.png")),
-        "dorsal_fin" => Some(include_bytes!("../../dist/assets/layers/dorsal_fin.png")),
-        "mouth_inner" => Some(include_bytes!("../../dist/assets/layers/mouth_inner.png")),
-        "jaw_lower" => Some(include_bytes!("../../dist/assets/layers/jaw_lower.png")),
-        "eye_sclera_l" => Some(include_bytes!("../../dist/assets/layers/eye_sclera_l.png")),
-        "eye_sclera_r" => Some(include_bytes!("../../dist/assets/layers/eye_sclera_r.png")),
-        "eye_iris_l" => Some(include_bytes!("../../dist/assets/layers/eye_iris_l.png")),
-        "eye_iris_r" => Some(include_bytes!("../../dist/assets/layers/eye_iris_r.png")),
-        "eyelid_l" => Some(include_bytes!("../../dist/assets/layers/eyelid_l.png")),
-        "eyelid_r" => Some(include_bytes!("../../dist/assets/layers/eyelid_r.png")),
-        "head_base" => Some(include_bytes!("../../dist/assets/layers/head_base.png")),
-        "brow_l" => Some(include_bytes!("../../dist/assets/layers/brow_l.png")),
-        "brow_r" => Some(include_bytes!("../../dist/assets/layers/brow_r.png")),
+        "tail_back" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/tail_back.png")),
+        "legs_base" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/legs_base.png")),
+        "torso_base" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/torso_base.png")),
+        "arm_left" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/arm_left.png")),
+        "arm_right" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/arm_right.png")),
+        "neck_collar" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/neck_collar.png")),
+        "dorsal_fin" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/dorsal_fin.png")),
+        "mouth_inner" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/mouth_inner.png")),
+        "jaw_lower" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/jaw_lower.png")),
+        "eye_sclera_l" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/eye_sclera_l.png")),
+        "eye_sclera_r" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/eye_sclera_r.png")),
+        "eye_iris_l" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/eye_iris_l.png")),
+        "eye_iris_r" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/eye_iris_r.png")),
+        "eyelid_l" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/eyelid_l.png")),
+        "eyelid_r" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/eyelid_r.png")),
+        "head_base" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/head_base.png")),
+        "brow_l" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/brow_l.png")),
+        "brow_r" => Some(include_bytes!("../../dist/assets/characters/mecha_shark/layers/brow_r.png")),
         _ => None,
     }
 }

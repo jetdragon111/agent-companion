@@ -137,6 +137,7 @@ export class MechaSharkRig {
     this.softMuscleScale = typeof feat.softMuscleScale === "number" ? feat.softMuscleScale : 1.0;
     this.allowClosedJaw = Boolean(feat.allowClosedJaw);
     this.eyelidSquintFloor = Number(this.rigConfig.eyelidSquintFloor) || 0.0;
+    this.legExtendPx = Number(this.rigConfig.legExtendPx) || 0.0;
     const layerIds = new Set((manifest.layers || []).map((l) => l.id));
     this._hasDorsalFin = layerIds.has("dorsal_fin");
     this._hasHorns = layerIds.has("horns");
@@ -1997,7 +1998,7 @@ export class MechaSharkRig {
     if (legsLayer) {
       const p = legsLayer.pose;
       p.tx = 0; p.ty = 0; p.rot = 0;
-      p.deformParams[0] = hipSwayPx; p.deformParams[1] = crouchPx; p.deformParams[2] = 0; p.deformParams[3] = 0;
+      p.deformParams[0] = hipSwayPx; p.deformParams[1] = crouchPx; p.deformParams[2] = this.legExtendPx; p.deformParams[3] = 0;
       p.softJiggle[0] = pelvisSX; p.softJiggle[1] = pelvisSY; p.softJiggle[2] = thighLSX; p.softJiggle[3] = thighLSY;
       p.softJiggleAux[0] = thighRSX; p.softJiggleAux[1] = thighRSY; p.softJiggleAux[2] = 0; p.softJiggleAux[3] = 0;
       this._writePokeImpulse(p.softImpulse, "legs_base", physStr);

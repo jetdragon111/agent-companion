@@ -57,6 +57,7 @@
     },
     "eyelidSlidePx": -52.0,
     "eyelidSquintFloor": 0.18,
+    "legExtendPx": 115.0,
     "jawDropPx": {
       "mouthInner": 18.0,
       "jawLower": 28.0
@@ -124,8 +125,8 @@
     "full": {
       "label": "Full Body",
       "centerX": 0.5,
-      "centerY": 0.502,
-      "zoom": 1.0
+      "centerY": 0.525,
+      "zoom": 0.95
     },
     "upper": {
       "label": "Upper Body",
@@ -315,7 +316,7 @@
       "z": 20,
       "pivot": [0.4745, 0.9850],
       "bbox": [282, 1079, 1411, 2235],
-      "mesh": { "cols": 8, "rows": 12, "mode": "legs_anchor", "softMuscle": true }
+      "mesh": { "cols": 8, "rows": 18, "mode": "legs_anchor", "softMuscle": true }
     },
     {
       "id": "torso_base",

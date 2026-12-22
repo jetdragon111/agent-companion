@@ -148,6 +148,11 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
     // backing-groin travel so legs_base's duplicate groin NEVER peeks out behind torso_base.
     float swayX = uDeformParams.x;
     float crouchY = uDeformParams.y;
+    float legExtendPx = uDeformParams.z;
+    float legStretchY = legExtendPx * (
+      0.46 * smoothstep(0.32, 0.60, frac.y) +
+      0.54 * smoothstep(0.65, 0.86, frac.y)
+    );
     float hipW = smoothstep(0.92, 0.36, frac.y);
     float centerGroinCol = smoothstep(0.30, 0.41, frac.x) * smoothstep(0.70, 0.59, frac.x)
                          * smoothstep(0.48, 0.36, frac.y);
@@ -163,7 +168,7 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
     vec2 rawThigh = mix(uSoftJiggle.zw, uSoftJiggleAux.xy, rightSide);
     vec2 legSoft = (backingPelvis * pelvisZone + rawThigh * thighZone) * softW;
     float pokeGate = smoothstep(0.64, 0.48, frac.y) * smoothstep(0.10, 0.22, frac.y) * notCenterGroin;
-    return pos + vec2(swayX * hipW, crouchY * hipW) + legSoft + poke * pokeGate;
+    return pos + vec2(swayX * hipW, crouchY * hipW + legStretchY) + legSoft + poke * pokeGate;
   }
   if (uDeformMode == 5) {
     // jaw_open: pin upper cheek hinges (frac.y <= 0.36) rigidly under head_base cheeks while
@@ -687,6 +692,7 @@ export class WebGL2RigEngine {
     this.headPivotPx = [876.0, 385.0];
     this.tailAxis = [0.921728, 0.387837];
     this.tailSegLen = 280.0;
+    this.legExtendPx = 0.0;
     this.features = {
       hipSeamFeather: true,
       suitFinish: true,
@@ -1089,6 +1095,7 @@ export class WebGL2RigEngine {
       ? [Number(tailCfg.axis[0]) || 0.921728, Number(tailCfg.axis[1]) || 0.387837]
       : [0.921728, 0.387837];
     this.tailSegLen = typeof tailCfg.segLength === "number" ? tailCfg.segLength : 280.0;
+    this.legExtendPx = Number(this.manifest.rigConfig?.legExtendPx) || 0.0;
 
     const headDef = (this.manifest.layers || []).find((l) => l.id === "head_base");
     this.headPivotPx = headDef?.pivot
@@ -1715,13 +1722,36 @@ export class WebGL2RigEngine {
     return layer.invWorldMat;
   }
 
+  _unwarpLegY(layer, ly) {
+    const ext = this.legExtendPx;
+    if (ext <= 0.01 || layer.id !== "legs_base") return ly;
+    const bb = layer.def.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
+    const y0 = Math.max(0, bb[1] - 16);
+    const y1 = Math.min(this.canvasHeight, bb[3] + 16);
+    const span = Math.max(1, y1 - y0);
+    if (ly <= y0 + span * 0.32) return ly;
+    if (ly >= y1 + ext) return ly - ext;
+    let lo = y0;
+    let hi = y1;
+    for (let i = 0; i < 8; i++) {
+      const mid = (lo + hi) * 0.5;
+      const fy = (mid - y0) / span;
+      const s1 = smoothstepJS(0.32, 0.60, fy);
+      const s2 = smoothstepJS(0.65, 0.86, fy);
+      const warped = mid + ext * (0.46 * s1 + 0.54 * s2);
+      if (warped < ly) lo = mid;
+      else hi = mid;
+    }
+    return (lo + hi) * 0.5;
+  }
+
   /**
    * Ultra-fast per-pixel alpha check (zero GPU readPixels stall) for Tauri v2 click-through.
    */
   isOpaqueAt(clientX, clientY, alphaThreshold = 24) {
     if (!this.manifest || this.layers.length === 0) return false;
     const pt = this.screenToCanvas(clientX, clientY);
-    if (pt.x < 0 || pt.x > this.canvasWidth || pt.y < 0 || pt.y > this.canvasHeight) {
+    if (pt.x < 0 || pt.x > this.canvasWidth || pt.y < 0 || pt.y > this.canvasHeight + this.legExtendPx) {
       return false;
     }
     for (let i = this.layers.length - 1; i >= 0; i--) {
@@ -1729,7 +1759,7 @@ export class WebGL2RigEngine {
       if (layer.pose.opacity <= 0.02 || !layer.sampleMap) continue;
       const m = this._getInvWorldMat(layer);
       const lx = m[0] * pt.x + m[3] * pt.y + m[6];
-      const ly = m[1] * pt.x + m[4] * pt.y + m[7];
+      const ly = this._unwarpLegY(layer, m[1] * pt.x + m[4] * pt.y + m[7]);
       const sm = layer.sampleMap;
       const sx = Math.round((lx - (sm.offsetX || 0)) / sm.scale);
       const sy = Math.round((ly - (sm.offsetY || 0)) / sm.scale);
@@ -1749,7 +1779,7 @@ export class WebGL2RigEngine {
   hitTestPoint(clientX, clientY) {
     if (!this.manifest || this.layers.length === 0) return null;
     const pt = this.screenToCanvas(clientX, clientY);
-    if (pt.x < 0 || pt.x > this.canvasWidth || pt.y < 0 || pt.y > this.canvasHeight) {
+    if (pt.x < 0 || pt.x > this.canvasWidth || pt.y < 0 || pt.y > this.canvasHeight + this.legExtendPx) {
       return null;
     }
 
@@ -1763,7 +1793,7 @@ export class WebGL2RigEngine {
       if (layer.pose.opacity <= 0.02 || !layer.sampleMap) continue;
       const m = this._getInvWorldMat(layer);
       const lx = m[0] * pt.x + m[3] * pt.y + m[6];
-      const ly = m[1] * pt.x + m[4] * pt.y + m[7];
+      const ly = this._unwarpLegY(layer, m[1] * pt.x + m[4] * pt.y + m[7]);
       const sm = layer.sampleMap;
       const sx = Math.round((lx - (sm.offsetX || 0)) / sm.scale);
       const sy = Math.round((ly - (sm.offsetY || 0)) / sm.scale);

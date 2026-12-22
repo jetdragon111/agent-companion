@@ -402,6 +402,9 @@ function applyLocalDeform(
     // legs_anchor
     const swayX = deformParams[0];
     const crouchY = deformParams[1];
+    const legExtendPx = deformParams[2] || 0;
+    const legStretchY =
+      legExtendPx * (0.46 * smoothstep(0.32, 0.60, fy) + 0.54 * smoothstep(0.65, 0.86, fy));
     const hipW = smoothstep(0.92, 0.36, fy);
     const centerGroinCol =
       smoothstep(0.30, 0.41, fx) * smoothstep(0.70, 0.59, fx) * smoothstep(0.48, 0.36, fy);
@@ -421,7 +424,10 @@ function applyLocalDeform(
     const legSoftX = (backX * pelvisZone + rawThighX * thighZone) * softW;
     const legSoftY = (backY * pelvisZone + rawThighY * thighZone) * softW;
     const pokeGate = smoothstep(0.64, 0.48, fy) * smoothstep(0.10, 0.22, fy) * notCenterGroin;
-    return [px + swayX * hipW + legSoftX + pokeX * pokeGate, py + crouchY * hipW + legSoftY + pokeY * pokeGate];
+    return [
+      px + swayX * hipW + legSoftX + pokeX * pokeGate,
+      py + crouchY * hipW + legStretchY + legSoftY + pokeY * pokeGate,
+    ];
   }
   if (mode === 5) {
     // jaw_open + pseudo-visemes
