@@ -95,36 +95,36 @@ body.hud-hidden #stage {
 /* 5.7 Speech & Status Bubbles (Bottom-docked caption bar so face/expressions stay clear) */
 .bubble-stack {
   position: fixed;
-  bottom: 14px;
+  bottom: 18px;
   left: 14px;
   right: 334px;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  max-width: min(360px, calc(100vw - 348px));
+  align-items: center;
+  gap: 7px;
   z-index: 22;
   pointer-events: none;
-  transition: bottom 0.2s ease, right 0.2s ease, max-width 0.2s ease;
+  transition: bottom 0.2s ease, right 0.2s ease;
 }
 
 body.hud-hidden .bubble-stack {
   right: 14px;
-  max-width: min(360px, calc(100vw - 28px));
 }
 
 .speech-bubble {
   position: relative;
-  max-width: 100%;
-  padding: 9px 12px 9px 13px;
+  width: fit-content;
+  max-width: min(420px, 100%);
+  padding: 10px 15px;
   border-radius: 10px;
   background: var(--bg-bubble);
   border: 1px solid var(--border-panel);
-  border-left: 3px solid var(--accent-active);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.34);
+  border-left: 3.5px solid var(--accent-active);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
   color: var(--text-primary);
-  font-size: 12.5px;
-  line-height: 1.44;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.48;
   word-break: keep-all;
   cursor: pointer;
   opacity: 0;
@@ -140,9 +140,10 @@ body.hud-hidden .bubble-stack {
 }
 
 .speech-bubble.status-style {
-  font-size: 12px;
-  padding: 7px 12px 7px 13px;
-  color: var(--text-secondary);
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 8px 14px;
+  color: #dbe1ec;
 }
 
 /* 5.1 HUD Toggle Button (Floating Gear) */
@@ -237,12 +238,11 @@ body.hud-hidden .panel {
   body.hud-hidden .bubble-stack {
     left: 10px;
     right: 10px;
-    max-width: calc(100vw - 20px);
-    align-items: stretch;
+    align-items: center;
   }
 
   body.hud-hidden .bubble-stack {
-    bottom: 10px;
+    bottom: 14px;
   }
 
   body:not(.hud-hidden) .bubble-stack {
@@ -252,15 +252,15 @@ body.hud-hidden .panel {
 
 @media (max-width: 520px), (max-height: 560px) {
   .speech-bubble {
-    padding: 7px 10px 7px 11px;
-    font-size: 11.5px;
-    line-height: 1.38;
-    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);
+    padding: 9px 13px;
+    font-size: 13.5px;
+    line-height: 1.44;
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.34);
   }
 
   .speech-bubble.status-style {
-    padding: 6px 10px 6px 11px;
-    font-size: 11px;
+    padding: 7px 12px;
+    font-size: 13px;
   }
 }
 
@@ -408,9 +408,14 @@ html[lang="ko"] .section-title {
   display: block;
 }
 
-.ghost-btn.danger:hover {
+.ghost-btn.danger {
   background: rgba(239, 68, 68, 0.16);
-  color: var(--accent-danger);
+  color: #f87171;
+}
+
+.ghost-btn.danger:hover {
+  background: var(--accent-danger);
+  color: #ffffff;
 }
 
 /* 5.2 Segmented Control */

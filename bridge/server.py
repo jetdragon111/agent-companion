@@ -903,22 +903,50 @@ class TranscriptWatcher(threading.Thread):
                         next_state="idle",
                     )
             elif sentences:
-                # Pure text reply (no tool calls): end UIA active-turn polling, enrich Stop's
-                # active responding if already running, otherwise enter `responding` briefly.
+                # Pure text reply (no tool calls): end UIA active-turn polling and transition
+                # cleanly through `responding -> done -> idle` unless Stop / final UIA already owns it.
                 self.hub.mark_turn_ended()
                 step_idx = latest.get("step_index", "")
                 created_at = latest.get("created_at", "")
                 self.hub.record_announced_reply_key(f"{path}#{step_idx}:{created_at}:{sentences[0][:28]}")
                 fresh_final = self.hub.filter_new_bubbles(sentences)
-                if fresh_final and not self.hub.enrich_active_responding(fresh_final):
-                    self.hub.set_state(
-                        "responding",
-                        source="watcher",
-                        detail="replying",
-                        bubbles=fresh_final,
-                        ttl=3.0,
-                        next_state="idle",
-                    )
+                cur = self.hub.snapshot()
+                cur_state = cur.get("state", "")
+                cur_src = cur.get("source", "")
+                cur_det = cur.get("detail", "")
+                already_finishing = cur_state == "done" or (
+                    cur_state == "responding"
+                    and (cur_src == "hook:Stop" or (cur_src == "uia-stream" and cur_det == "replying"))
+                )
+                if already_finishing:
+                    if fresh_final:
+                        self.hub.enrich_active_responding(fresh_final)
+                elif fresh_final:
+                    enriched = self.hub.enrich_active_responding(fresh_final)
+                    if not enriched or cur_src != "hook:Stop":
+                        self.hub.set_sequence(
+                            [
+                                {
+                                    "state": "responding",
+                                    "duration": 2.0,
+                                    "minDuration": 1.4,
+                                    "detail": "replying",
+                                    "bubbles": [] if enriched else fresh_final,
+                                },
+                                {"state": "done", "duration": 3.8, "detail": "done"},
+                                {"state": "idle", "detail": ""},
+                            ],
+                            source="watcher",
+                            detail="replying",
+                            transcript_path=path,
+                        )
+                elif cur_state in ("responding", "working", "thinking"):
+                    steps = []
+                    if cur_state == "responding":
+                        steps.append({"state": "responding", "duration": 0.9, "minDuration": 0.9, "detail": "replying"})
+                    steps.append({"state": "done", "duration": 3.8, "detail": "done"})
+                    steps.append({"state": "idle", "detail": ""})
+                    self.hub.set_sequence(steps, source="watcher", detail="done", transcript_path=path)
         self._initial_seeded = True
 
     def run(self):
@@ -1386,7 +1414,9 @@ class UiaStreamWatcher(threading.Thread):
                         dlen = len(delta)
                         if dlen > 0:
                             grew = prev_delta_len > 0 and dlen > prev_delta_len and dlen >= 10
-                            substantial = dlen >= 24 and (is_agent_said or bool(_UIA_TERM_RE.search(delta)))
+                            substantial = (
+                                dlen >= 24 and (is_agent_said or bool(_UIA_TERM_RE.search(delta)))
+                            ) or (is_agent_said and dlen >= 4)
                             if not stream_triggered and (grew or substantial):
                                 stream_triggered = True
                             if stream_triggered:
@@ -1403,7 +1433,7 @@ class UiaStreamWatcher(threading.Thread):
                                         or len(s) >= 76
                                     ]
                                 bubbles_changed = bool(ready) and ready != last_sent_bubbles
-                                if not sent_responding or bubbles_changed:
+                                if not sent_responding or bubbles_changed or is_agent_said:
                                     sent_responding = True
                                     if bubbles_changed:
                                         last_sent_bubbles = list(ready)

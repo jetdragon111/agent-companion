@@ -771,7 +771,7 @@ impl StateHub {
             .take(3)
             .collect();
 
-        let (should_broadcast, gen, filtered) = {
+        let (should_broadcast, schedule_timer, gen, filtered) = {
             let mut g = self.lock_inner();
             if !g.turn_active {
                 return;
@@ -781,12 +781,22 @@ impl StateHub {
             let already_resp = g.current.state == "responding";
             let same_bubbles = clean == g.current.bubbles || (clean.is_empty() && already_resp);
             if already_resp && same_bubbles && !is_final {
-                (false, g.timer_gen, Vec::new())
+                (false, false, g.timer_gen, Vec::new())
             } else {
                 let newly = Self::prune_and_filter_announced(&mut g, clean.clone());
                 if !clean.is_empty() && newly.is_empty() {
-                    // Every sentence in this update was already announced (e.g. previous turn still visible in DOM)
-                    (false, g.timer_gen, Vec::new())
+                    if is_final && (already_resp || g.uia_stream_active_this_turn) {
+                        // All sentences were already announced during live streaming of this turn;
+                        // upgrade the pending decay timer to `done -> idle` without re-sending duplicate bubbles.
+                        g.timer_gen = g.timer_gen.wrapping_add(1);
+                        if already_resp {
+                            g.current.detail = "replying".to_string();
+                        }
+                        (!already_resp, true, g.timer_gen, Vec::new())
+                    } else {
+                        // Every sentence in this update was already announced (e.g. previous turn still visible in DOM)
+                        (false, false, g.timer_gen, Vec::new())
+                    }
                 } else {
                     if !g.uia_stream_active_this_turn {
                         g.uia_stream_active_this_turn = true;
@@ -796,17 +806,19 @@ impl StateHub {
                         g.uia_stream_bubbles = clean.clone();
                     }
                     g.timer_gen = g.timer_gen.wrapping_add(1);
-                    (true, g.timer_gen, newly)
+                    (true, true, g.timer_gen, newly)
                 }
             }
         };
 
-        if !should_broadcast {
+        if !schedule_timer {
             return;
         }
-        let first = filtered.first().cloned().unwrap_or_default();
-        let detail = if is_final { "replying" } else { "streaming" };
-        self.apply_and_broadcast("responding", "uia-stream", detail, None, &first, filtered);
+        if should_broadcast {
+            let first = filtered.first().cloned().unwrap_or_default();
+            let detail = if is_final { "replying" } else { "streaming" };
+            self.apply_and_broadcast("responding", "uia-stream", detail, None, &first, filtered);
+        }
 
         // Short safety auto-decay so `responding` never lingers if streaming pauses or `Stop` hook is disabled
         let decay_sec = if is_final { 1.4 } else { 4.8 };
@@ -931,6 +943,109 @@ impl StateHub {
         g.reply_cursor_seeded = true;
         g.last_reply_key = Some(key);
         sents
+    }
+
+    /// Handle a completed text-only `PLANNER_RESPONSE` (no `tool_calls`) detected by
+    /// the background `transcript.jsonl` watcher. Always finishes with `done -> idle`
+    /// unless a `hook:Stop` or final `uia-stream` completion sequence is already active.
+    pub fn on_watcher_final_reply(
+        self: &Arc<Self>,
+        reply_key: String,
+        sentences: Vec<String>,
+        transcript_path: Option<String>,
+    ) {
+        self.mark_turn_ended();
+        self.record_announced_reply_key(reply_key);
+        let fresh_final = self.filter_new_bubbles(sentences);
+
+        let (already_finishing, cur_state, cur_source) = {
+            let g = self.lock_inner();
+            let fin = g.current.state == "done"
+                || (g.current.state == "responding"
+                    && (g.current.source == "hook:Stop"
+                        || (g.current.source == "uia-stream" && g.current.detail == "replying")));
+            (fin, g.current.state.clone(), g.current.source.clone())
+        };
+
+        if already_finishing {
+            if !fresh_final.is_empty() {
+                let _ = self.enrich_active_responding(fresh_final);
+            }
+            return;
+        }
+
+        let make_finish_tail = || {
+            vec![
+                SeqStep {
+                    state: "done".to_string(),
+                    duration: 3.8,
+                    min_duration: 3.8,
+                    detail: "done".to_string(),
+                    camera: None,
+                    bubble: String::new(),
+                    bubbles: Vec::new(),
+                    extract_bubble: false,
+                },
+                SeqStep {
+                    state: "idle".to_string(),
+                    duration: 0.0,
+                    min_duration: 0.0,
+                    detail: String::new(),
+                    camera: None,
+                    bubble: String::new(),
+                    bubbles: Vec::new(),
+                    extract_bubble: false,
+                },
+            ]
+        };
+
+        if !fresh_final.is_empty() {
+            if self.enrich_active_responding(fresh_final.clone()) {
+                if cur_source != "hook:Stop" {
+                    let mut steps = vec![SeqStep {
+                        state: "responding".to_string(),
+                        duration: 2.0,
+                        min_duration: 1.4,
+                        detail: "replying".to_string(),
+                        camera: None,
+                        bubble: String::new(),
+                        bubbles: Vec::new(),
+                        extract_bubble: false,
+                    }];
+                    steps.extend(make_finish_tail());
+                    let _ = self.set_sequence(steps, "watcher", "replying", transcript_path);
+                }
+                return;
+            }
+            let mut steps = vec![SeqStep {
+                state: "responding".to_string(),
+                duration: 2.0,
+                min_duration: 1.4,
+                detail: "replying".to_string(),
+                camera: None,
+                bubble: String::new(),
+                bubbles: fresh_final,
+                extract_bubble: false,
+            }];
+            steps.extend(make_finish_tail());
+            let _ = self.set_sequence(steps, "watcher", "replying", transcript_path);
+        } else if cur_state == "responding" || cur_state == "working" || cur_state == "thinking" {
+            let mut steps = Vec::new();
+            if cur_state == "responding" {
+                steps.push(SeqStep {
+                    state: "responding".to_string(),
+                    duration: 0.9,
+                    min_duration: 0.9,
+                    detail: "replying".to_string(),
+                    camera: None,
+                    bubble: String::new(),
+                    bubbles: Vec::new(),
+                    extract_bubble: false,
+                });
+            }
+            steps.extend(make_finish_tail());
+            let _ = self.set_sequence(steps, "watcher", "done", transcript_path);
+        }
     }
 
     pub fn enrich_active_responding(&self, bubbles: Vec<String>) -> bool {
@@ -1650,21 +1765,8 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                                         );
                                     }
                                 } else if !sentences.is_empty() {
-                                    hub.mark_turn_ended();
-                                    hub.record_announced_reply_key(build_reply_key(&path, &latest, &sentences[0]));
-                                    let fresh_final = hub.filter_new_bubbles(sentences);
-                                    if !fresh_final.is_empty() && !hub.enrich_active_responding(fresh_final.clone()) {
-                                        let _ = hub.set_state(
-                                            "responding",
-                                            "watcher",
-                                            "replying",
-                                            None,
-                                            Some(3.0),
-                                            "idle",
-                                            "",
-                                            fresh_final,
-                                        );
-                                    }
+                                    let reply_key = build_reply_key(&path, &latest, &sentences[0]);
+                                    hub.on_watcher_final_reply(reply_key, sentences, Some(path_str));
                                 }
                             }
                         }
@@ -2233,5 +2335,62 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn watcher_final_reply_after_read_only_working_transitions_to_done() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let hub = StateHub::new();
+            let _ = hub.set_state("working", "watcher", "read_file", None, Some(300.0), "idle", "파일 확인 중...", Vec::new());
+            assert_eq!(hub.snapshot().state, "working");
+
+            hub.on_watcher_final_reply(
+                "conv#2:ts:확인했습니다.".to_string(),
+                vec!["파일을 확인했습니다. 이상 없습니다.".to_string()],
+                None,
+            );
+            assert_eq!(hub.snapshot().state, "responding");
+            // Wait past the 2.0s responding duration into `done` (3.8s)
+            tokio::time::sleep(Duration::from_millis(2300)).await;
+            assert_eq!(
+                hub.snapshot().state,
+                "done",
+                "read-only watcher final reply must transition responding -> done instead of skipping straight to idle"
+            );
+        });
+    }
+
+    #[test]
+    fn uia_final_after_already_announced_stream_transitions_to_done() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let hub = StateHub::new();
+            hub.mark_turn_activity(true, false);
+            let msg = vec!["파일 내용을 확인했습니다. 수정할 부분은 없습니다.".to_string()];
+
+            // First poll while streaming (`is_final = false`) announces the sentence
+            hub.on_uia_stream_update(msg.clone(), false);
+            assert_eq!(hub.snapshot().state, "responding");
+            let seq_after_stream = hub.snapshot().seq;
+
+            // Second poll when `Agent said` renders (`is_final = true`) with identical text
+            // must NOT re-broadcast duplicate bubbles, but MUST upgrade timer to `done` (~1.4s)
+            hub.on_uia_stream_update(msg, true);
+            assert_eq!(hub.snapshot().seq, seq_after_stream, "must not re-emit duplicate bubbles");
+
+            tokio::time::sleep(Duration::from_millis(1650)).await;
+            assert_eq!(
+                hub.snapshot().state,
+                "done",
+                "is_final UIA update with already-announced sentences must transition to done"
+            );
+        });
     }
 }

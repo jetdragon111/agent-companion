@@ -931,8 +931,9 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
 
                             if delta_len > 0 {
                                 let grew = prev_delta_len > 0 && delta_len > prev_delta_len && delta_len >= 10;
-                                let substantial = delta_len >= 24
-                                    && (parsed.is_agent_said || parser_regexes().term_punct.is_match(delta));
+                                let substantial = (delta_len >= 24
+                                    && (parsed.is_agent_said || parser_regexes().term_punct.is_match(delta)))
+                                    || (parsed.is_agent_said && delta_len >= 4);
 
                                 if !stream_triggered && (grew || substantial) {
                                     stream_triggered = true;
@@ -946,7 +947,7 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                                         96,
                                     );
                                     let bubbles_changed = !ready.is_empty() && ready != last_sent_bubbles;
-                                    if !sent_responding_signal || bubbles_changed {
+                                    if !sent_responding_signal || bubbles_changed || parsed.is_agent_said {
                                         sent_responding_signal = true;
                                         if bubbles_changed {
                                             last_sent_bubbles = ready.clone();
