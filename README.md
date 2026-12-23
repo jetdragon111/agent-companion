@@ -17,6 +17,10 @@
 
 ## Preview
 
+<p align="center">
+  <img src="assets/preview/demo_antigravity.webp" width="760" alt="Live Antigravity state sync demo">
+</p>
+
 <table>
   <tr>
     <td align="center"><img src="assets/preview/01_head_pat.webp" width="220" alt="Head pat"></td>

@@ -17,6 +17,10 @@
 
 ## 미리보기
 
+<p align="center">
+  <img src="assets/preview/demo_antigravity.webp" width="760" alt="Antigravity 실시간 상태 연동 데모">
+</p>
+
 <table>
   <tr>
     <td align="center"><img src="assets/preview/01_head_pat.webp" width="220" alt="머리 쓰다듬기"></td>
