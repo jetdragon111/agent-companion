@@ -168,10 +168,23 @@ def map_event(event: dict) -> tuple[dict | None, dict]:
                     "detail": f"{tool_name} error",
                     "bubble": f"{tool_name} 오류 발생",
                     "ttl": 2.5,
-                    "nextState": "working",
+                    "nextState": "thinking",
                 },
                 {},
             )
+        if tool_name in ("ask_question", "request_review"):
+            return (
+                {
+                    "state": "thinking",
+                    "source": "hook:PostToolUse",
+                    "detail": "user answered",
+                    "ttl": 300.0,
+                    "nextState": "idle",
+                },
+                {},
+            )
+        if tool_name in ("update_focus", "update_steps"):
+            return None, {}
         return (
             {
                 "state": "working",
@@ -185,16 +198,15 @@ def map_event(event: dict) -> tuple[dict | None, dict]:
         )
 
     if hook_name == "PostInvocation":
-        # Only enter `responding` if the invocation actually emitted a new visible text reply;
-        # otherwise stay in `working` instead of falsely flashing `responding` between tool steps.
+        # PostInvocation runs AFTER tool calls finish; only enter `responding` if a fresh
+        # visible text reply exists, and otherwise preserve the current state cleanly.
         payload = {
             "state": "responding",
             "source": "hook:PostInvocation",
             "detail": "responding",
             "transcriptPath": transcript_path,
             "onlyIfNewReply": True,
-            "fallbackState": "working",
-            "ttl": 3.5,
+            "ttl": 8.0,
             "nextState": "idle",
         }
         if inline_reply:

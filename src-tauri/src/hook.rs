@@ -290,10 +290,23 @@ fn map_event(event: &Value) -> (Option<Value>, Value) {
                         "detail": format!("{tool_name} error"),
                         "bubble": format!("{tool_name} 오류 발생"),
                         "ttl": 2.5,
-                        "nextState": "working"
+                        "nextState": "thinking"
                     })),
                     json!({}),
                 )
+            } else if matches!(tool_name, "ask_question" | "request_review") {
+                (
+                    Some(json!({
+                        "state": "thinking",
+                        "source": "hook:PostToolUse",
+                        "detail": "user answered",
+                        "ttl": 300.0,
+                        "nextState": "idle"
+                    })),
+                    json!({}),
+                )
+            } else if matches!(tool_name, "update_focus" | "update_steps") {
+                (None, json!({}))
             } else {
                 (
                     Some(json!({
@@ -309,14 +322,16 @@ fn map_event(event: &Value) -> (Option<Value>, Value) {
             }
         }
         "PostInvocation" => {
+            // PostInvocation runs AFTER tool calls finish; only emit `responding` when a brand-new
+            // visible reply exists, and otherwise preserve the current state (never clobbering
+            // `thinking` / `waiting` / `error` with `working` or arming a premature 3.5s -> idle TTL).
             let mut payload = json!({
                 "state": "responding",
                 "source": "hook:PostInvocation",
                 "detail": "responding",
                 "transcriptPath": transcript_path,
                 "onlyIfNewReply": true,
-                "fallbackState": "working",
-                "ttl": 3.5,
+                "ttl": 8.0,
                 "nextState": "idle"
             });
             if !inline_reply.is_empty() {
@@ -495,5 +510,28 @@ mod tests {
         let p_err = p_err.unwrap();
         assert_eq!(p_err["state"], "error");
         assert_eq!(p_err["detail"], "Quota exceeded");
+    }
+
+    #[test]
+    fn post_tool_use_handles_meta_tools_and_ask_question_and_post_invocation_has_no_working_fallback() {
+        let ask_ev = json!({
+            "hookEventName": "PostToolUse",
+            "toolCall": { "name": "ask_question" }
+        });
+        let (p_ask, _) = map_event(&ask_ev);
+        assert_eq!(p_ask.unwrap()["state"], "thinking");
+
+        let focus_ev = json!({
+            "hookEventName": "PostToolUse",
+            "toolCall": { "name": "update_focus" }
+        });
+        let (p_focus, _) = map_event(&focus_ev);
+        assert!(p_focus.is_none());
+
+        let post_inv = json!({ "hookEventName": "PostInvocation" });
+        let (p_inv, _) = map_event(&post_inv);
+        let p_inv = p_inv.unwrap();
+        assert!(p_inv.get("fallbackState").is_none());
+        assert_eq!(p_inv["onlyIfNewReply"], true);
     }
 }

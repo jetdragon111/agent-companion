@@ -144,6 +144,13 @@ def _extract_reply_sentences(text: str, max_sentences: int = 3, max_chars: int =
     return result
 
 
+def _norm_reply_path(path: str) -> str:
+    p = os.path.normpath(path)
+    if p.startswith("\\\\?\\"):
+        p = p[4:]
+    return os.path.normcase(p)
+
+
 def _read_latest_reply_from_file(path: str, max_sentences: int = 3, max_chars: int = 96) -> tuple[str | None, list[str]]:
     """Read tail of a single `transcript.jsonl` and extract `(reply_key, sentences)`."""
     try:
@@ -155,6 +162,7 @@ def _read_latest_reply_from_file(path: str, max_sentences: int = 3, max_chars: i
     except OSError:
         return None, []
 
+    norm_path = _norm_reply_path(path)
     lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
     for ln in reversed(lines):
         try:
@@ -175,7 +183,7 @@ def _read_latest_reply_from_file(path: str, max_sentences: int = 3, max_chars: i
                 step_idx = obj.get("step_index", "")
                 created_at = obj.get("created_at", "")
                 head = sents[0][:28]
-                return f"{path}#{step_idx}:{created_at}:{head}", sents
+                return f"{norm_path}#{step_idx}:{created_at}:{head}", sents
     return None, []
 
 
@@ -785,6 +793,7 @@ class TranscriptWatcher(threading.Thread):
         except OSError:
             return None
 
+        done_tool_results = 0
         for ln in reversed(raw.splitlines()):
             ln = ln.strip()
             if not ln:
@@ -793,11 +802,27 @@ class TranscriptWatcher(threading.Thread):
                 obj = json.loads(ln)
             except json.JSONDecodeError:
                 continue
-            if isinstance(obj, dict):
-                if obj.get("type") == "USER_INPUT" or obj.get("source") == "USER_EXPLICIT":
-                    return None
-                if obj.get("type") == "PLANNER_RESPONSE":
-                    return obj
+            if not isinstance(obj, dict):
+                continue
+            typ = obj.get("type")
+            src = obj.get("source")
+            status = obj.get("status")
+            if typ == "USER_INPUT" or src == "USER_EXPLICIT":
+                return {"_kind": "user", "step_index": obj.get("step_index", ""), "created_at": obj.get("created_at", "")}
+            if typ == "SYSTEM_MESSAGE" and done_tool_results == 0:
+                if "was canceled" not in str(obj.get("content") or ""):
+                    return {"_kind": "system", "step_index": obj.get("step_index", ""), "created_at": obj.get("created_at", "")}
+                continue
+            if typ in ("GENERIC", "TOOL_RESULT") and status == "DONE":
+                done_tool_results += 1
+                continue
+            if typ == "PLANNER_RESPONSE":
+                tcs = obj.get("tool_calls")
+                tc_count = len(tcs) if isinstance(tcs, list) else 0
+                out = dict(obj)
+                out["_kind"] = "planner"
+                out["_all_tools_done"] = tc_count > 0 and done_tool_results >= tc_count
+                return out
         return None
 
     def _scan_transcripts(self):
@@ -815,7 +840,8 @@ class TranscriptWatcher(threading.Thread):
                 if (now - mt) <= 180.0:
                     latest = self._read_latest_planner_step(path)
                     if latest is not None:
-                        self._seen_keys[path] = self._step_signature(latest)
+                        phase = latest.get("_kind", "planner") + ("_done" if latest.get("_all_tools_done") else "")
+                        self._seen_keys[path] = f"{phase}|{self._step_signature(latest)}"
                 continue
 
             if prev is not None and mt <= prev + 0.005:
@@ -825,10 +851,32 @@ class TranscriptWatcher(threading.Thread):
             latest = self._read_latest_planner_step(path)
             if latest is None:
                 continue
-            sig = self._step_signature(latest)
+            kind = latest.get("_kind", "planner")
+            all_tools_done = bool(latest.get("_all_tools_done", False))
+            phase = kind + ("_done" if all_tools_done else "")
+            sig = f"{phase}|{self._step_signature(latest)}"
             if sig == self._seen_keys.get(path):
                 continue
             self._seen_keys[path] = sig
+
+            cur_snap = self.hub.snapshot()
+            recent_tool_err = (
+                cur_snap.get("state") == "error"
+                and cur_snap.get("source") == "hook:PostToolUse"
+                and (time.time() - float(cur_snap.get("updatedAt") or 0.0)) < 2.2
+            )
+
+            if kind == "user":
+                self.hub.mark_turn_activity(new_turn=True, bump_baseline=False)
+                if not recent_tool_err and cur_snap.get("state") != "thinking":
+                    self.hub.set_state("thinking", source="watcher", detail="user prompt", ttl=300.0, next_state="idle")
+                continue
+
+            if kind == "system":
+                self.hub.mark_turn_activity(new_turn=False, bump_baseline=True)
+                if not recent_tool_err and cur_snap.get("state") not in ("thinking", "responding", "done"):
+                    self.hub.set_state("thinking", source="watcher", detail="processing update", ttl=300.0, next_state="idle")
+                continue
 
             tool_calls = latest.get("tool_calls")
             has_tools = isinstance(tool_calls, list) and len(tool_calls) > 0
@@ -837,7 +885,18 @@ class TranscriptWatcher(threading.Thread):
             if isinstance(raw_content, str) and raw_content.strip() and not raw_content.lstrip().startswith("Created At:"):
                 sentences = _extract_reply_sentences(raw_content, max_sentences=3, max_chars=96)
 
+            norm_path = _norm_reply_path(path)
             if has_tools:
+                if all_tools_done:
+                    self.hub.mark_turn_activity(new_turn=False, bump_baseline=True)
+                    if sentences:
+                        step_idx = latest.get("step_index", "")
+                        created_at = latest.get("created_at", "")
+                        self.hub.record_announced_reply_key(f"{norm_path}#{step_idx}:{created_at}:{sentences[0][:28]}")
+                    if not recent_tool_err and cur_snap.get("state") not in ("thinking", "responding", "done"):
+                        self.hub.set_state("thinking", source="watcher", detail="analyzing results", ttl=300.0, next_state="idle")
+                    continue
+
                 self.hub.mark_turn_activity(new_turn=False, bump_baseline=True)
                 tool_name = self._pick_tool_name(tool_calls)
                 if tool_name in ("ask_question", "request_review"):
@@ -865,12 +924,14 @@ class TranscriptWatcher(threading.Thread):
                         next_state="idle",
                     )
                     continue
+                if recent_tool_err:
+                    continue
                 tool_bubble = TOOL_BUBBLES.get(tool_name, f"{tool_name} 실행 중...")
                 fresh_mid = []
                 if sentences:
                     step_idx = latest.get("step_index", "")
                     created_at = latest.get("created_at", "")
-                    self.hub.record_announced_reply_key(f"{path}#{step_idx}:{created_at}:{sentences[0][:28]}")
+                    self.hub.record_announced_reply_key(f"{norm_path}#{step_idx}:{created_at}:{sentences[0][:28]}")
                     fresh_mid = self.hub.filter_new_bubbles(sentences)
                 if fresh_mid:
                     mid_dur = max(1.4, 1.1 + 0.3 * len(fresh_mid))
@@ -908,7 +969,7 @@ class TranscriptWatcher(threading.Thread):
                 self.hub.mark_turn_ended()
                 step_idx = latest.get("step_index", "")
                 created_at = latest.get("created_at", "")
-                self.hub.record_announced_reply_key(f"{path}#{step_idx}:{created_at}:{sentences[0][:28]}")
+                self.hub.record_announced_reply_key(f"{norm_path}#{step_idx}:{created_at}:{sentences[0][:28]}")
                 fresh_final = self.hub.filter_new_bubbles(sentences)
                 cur = self.hub.snapshot()
                 cur_state = cur.get("state", "")
@@ -1810,7 +1871,10 @@ def make_handler(hub: StateHub, directory: str):
                             bubbles = new_sents
                             bubble = new_sents[0]
                         else:
-                            fb = str(body.get("fallbackState", "working")).strip().lower()
+                            fb = str(body.get("fallbackState") or "").strip().lower()
+                            if not fb or fb not in VALID_STATES:
+                                self._send_json({"ok": True, **hub.snapshot()})
+                                return
                             if fb == "working":
                                 cur = hub.snapshot()
                                 if cur.get("state") == "waiting" or (
@@ -1820,7 +1884,17 @@ def make_handler(hub: StateHub, directory: str):
                                 ):
                                     self._send_json({"ok": True, **cur})
                                     return
-                            state = fb if fb in VALID_STATES else "working"
+                            state = fb
+
+                    if source == "hook:PreInvocation":
+                        cur = hub.snapshot()
+                        if (
+                            cur.get("state") == "error"
+                            and cur.get("source") == "hook:PostToolUse"
+                            and (time.time() - float(cur.get("updatedAt") or 0.0)) < 2.2
+                        ):
+                            self._send_json({"ok": True, **cur})
+                            return
 
                     payload = hub.set_state(
                         state,

@@ -2,57 +2,82 @@
   <img src="assets/cover.png" alt="Agent Companion" width="760">
 </p>
 
-<h1 align="center">Agent Companion</h1>
-
 <p align="center">
-  Windows용 인터랙티브 2.5D 데스크톱 컴패니언 오버레이입니다.<br>
-  단독 데스크톱 위젯으로 쓰거나, AI 코딩 에이전트(Antigravity 연동 지원, 추후 확장 예정)의 작업 상태에 실시간으로 반응합니다.
+  바탕화면에 띄워두는 Windows용 2.5D 데스크톱 컴패니언입니다.<br>
+  투명 클릭 통과 오버레이로 단독 실행할 수 있고, Antigravity 같은 AI 에이전트와 연동하면 작업 상태에 따라 실시간으로 반응합니다.
 </p>
 
 <p align="center">
   <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/jetdragon111/agent-companion?label=Download%20Latest&style=for-the-badge&color=0ea5e9" alt="최신 버전 다운로드"></a>
-  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10/11">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/Code-MIT-22c55e?style=for-the-badge" alt="MIT License"></a>
-  <a href="LICENSE-ASSETS"><img src="https://img.shields.io/badge/Art-CC%20BY--NC--SA%204.0-f59e0b?style=for-the-badge" alt="CC BY-NC-SA 4.0"></a>
 </p>
 
 <p align="center">
   <a href="README.md">English</a> | <b>한국어</b>
 </p>
 
----
-
 ## 미리보기
 
-<!--
-대표 데모 영상:
-GitHub Issue 또는 PR 작성란에 MP4 영상을 드래그 앤 드롭해 생성된
-https://github.com/user-attachments/assets/... 링크를 아래 단독 줄에 붙여넣으면 플레이어로 표시됩니다.
--->
+<table>
+  <tr>
+    <td align="center"><img src="assets/preview/01_head_pat.webp" width="220" alt="머리 쓰다듬기"></td>
+    <td align="center"><img src="assets/preview/02_touch_arm_chest_abs.webp" width="220" alt="찌르기 및 문지르기"></td>
+    <td align="center"><img src="assets/preview/03_sleep_and_wake.webp" width="220" alt="졸림 및 수면"></td>
+  </tr>
+  <tr>
+    <td align="center">머리 쓰다듬기</td>
+    <td align="center">찌르기 · 문지르기</td>
+    <td align="center">졸림 · 수면 · 기상</td>
+  </tr>
+</table>
 
-### 기본 내장 캐릭터
+<table>
+  <tr>
+    <td align="center"><img src="assets/preview/04_thinking.webp" width="220" alt="생각 중"></td>
+    <td align="center"><img src="assets/preview/05_working.webp" width="220" alt="작업 중"></td>
+    <td align="center"><img src="assets/preview/06_waiting_confirmation.webp" width="220" alt="확인 대기"></td>
+  </tr>
+  <tr>
+    <td align="center">생각 중</td>
+    <td align="center">작업 중</td>
+    <td align="center">확인 대기</td>
+  </tr>
+</table>
 
-| Mecha-Shark | Quasar |
-| :---: | :---: |
-| <!-- <img src="assets/preview/mecha-shark.png" alt="Mecha-Shark" width="320"> --> **Mecha-Shark** | <!-- <img src="assets/preview/quasar.png" alt="Quasar" width="320"> --> **Quasar** |
-| 소프트 머슬 물리 반응, 프로시저럴 슈트 질감, 18레이어 (`1752x2336`) | 가동식 날개·뿔, 묵직한 아머 물리 반응, 20레이어 (`1784x2240`) |
+<table>
+  <tr>
+    <td align="center"><img src="assets/preview/07_reporting.webp" width="170" alt="응답 중"></td>
+    <td align="center"><img src="assets/preview/08_completed_proud.webp" width="170" alt="작업 완료"></td>
+    <td align="center"><img src="assets/preview/10_overheat_steam_sparks.webp" width="170" alt="과열"></td>
+    <td align="center"><img src="assets/preview/09_error_glitch.webp" width="170" alt="오류 발생"></td>
+  </tr>
+  <tr>
+    <td align="center">응답 중</td>
+    <td align="center">작업 완료</td>
+    <td align="center">장시간 작업 과열</td>
+    <td align="center">오류 발생</td>
+  </tr>
+</table>
 
-## 주요 특징
+### 기본 캐릭터
 
-- **단독 위젯 & 에이전트 실시간 연동**: 바탕화면에서 쓰다듬고 찌르며 놀거나, 에이전트 상태(`idle`, `drowsy`, `sleeping`, `thinking`, `working`, `waiting`, `responding`, `done`, `error`)에 따라 자동으로 반응합니다.
-- **가벼운 리소스 사용**: Windows 기준 약 220MB RAM (Tauri v2 + WebGL2), 상황에 따른 FPS 자동 조절, 유휴·숨김 시 CPU 사용량 0%에 근접합니다.
-- **방해 없는 투명 오버레이**: 캐릭터 바깥의 투명 영역은 아래 창으로 클릭이 통과됩니다.
-- **주변광 림 라이팅 & 사운드 반응**: 화면 주변 색상을 반영하는 림 라이팅과 시스템 음악/음성 반응 옵션을 지원합니다(사운드 반응 기본 꺼짐).
-- **커스텀 스킨 핫 리로드**: 앱을 다시 빌드하지 않고 레이어 PNG 폴더만 넣어 즉시 외형을 바꿀 수 있습니다.
+- **Mecha-Shark**: 소프트 머슬 물리 반응과 슈트 셰이더를 적용한 18레이어 캐릭터 (`1752x2336`)
+- **Quasar**: 가동식 날개와 뿔, 묵직한 아머 물리 반응을 적용한 20레이어 캐릭터 (`1784x2240`)
 
-## 빠른 시작
+## 주요 기능
 
-1. [Releases](../../releases/latest)에서 **`Mecha-Shark-Companion-windows-x64-recommended.zip`**을 다운로드합니다.
+- **마우스 인터랙션 및 에이전트 연동**: 바탕화면에서 쓰다듬거나 찌르면 바로 반응하고, Antigravity와 연동하면 9가지 상태(`idle`, `drowsy`, `sleeping`, `thinking`, `working`, `waiting`, `responding`, `done`, `error`)에 맞춰 표정과 동작이 바뀝니다.
+- **낮은 리소스 점유**: Windows 기준 평상시 약 220MB RAM을 사용하며, 유휴 상태이거나 창이 가려지면 자동으로 프레임과 백그라운드 작업을 줄입니다.
+- **투명 클릭 통과**: 캐릭터 바깥의 투명한 영역을 클릭하면 뒤에 있는 창으로 입력이 그대로 전달됩니다.
+- **주변광 림 라이팅 및 사운드 반응**: 화면 주변 색상을 캐릭터 테두리에 반영하는 림 라이팅과, 시스템 음악·음성에 반응하는 옵션을 지원합니다(사운드 반응은 기본 꺼짐).
+- **커스텀 스킨**: 앱을 다시 빌드하지 않고도 투명 PNG 레이어 폴더만 넣으면 외형을 바로 바꿀 수 있습니다.
+
+## 설치 및 실행
+
+1. [Releases](../../releases/latest)에서 **`Mecha-Shark-Companion-windows-x64-recommended.zip`**을 받습니다.
 2. 압축을 풀고 **`Mecha-Shark-Companion.exe`**를 실행합니다.
-3. *(선택)* 시스템 트레이 아이콘 우클릭 > **Antigravity Global Hook**을 켜면 Antigravity와 자동 연동됩니다(Python 불필요).
+3. Antigravity와 연동하려면 시스템 트레이 아이콘을 우클릭해 **Antigravity Global Hook**을 켭니다(Python 불필요).
 
-> [!NOTE]
-> 코드 서명이 없는 오픈소스 빌드입니다. 첫 실행 시 Windows SmartScreen 경고가 뜨면 **추가 정보 > 실행**을 누르거나 아래 개발자 섹션 안내대로 직접 빌드할 수 있습니다.
+코드 서명이 없는 오픈소스 빌드라 첫 실행 시 Windows SmartScreen 경고가 뜰 수 있습니다. 이 경우 **추가 정보 > 실행**을 누르거나 아래 안내대로 직접 빌드해 사용하시면 됩니다.
 
 ## 조작법
 
@@ -61,73 +86,68 @@ https://github.com/user-attachments/assets/... 링크를 아래 단독 줄에 �
 | 찌르기 · 문지르기 · 쓰다듬기 | 캐릭터 위에서 <kbd>클릭</kbd> / <kbd>드래그</kbd> |
 | 시점 이동 (팬) | <kbd>우클릭 드래그</kbd>, <kbd>가운데 버튼 드래그</kbd>, <kbd>Ctrl</kbd> + <kbd>드래그</kbd>, 또는 HUD **시점 이동** |
 | 확대 / 축소 | <kbd>마우스 휠</kbd> (**초기화**로 프리셋 복귀) |
-| 창 이동 / 크기 조절 | <kbd>Shift</kbd> + <kbd>드래그</kbd> 또는 <kbd>Alt</kbd> + <kbd>드래그</kbd> / HUD **창 이동 / 크기** (또는 트레이 **창 이동/크기 잠금 해제**) |
+| 창 이동 / 크기 조절 | <kbd>Shift</kbd> + <kbd>드래그</kbd> 또는 <kbd>Alt</kbd> + <kbd>드래그</kbd> / HUD **창 이동/크기** (또는 트레이 **창 이동/크기 잠금 해제**) |
 | 단축키 | <kbd>H</kbd> HUD 열기/닫기, <kbd>1</kbd>-<kbd>9</kbd> 상태 미리보기, <kbd>Esc</kbd> 이동·팬 잠금 |
 
-우측 상단 톱니(`⚙`)나 시스템 트레이에서 캐릭터(`Mecha-Shark` / `Quasar`), 언어(`EN` / `한국어`), 스킨, 카메라 구도, 효과음, FPS 제한, 주변광 림 라이팅, 시스템 사운드 반응, 모든 가상 데스크톱 표시 여부를 바꿀 수 있습니다.
+우측 상단 톱니(`⚙`)나 시스템 트레이 메뉴에서 캐릭터(`Mecha-Shark` / `Quasar`), 언어(`EN` / `한국어`), 스킨, 카메라 구도, 효과음, FPS 제한, 주변광 림 라이팅, 사운드 반응, 모든 가상 데스크톱 표시 여부를 바꿀 수 있습니다.
 
 ## 커스텀 스킨
 
-앱을 다시 빌드하지 않고 레이어 PNG를 교체할 수 있습니다.
-
 1. 트레이 아이콘 우클릭 > **Character Variant** > **Open Skins Folder...** (`%APPDATA%\MechaSharkCompanion\skins\` 또는 포터블 `.exe` 옆 `./skins/`).
 2. 대상 캐릭터 캔버스 크기에 맞춘 투명 RGBA PNG 폴더를 넣습니다 (Mecha-Shark `1752x2336`, Quasar `1784x2240`; 예: `skins/my-skin/torso_base.png`, 선택 `skin.json`: `{"label": "my-skin", "character": "mecha_shark"}`).
-3. 실행 중인 앱이 파일 변경을 자동 감지해 즉시 반영하며, HUD 새로고침 아이콘 또는 트레이 **Reload Skins**로 수동 새로고침도 가능합니다.
+3. 실행 중인 앱이 파일 변경을 감지해 바로 반영하며, HUD 새로고침 버튼이나 트레이 **Reload Skins**로 수동 새로고침도 가능합니다.
 
-원클릭 설치/삭제 도우미: [scripts/Install-Skin.bat](scripts/Install-Skin.bat), [scripts/Uninstall-Skin.bat](scripts/Uninstall-Skin.bat)
+원클릭 설치/삭제 스크립트는 [scripts/Install-Skin.bat](scripts/Install-Skin.bat)과 [scripts/Uninstall-Skin.bat](scripts/Uninstall-Skin.bat)에 포함되어 있습니다.
 
-## 자주 묻는 질문 (FAQ)
+## FAQ
 
 <details>
-<summary><b>메모리(RAM)와 CPU는 얼마나 사용하나요?</b></summary>
+<summary><b>메모리나 CPU를 많이 쓰나요?</b></summary>
 
-평상시 약 220MB 내외의 RAM을 사용합니다(초기 ~650MB에서 Rust 호스트 및 텍스처 크롭 최적화로 경량화). 유휴/숨김 상태에서는 프레임이 자동으로 내려가며, UI Automation·주변광·오디오 감시기는 미사용 시 완전히 휴면합니다.
+평상시 약 220MB 정도의 RAM을 사용합니다. 유휴 상태이거나 창이 숨겨진 동안에는 프레임이 자동으로 내려가고, 선택 기능(UI Automation, 주변광, 사운드 반응)도 쓰지 않을 때는 대기 상태를 유지합니다.
 
 </details>
 
 <details>
-<summary><b>Antigravity 없이도 사용할 수 있나요?</b></summary>
+<summary><b>Antigravity 없이도 쓸 수 있나요?</b></summary>
 
-네, 별도 설정 없이 단독 2.5D 데스크톱 컴패니언으로 바로 사용할 수 있습니다. 키보드 <kbd>1</kbd>-<kbd>9</kbd>로 9가지 상태를 언제든 미리 볼 수 있고, 로컬 HTTP API로 다른 도구나 스크립트와 연동할 수도 있습니다.
+네, 별도 연동 없이 바탕화면 캐릭터 위젯으로 바로 쓸 수 있습니다. 키보드 <kbd>1</kbd>-<kbd>9</kbd>로 9가지 상태를 직접 확인할 수 있고, 로컬 HTTP API로 다른 도구나 스크립트와 연결하는 것도 가능합니다.
 
 </details>
 
----
-
-> [!NOTE]
-> **개발자 & AI 에이전트용 안내**: 로컬 HTTP/SSE API, 아키텍처 개요, 소스 빌드 및 구버전 실험 빌드는 아래 접기 메뉴를 펼쳐 확인하세요.
+## 개발자 안내
 
 <details>
-<summary><b>개발자 & 에이전트 연동 (Hook, 로컬 API, 아키텍처)</b></summary>
+<summary><b>에이전트 연동 · 로컬 API · 아키텍처</b></summary>
 
-### Antigravity Global Hook & UIA 감시기
-- 트레이에서 **Antigravity Global Hook**을 켜면 `~/.gemini/config/hooks.json`에 `Mecha-Shark-Companion.exe --hook` 항목을 자동 등록합니다(기존 파일은 `hooks.json.bak`으로 백업).
-- 에이전트 턴이 진행 중일 때만 읽기 전용 Windows UI Automation 감시기가 동작해 실시간 응답 말풍선(`responding`)과 승인/선택 대기(`waiting`)를 표시하며, `idle` 상태에서는 완전히 휴면합니다.
+### Antigravity Global Hook 및 UIA 감시기
+- 트레이에서 **Antigravity Global Hook**을 켜면 `~/.gemini/config/hooks.json`에 `Mecha-Shark-Companion.exe --hook` 항목이 등록되며, 기존 파일은 `hooks.json.bak`으로 백업됩니다.
+- 에이전트 턴이 진행 중일 때만 읽기 전용 Windows UI Automation 감시기가 동작해 실시간 응답 말풍선(`responding`)과 승인/선택 대기(`waiting`)를 표시하고, 유휴 상태에서는 CPU 0%로 대기합니다.
 
 ### 로컬 HTTP / SSE API (`http://127.0.0.1:8765`)
-로컬 오리진(`127.0.0.1`, `localhost`, `tauri.localhost`) 요청만 허용합니다. 추후 Codex나 외부 CLI/스크립트에서도 이 API로 컴패니언 상태를 직접 제어할 수 있습니다.
+로컬 오리진(`127.0.0.1`, `localhost`, `tauri.localhost`) 요청만 허용합니다. 외부 에이전트나 CLI 스크립트에서도 아래 API로 상태를 직접 제어할 수 있습니다.
 
 | 엔드포인트 | 설명 |
 |---|---|
-| `GET /api/health` | 상태 확인 및 현재 실행 정보 |
-| `GET /api/state` | 현재 상태 스냅샷 (`state`, `seq`, 메시지, 도구 정보) |
+| `GET /api/health` | 상태 확인 및 실행 정보 |
+| `GET /api/state` | 현재 상태 스냅샷 (`state`, `seq`, 말풍선, 도구 정보) |
 | `POST /api/state` | 상태 업데이트 전송 (`idle`, `drowsy`, `sleeping`, `thinking`, `working`, `waiting`, `responding`, `done`, `error`) |
 | `GET /api/events` | 실시간 상태 스트림 (Server-Sent Events) |
 
-### 아키텍처 요약
-- **프론트엔드 (`viewer/`)**: 무의존성 HTML/CSS/ES Modules + WebGL2 2.5D 변형 메시, 120Hz 고정 타임스텝 스프링 물리, 파티클 VFX.
-- **데스크톱 호스트 (`src-tauri/`)**: Tauri v2 (Rust + Edge WebView2) 기반 투명 클릭 통과, 트레이/IPC, 스킨 감시기, 주변광 림 샘플러, WASAPI 루프백 오디오 반응, 범위 제한 UIA 감시기.
+### 아키텍처
+- **프론트엔드 (`viewer/`)**: 무의존성 HTML/CSS/ES Modules + WebGL2 2.5D 변형 메시, 120 Hz 고정 타임스텝 스프링 물리, 파티클 VFX.
+- **데스크톱 호스트 (`src-tauri/`)**: Tauri v2 (Rust + Edge WebView2) 기반 투명 클릭 통과, 트레이/IPC, 스킨 감시기, 주변광 림 샘플러, WASAPI 루프백 사운드 반응, 범위 제한 UIA 감시기.
 - **폴백 서버 (`bridge/`)**: 브라우저 단독 테스트용 Python 3 로컬 서버 (`python -X utf8 bridge/server.py --port 8765`).
 
 </details>
 
 <details>
-<summary><b>소스에서 빌드 & 구버전 실험 빌드</b></summary>
+<summary><b>소스에서 빌드 및 구버전 Native 빌드</b></summary>
 
 ### 필수 환경
 Windows 10/11, Visual Studio C++ Build Tools, Rust (stable MSVC), Node.js 20+.
 
-> 빌드 전 실행 중인 `Mecha-Shark-Companion.exe` (또는 `mecha-shark-companion.exe`) 프로세스를 먼저 종료해 주세요. 실행 중이면 Windows 파일 잠금으로 링크 단계에서 덮어쓰기가 실패할 수 있습니다.
+빌드 전 실행 중인 `Mecha-Shark-Companion.exe` (또는 `mecha-shark-companion.exe`) 프로세스를 먼저 종료해 주세요. 실행 중이면 Windows 파일 잠금 때문에 링크 단계에서 덮어쓰기가 실패할 수 있습니다.
 
 ```powershell
 # Tauri v2 (주력 빌드, WebView2 + NSIS/MSI 설치 파일)
@@ -143,7 +163,7 @@ python -X utf8 bridge/server.py --port 8765
 ```
 
 ### 구버전 실험 빌드 (순수 Rust `wgpu` / DirectX 12)
-**v1.2.2 기준 동결** (`Mecha-Shark-Companion-windows-x64-native-experimental.zip`). v1.3.0+ 주변광 림 라이팅·사운드 반응·멀티 캐릭터 리깅 고도화가 포함되어 있지 않으며, 환경에 따라 GPU 드라이버/DPI 이슈가 있을 수 있습니다.
+**v1.2.2 기준 동결** (`Mecha-Shark-Companion-windows-x64-native-experimental.zip`). v1.3.0 이후의 주변광 림 라이팅, 사운드 반응, 멀티 캐릭터 기능은 포함되어 있지 않습니다.
 
 ```powershell
 node scripts/stage_frontend.mjs
@@ -153,7 +173,7 @@ cargo build --release --manifest-path native/Cargo.toml
 </details>
 
 <details>
-<summary><b>라이선스 & 크레딧</b></summary>
+<summary><b>라이선스 및 크레딧</b></summary>
 
 - **소스 코드** (`viewer/`, `src-tauri/src/`, `native/`, `bridge/`, `scripts/`): [MIT](LICENSE)
 - **아트워크 및 아이콘** (`assets/`, `src-tauri/icons/`): [CC BY-NC-SA 4.0](LICENSE-ASSETS) (비상업적 이용)

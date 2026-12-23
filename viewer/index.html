@@ -1225,7 +1225,13 @@
               accentColor: col,
             });
           }
-        } else if (key === "idle" || key === "drowsy" || key === "sleeping") {
+        } else if (
+          key === "idle" ||
+          key === "drowsy" ||
+          key === "sleeping" ||
+          key === "thinking" ||
+          key === "done"
+        ) {
           clearStatusBubbles();
         }
       }
@@ -2196,7 +2202,7 @@
       function applyBridgeStatePayload(data) {
         if (!data || typeof data !== "object") return;
         if (typeof data.seq === "number" && data.seq > 0) {
-          if (data.seq === lastBridgeSeq) return;
+          if (data.seq <= lastBridgeSeq) return;
           lastBridgeSeq = data.seq;
         }
         if (bubbleTestReturnTimer) {
