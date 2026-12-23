@@ -367,8 +367,11 @@ fs.mkdirSync(distAssets, { recursive: true });
 
 for (const name of fs.readdirSync(VIEWER_SRC)) {
   const src = path.join(VIEWER_SRC, name);
-  if (fs.statSync(src).isFile() && !name.endsWith(".bak")) {
+  const st = fs.statSync(src);
+  if (st.isFile() && !name.endsWith(".bak")) {
     fs.copyFileSync(src, path.join(distViewer, name));
+  } else if (st.isDirectory() && name === "fonts") {
+    fs.cpSync(src, path.join(distViewer, name), { recursive: true });
   }
 }
 

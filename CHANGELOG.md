@@ -2,6 +2,17 @@
 
 All notable changes to Mecha-Shark Companion are documented in this file.
 
+## v1.4.1
+
+### HUD & Speech Bubble UI Overhaul (Anodized Titanium / Cockpit Slate)
+- Redesigned the WebGL2/Tauri HUD and speech bubbles with the neutral **Anodized Titanium** light default theme and an optional **Cockpit Slate** dark theme (`[data-theme="dark"]`), persisted in `localStorage` via a compact sun/moon vector icon toggle in the footer alongside `EN` / `한국어` and `Quit App`.
+- Bundled offline **Pretendard** (`400`/`500`/`600`/`700` KS X 1001 + Latin `.woff2` subsets) under `viewer/fonts/` (staged via `scripts/stage_frontend.mjs` under offline CSP `default-src 'self'; font-src 'self'`) with a Hangul-optimized type scale (`12.5px` section headers, `13.5-14px` controls, `14.5px` bubbles, `tabular-nums` readouts).
+- Enforced strict opacity layering: translucent panel and bubble backdrops (`rgba` + `backdrop-filter: blur(8px)`) paired with 100% opaque controls, tracks, cards, active pills, and switches with crisp `1px` control borders (`border_control`), theme-reactive semantic status colors, and theme-reactive slider tracks.
+- Removed the persistent top status header so everyday Audio, Camera, and Character controls start immediately at the top of the panel, and added a `6px` themed scrollbar plus a dynamic bottom overflow fade gradient so collapsed utility accordions remain discoverable at a glance.
+
+### Repository Hygiene
+- Stopped tracking internal raw-sprite preparation scripts (`scripts/prepare_assets.py`, `scripts/prepare_quasar_assets.py`) that depend on gitignored local source sprites.
+
 ## v1.4.0
 
 ### Multi-Character Support & Quasar (Mecha-Dragon) Companion

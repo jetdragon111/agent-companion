@@ -98,7 +98,7 @@ Because this is an unsigned open-source build, Windows SmartScreen may warn on f
 | Move / resize window | <kbd>Shift</kbd> + <kbd>Drag</kbd> or <kbd>Alt</kbd> + <kbd>Drag</kbd>; toggle HUD **Move / Resize Window** (or tray **Unlock Move & Resize**) |
 | Shortcuts | <kbd>H</kbd> toggle HUD, <kbd>1</kbd>-<kbd>9</kbd> preview states, <kbd>Esc</kbd> lock move/pan |
 
-Open the HUD gear menu (`⚙`) or right-click the system tray icon to switch characters (`Mecha-Shark` / `Quasar`), language (`EN` / `한국어`), skins, camera presets, SFX, FPS cap, ambient rim lighting, audio reactivity, and virtual desktop visibility.
+Open the HUD gear menu (`⚙`) or right-click the system tray icon to switch characters (`Mecha-Shark` / `Quasar`), language (`EN` / `한국어`), HUD theme (`Light` / `Dark`), skins, camera presets, SFX, FPS cap, ambient rim lighting, audio reactivity, and virtual desktop visibility.
 
 ## Custom Skins
 

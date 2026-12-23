@@ -25,6 +25,8 @@ Quasar_character_sheet.txt
 intro.txt
 video_for_readme/
 scripts/dev_ops.ps1
+scripts/prepare_assets.py
+scripts/prepare_quasar_assets.py
 
 # Tauri v2 / Node / Native Rust build outputs & external skin packs
 dist/

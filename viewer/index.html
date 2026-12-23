@@ -9,6 +9,11 @@
     if (window.__TAURI_INTERNALS__ || window.__TAURI__ || new URLSearchParams(location.search).get("transparent") === "1") {
       document.documentElement.classList.add("transparent-mode");
     }
+    try {
+      if (localStorage.getItem("mechaShark.theme") === "dark") {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+    } catch (_) {}
   </script>
 </head>
 <body>
@@ -36,17 +41,9 @@
   </button>
 
   <aside class="panel" id="controlPanel">
-    <div class="panel-scroll">
-      <!-- Order 1: Header (Character & Live State) -->
-      <div class="panel-header">
-        <span class="char-title" id="charTitle">Mecha-Shark</span>
-        <span class="state-badge" id="headerStateBadge" title="LOCAL · -- fps">
-          <span class="status-dot-flat" id="headerStateDot"></span>
-          <span id="headerStateLabel">Idle</span>
-        </span>
-      </div>
-
-      <!-- Order 2: Unified Audio Block -->
+    <div class="panel-scroll-wrap" id="panelScrollWrap">
+    <div class="panel-scroll" id="panelScroll">
+      <!-- Order 1: Unified Audio Block -->
       <div class="panel-section">
         <div class="section-header">
           <span class="section-title" data-i18n="secAudio">Audio</span>
@@ -73,7 +70,7 @@
         </button>
       </div>
 
-      <!-- Order 3: Camera -->
+      <!-- Order 2: Camera -->
       <div class="panel-section">
         <div class="section-header">
           <span class="section-title" data-i18n="secCamera">Camera</span>
@@ -96,7 +93,7 @@
         </button>
       </div>
 
-      <!-- Order 4: Character & Skin -->
+      <!-- Order 3: Character & Skin -->
       <div class="panel-section" id="secCharacter">
         <div class="section-header">
           <span class="section-title" data-i18n="secCharacter">Character</span>
@@ -126,12 +123,12 @@
         <select class="skin-select" id="variantSelect" style="display:none" aria-label="Character Skin"></select>
       </div>
 
-      <!-- Order 5: Grouped Utility Accordions (Collapsed by Default) -->
+      <!-- Order 4: Grouped Utility Accordions (Collapsed by Default) -->
       <div class="accordion-card">
         <details class="acc-item" id="secStateDebug">
           <summary class="acc-head">
             <span data-i18n="secState">Antigravity State</span>
-            <span class="acc-right">
+            <span class="acc-right" id="accStateRight" title="LOCAL · -- fps">
               <span class="status-dot-flat" id="accStateDot"></span>
               <span id="accStateLabel">Idle</span>
               <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
@@ -297,12 +294,35 @@
         </details>
       </div>
     </div>
+    </div>
 
-    <!-- Order 6: Pinned Footer -->
+    <!-- Order 5: Pinned Footer -->
     <div class="panel-footer">
-      <div class="segmented compact">
-        <button class="seg-btn active" data-lang="en">EN</button>
-        <button class="seg-btn" data-lang="ko">한국어</button>
+      <div class="footer-left">
+        <div class="segmented compact">
+          <button class="seg-btn active" data-lang="en">EN</button>
+          <button class="seg-btn" data-lang="ko">한국어</button>
+        </div>
+        <div class="segmented compact theme-toggle" id="themeToggle" role="group" aria-label="Theme">
+          <button class="seg-btn active" id="btnThemeLight" data-theme-btn="light" title="Light theme (Anodized Titanium)" aria-label="Light theme" aria-pressed="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2"></path>
+              <path d="M12 20v2"></path>
+              <path d="m4.93 4.93 1.41 1.41"></path>
+              <path d="m17.66 17.66 1.41 1.41"></path>
+              <path d="M2 12h2"></path>
+              <path d="M20 12h2"></path>
+              <path d="m6.34 17.66-1.41 1.41"></path>
+              <path d="m19.07 4.93-1.41 1.41"></path>
+            </svg>
+          </button>
+          <button class="seg-btn" id="btnThemeDark" data-theme-btn="dark" title="Dark theme (Cockpit Slate)" aria-label="Dark theme" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+            </svg>
+          </button>
+        </div>
       </div>
       <button class="ghost-btn danger" id="btnQuitApp" title="Exit Desktop Companion" data-i18n="btnQuit">Quit App</button>
     </div>
@@ -318,10 +338,9 @@
     const canvas = document.getElementById("stage");
     const debugCanvas = document.getElementById("debugOverlay");
     const bubbleStackEl = document.getElementById("bubbleStack");
-    const charTitleEl = document.getElementById("charTitle");
-    const headerStateBadge = document.getElementById("headerStateBadge");
-    const headerStateDot = document.getElementById("headerStateDot");
-    const headerStateLabel = document.getElementById("headerStateLabel");
+    const panelScrollWrapEl = document.getElementById("panelScrollWrap");
+    const panelScrollEl = document.getElementById("panelScroll");
+    const accStateRight = document.getElementById("accStateRight");
     const accStateDot = document.getElementById("accStateDot");
     const accStateLabel = document.getElementById("accStateLabel");
     const fpsLabel = document.getElementById("fpsLabel");
@@ -334,17 +353,17 @@
     const moveBannerEl = document.getElementById("moveBanner");
     const errorBanner = document.getElementById("errorBanner");
 
-    // Semantic Status Colors (UI_GUIDELINES.md §3 — flat dots & bubble left accent bars)
+    // Semantic Status Colors (UI_GUIDELINES.md §3 — theme-reactive CSS tokens, flat dots & bubble accent bars)
     const STATUS_COLORS = {
-      idle: "#9AA2B1",
-      drowsy: "#60A5FA",
-      sleeping: "#6366F1",
-      thinking: "#A78BFA",
-      working: "#F59E0B",
-      waiting: "#EAB308",
-      responding: "#38BDF8",
-      done: "#22C55E",
-      error: "#EF4444",
+      idle: "var(--status-idle)",
+      drowsy: "var(--status-drowsy)",
+      sleeping: "var(--status-sleeping)",
+      thinking: "var(--status-thinking)",
+      working: "var(--status-working)",
+      waiting: "var(--status-waiting)",
+      responding: "var(--status-responding)",
+      done: "var(--status-done)",
+      error: "var(--status-error)",
     };
 
     function formatDisplayName(raw) {
@@ -364,7 +383,7 @@
       const max = parseFloat(sl.max || "1");
       const val = parseFloat(sl.value || "0");
       const pct = max > min ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100)) : 0;
-      sl.style.background = `linear-gradient(to right, #4f8bff 0%, #4f8bff ${pct}%, #121419 ${pct}%, #121419 100%)`;
+      sl.style.background = `linear-gradient(to right, var(--accent-active) 0%, var(--accent-active) ${pct}%, var(--surface-track) ${pct}%, var(--surface-track) 100%)`;
     }
 
     // Detect Tauri v2 runtime cleanly (works with or without withGlobalTauri)
@@ -473,7 +492,6 @@
           : `../assets/${initEntry.assetsBase}`;
 
       let manifest = await engine.loadManifest(initManifestUrl, initAssetsBase);
-      charTitleEl.textContent = formatDisplayName(manifest.character || initEntry.label || "Companion");
 
       let rig = new MechaSharkRig(engine, manifest, {
         onSfx: (eventName, meta) => sfx.play(eventName, meta),
@@ -535,6 +553,8 @@
           ctrlMoveDesc: "Move window",
           ctrlKeysDesc: "HUD · States · Lock",
           btnQuit: "Quit App",
+          tipThemeLight: "Light theme (Anodized Titanium)",
+          tipThemeDark: "Dark theme (Cockpit Slate)",
           moveBanner: "MOVE / RESIZE: Drag body or corners (Esc to lock)",
           waitingDefault: "Ready to proceed? Waiting for your confirmation!",
           skinMissing: "Could not load the selected skin assets.",
@@ -610,6 +630,8 @@
           ctrlMoveDesc: "창 위치 이동",
           ctrlKeysDesc: "HUD · 상태 전환 · 잠금",
           btnQuit: "앱 종료",
+          tipThemeLight: "라이트 테마 (Anodized Titanium)",
+          tipThemeDark: "다크 테마 (Cockpit Slate)",
           moveBanner: "이동 / 크기 조절: 본체나 모서리 드래그 (Esc 잠금)",
           waitingDefault: "이대로 진행할까요? 확인을 기다리고 있어요!",
           skinMissing: "선택한 스킨 에셋을 불러올 수 없습니다.",
@@ -643,6 +665,45 @@
         if (savedLang === "en" || savedLang === "ko") currentLang = savedLang;
       } catch (_) {}
       const tr = () => I18N[currentLang] || I18N.en;
+
+      let currentTheme = "light";
+      try {
+        const savedTheme = localStorage.getItem("mechaShark.theme");
+        if (savedTheme === "dark" || savedTheme === "light") currentTheme = savedTheme;
+      } catch (_) {}
+
+      const btnThemeLight = document.getElementById("btnThemeLight");
+      const btnThemeDark = document.getElementById("btnThemeDark");
+      function applyTheme(theme, persist = true) {
+        currentTheme = theme === "dark" ? "dark" : "light";
+        if (currentTheme === "dark") {
+          document.documentElement.setAttribute("data-theme", "dark");
+        } else {
+          document.documentElement.removeAttribute("data-theme");
+        }
+        document.querySelectorAll("[data-theme-btn]").forEach((b) => {
+          const active = b.dataset.themeBtn === currentTheme;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+        if (persist) {
+          try {
+            localStorage.setItem("mechaShark.theme", currentTheme);
+          } catch (_) {}
+        }
+      }
+      document.querySelectorAll("[data-theme-btn]").forEach((btn) => {
+        btn.addEventListener("click", () => applyTheme(btn.dataset.themeBtn, true));
+      });
+      applyTheme(currentTheme, false);
+
+      function updatePanelScrollAffordance() {
+        if (!panelScrollWrapEl || !panelScrollEl) return;
+        const hasMoreBelow =
+          panelScrollEl.scrollHeight - panelScrollEl.scrollTop - panelScrollEl.clientHeight > 4;
+        panelScrollWrapEl.classList.toggle("has-overflow-bottom", hasMoreBelow);
+      }
+      panelScrollEl?.addEventListener("scroll", updatePanelScrollAffordance, { passive: true });
 
       let lastInteractionAt = performance.now();
       let desktopVisible = true;
@@ -878,7 +939,7 @@
       const stateBtnMap = new Map();
       for (const key of STATE_ORDER) {
         const st = manifest.states[key];
-        const col = STATUS_COLORS[key] || "#9AA2B1";
+        const col = STATUS_COLORS[key] || "var(--status-idle)";
         const btn = document.createElement("button");
         btn.className = "tile-btn" + (key === "idle" ? " active" : "");
         btn.innerHTML = `<span class="status-dot-flat" style="background:${col}"></span><span class="tile-label">${st.label}</span>`;
@@ -982,7 +1043,6 @@
           rig.idleElapsed = prevIdleSec;
           rig.setState(manifest.states[prevState] ? prevState : "idle", { forceEffects: false });
 
-          charTitleEl.textContent = formatDisplayName(manifest.character || target.label || currentCharId);
           for (const [id, b] of charBtnMap) b.classList.toggle("active", id === currentCharId);
           if (characterSelectEl && characterSelectEl.value !== currentCharId) {
             characterSelectEl.value = currentCharId;
@@ -991,6 +1051,7 @@
           await syncExternalSkins(allExternalSkins, null);
           applyCamera(currentCamPreset || (isTauri ? "upper" : "full"), true, false);
           syncStateBadgeUi(rig.stateName, currentStatusDetail);
+          requestAnimationFrame(updatePanelScrollAffordance);
 
           if (persist) {
             try {
@@ -1083,6 +1144,7 @@
         );
         engine.setExternalVariants(scoped);
         renderVariantButtons();
+        requestAnimationFrame(updatePanelScrollAffordance);
         const current = engine.getVariant();
         const avail = engine.getVariants();
         if (activateId && avail[activateId]) {
@@ -1100,7 +1162,7 @@
           await syncExternalSkins(list);
           showBubble(tr().skinsFound((list || []).length), {
             statusStyle: true,
-            accentColor: "#4F8BFF",
+            accentColor: "var(--accent-active)",
             durationMs: 2600,
           });
         } else if (bridgeOrigin) {
@@ -1139,9 +1201,10 @@
         camBtnMap.set(key, btn);
       }
 
-      function refreshHeaderBadgeTooltip() {
+      function refreshStateStatusTooltip() {
+        if (!accStateRight) return;
         const modeTxt = bridgeConnected ? "LIVE" : "LOCAL";
-        headerStateBadge.title = currentStatusDetail
+        accStateRight.title = currentStatusDetail
           ? `${currentStatusDetail} · ${modeTxt} · ${currentFpsDisplay}`
           : `${modeTxt} · ${currentFpsDisplay}`;
       }
@@ -1149,14 +1212,12 @@
       function syncStateBadgeUi(key, detail = "") {
         if (!manifest.states[key]) return;
         for (const [k, b] of stateBtnMap) b.classList.toggle("active", k === key);
-        const col = STATUS_COLORS[key] || "#9AA2B1";
+        const col = STATUS_COLORS[key] || "var(--status-idle)";
         const lbl = tr().states[key] || manifest.states[key].label || key;
-        headerStateDot.style.background = col;
-        headerStateLabel.textContent = lbl;
         accStateDot.style.background = col;
         accStateLabel.textContent = lbl;
         currentStatusDetail = detail || "";
-        refreshHeaderBadgeTooltip();
+        refreshStateStatusTooltip();
       }
 
       function applyLanguage(lang, persist = true) {
@@ -1172,6 +1233,8 @@
         });
         const bannerText = document.getElementById("moveBannerText");
         if (bannerText) bannerText.textContent = dict.moveBanner;
+        if (btnThemeLight && dict.tipThemeLight) btnThemeLight.title = dict.tipThemeLight;
+        if (btnThemeDark && dict.tipThemeDark) btnThemeDark.title = dict.tipThemeDark;
         for (const [k, btn] of stateBtnMap) {
           const lbl = btn.querySelector(".tile-label");
           if (lbl && dict.states[k]) lbl.textContent = dict.states[k];
@@ -1202,7 +1265,7 @@
         rig.setState(key, { forceEffects });
         syncStateBadgeUi(key, detail);
         syncCompanionTestUi();
-        const col = STATUS_COLORS[key] || "#4F8BFF";
+        const col = STATUS_COLORS[key] || "var(--accent-active)";
 
         const bubbleList =
           Array.isArray(bubbles) && bubbles.length > 0
@@ -1322,8 +1385,9 @@
         syncHudViewportLayout();
         if (!hidden) {
           fpsLabel.textContent = currentFpsDisplay;
-          refreshHeaderBadgeTooltip();
+          refreshStateStatusTooltip();
           syncCompanionTestUi();
+          requestAnimationFrame(updatePanelScrollAffordance);
         }
       }
       document.getElementById("hudToggle").addEventListener("click", toggleHudVisibility);
@@ -1331,11 +1395,12 @@
       // Keep expanded accordion content visible inside scrollable HUD on small windows
       document.querySelectorAll("details.acc-item").forEach((det) => {
         det.addEventListener("toggle", () => {
-          if (det.open) {
-            requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            if (det.open) {
               det.scrollIntoView({ block: "nearest", behavior: "smooth" });
-            });
-          }
+            }
+            updatePanelScrollAffordance();
+          });
         });
       });
 
@@ -1597,13 +1662,16 @@
         const ro = new ResizeObserver(() => {
           engine.updateCanvasRect();
           invalidateUiRects();
+          updatePanelScrollAffordance();
         });
         ro.observe(canvas);
+        if (panelScrollEl) ro.observe(panelScrollEl);
       }
       window.addEventListener("resize", () => {
         engine.updateCanvasRect();
         invalidateUiRects();
         syncHudViewportLayout();
+        updatePanelScrollAffordance();
       });
 
       if (isTauri) {
@@ -1970,6 +2038,7 @@
       }
 
       syncHudViewportLayout();
+      requestAnimationFrame(updatePanelScrollAffordance);
 
       if (params.get("state")) applyState(params.get("state"));
       if (params.get("camera")) applyCamera(params.get("camera"), true);
@@ -2195,7 +2264,7 @@
 
       function setBridgeUi(connected) {
         bridgeConnected = connected;
-        refreshHeaderBadgeTooltip();
+        refreshStateStatusTooltip();
       }
 
       let lastBridgeSeq = -1;
@@ -2372,7 +2441,7 @@
           } else if (cmd.type === "blink") {
             rig.triggerBlink();
           } else if (cmd.type === "notify" && cmd.text) {
-            showBubble(cmd.text, { statusStyle: true, accentColor: "#4F8BFF", durationMs: 4200 });
+            showBubble(cmd.text, { statusStyle: true, accentColor: "var(--accent-active)", durationMs: 4200 });
           }
         });
 
@@ -2398,6 +2467,8 @@
         hideBubble,
         setCamera: (preset) => applyCamera(preset),
         setTransparent: (on) => applyBackdrop(on ? "transparent" : "studio"),
+        setTheme: (theme) => applyTheme(theme, true),
+        getTheme: () => currentTheme,
         setMoveUnlocked,
         setFpsCap: (fps) => applyFpsCap(fps),
         setSfxMode: (mode) => {
@@ -2605,7 +2676,7 @@
           currentFpsDisplay = `${Math.round(fpsFrames / fpsAccum)} fps`;
           if (!document.body.classList.contains("hud-hidden")) {
             fpsLabel.textContent = currentFpsDisplay;
-            refreshHeaderBadgeTooltip();
+            refreshStateStatusTooltip();
             syncCompanionTestUi();
           }
           fpsFrames = 0;
