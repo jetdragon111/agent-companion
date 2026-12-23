@@ -21,6 +21,9 @@
   <img src="assets/preview/demo_antigravity.webp" width="760" alt="Antigravity 실시간 상태 연동 데모">
 </p>
 
+<details>
+<summary><b>인터랙션 및 상태별 동작 보기 (10개 클립)</b></summary>
+
 <table>
   <tr>
     <td align="center"><img src="assets/preview/01_head_pat.webp" width="220" alt="머리 쓰다듬기"></td>
@@ -61,6 +64,8 @@
     <td align="center">오류 발생</td>
   </tr>
 </table>
+
+</details>
 
 ### 기본 캐릭터
 

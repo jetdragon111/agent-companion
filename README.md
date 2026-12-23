@@ -21,6 +21,9 @@
   <img src="assets/preview/demo_antigravity.webp" width="760" alt="Live Antigravity state sync demo">
 </p>
 
+<details>
+<summary><b>Show interactions &amp; individual state previews (10 animated clips)</b></summary>
+
 <table>
   <tr>
     <td align="center"><img src="assets/preview/01_head_pat.webp" width="220" alt="Head pat"></td>
@@ -61,6 +64,8 @@
     <td align="center">Error</td>
   </tr>
 </table>
+
+</details>
 
 ### Built-in Characters
 
