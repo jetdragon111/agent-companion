@@ -57,6 +57,7 @@
     },
     "eyelidSlidePx": -52.0,
     "eyelidSquintFloor": 0.18,
+    "idleEyelidBase": 0.28,
     "legExtendPx": 115.0,
     "jawDropPx": {
       "mouthInner": 18.0,
@@ -150,9 +151,9 @@
       "eyePulseAmp": 0.04,
       "breathSpeed": 0.36,
       "breathAmp": 0.92,
-      "browAngle": 0.10,
-      "browOffsetY": -0.0004,
-      "jawTarget": -0.78,
+      "browAngle": 0.36,
+      "browOffsetY": 0.0006,
+      "jawTarget": -0.88,
       "tailWagSpeed": 0.18,
       "tailWagAmp": 0.65,
       "headTiltBias": 0.0
@@ -295,7 +296,7 @@
       "parent": "torso_base",
       "z": 12,
       "pivot": [0.6278, 0.2455],
-      "bbox": [1036, 129, 1771, 1712],
+      "bbox": [993, 129, 1771, 1712],
       "mesh": { "cols": 8, "rows": 10, "mode": "wing_flap" },
       "physics": { "stiffness": 26.0, "damping": 4.8, "mass": 1.25 }
     },
@@ -305,7 +306,7 @@
       "parent": "torso_base",
       "z": 13,
       "pivot": [0.3615, 0.2433],
-      "bbox": [13, 98, 773, 1699],
+      "bbox": [13, 98, 800, 1699],
       "mesh": { "cols": 8, "rows": 10, "mode": "wing_flap" },
       "physics": { "stiffness": 26.0, "damping": 4.8, "mass": 1.25 }
     },
@@ -459,7 +460,7 @@
       "parent": "head_base",
       "z": 110,
       "pivot": [0.5132, 0.0940],
-      "bbox": [894, 197, 937, 224],
+      "bbox": [889, 197, 942, 250],
       "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
     },
     {
@@ -468,7 +469,7 @@
       "parent": "head_base",
       "z": 111,
       "pivot": [0.4549, 0.0962],
-      "bbox": [800, 209, 823, 222],
+      "bbox": [781, 205, 835, 248],
       "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
     }
   ]

@@ -126,7 +126,7 @@ public static class Win32TopMost {
 
     if ($widgetPids.Count -gt 0) {
       $candidates = Get-Process -Id $widgetPids -ErrorAction SilentlyContinue | Where-Object {
-        $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -eq "Mecha-Shark Companion"
+        $_.MainWindowHandle -ne 0 -and ($_.MainWindowTitle -eq "Agent Companion" -or $_.MainWindowTitle -eq "Mecha-Shark Companion")
       }
       foreach ($win in $candidates) {
         [Win32TopMost]::SetWindowPos(

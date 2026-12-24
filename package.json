@@ -1,8 +1,8 @@
 {
-  "name": "mecha-shark-companion",
+  "name": "agent-companion",
   "private": true,
   "version": "1.4.1",
-  "description": "Mecha-Shark Antigravity WebGL2 Live2D Desktop Companion (Tauri v2)",
+  "description": "Agent Companion - WebGL2 2.5D Desktop Companion Overlay (Tauri v2)",
   "scripts": {
     "stage": "node scripts/stage_frontend.mjs",
     "icons": "python -X utf8 scripts/generate_icons.py",

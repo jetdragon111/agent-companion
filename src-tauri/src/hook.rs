@@ -5,7 +5,8 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
-const HOOK_KEY: &str = "mecha-shark-status";
+const HOOK_KEY: &str = "agent-companion-status";
+const LEGACY_HOOK_KEY: &str = "mecha-shark-status";
 
 fn home_dir() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
@@ -28,8 +29,8 @@ pub fn is_global_hook_installed() -> bool {
         return false;
     };
     val.as_object()
-        .and_then(|m| m.get(HOOK_KEY))
-        .is_some()
+        .map(|m| m.contains_key(HOOK_KEY) || m.contains_key(LEGACY_HOOK_KEY))
+        .unwrap_or(false)
 }
 
 pub fn install_global_hook() -> Result<String, String> {
@@ -60,6 +61,7 @@ pub fn install_global_hook() -> Result<String, String> {
         "timeout": 5
     });
 
+    root.remove(LEGACY_HOOK_KEY);
     root.insert(
         HOOK_KEY.to_string(),
         json!({
@@ -105,7 +107,9 @@ pub fn uninstall_global_hook() -> Result<String, String> {
         .cloned()
         .unwrap_or_default();
 
-    if root.remove(HOOK_KEY).is_none() {
+    let removed_new = root.remove(HOOK_KEY).is_some();
+    let removed_old = root.remove(LEGACY_HOOK_KEY).is_some();
+    if !removed_new && !removed_old {
         return Ok("설치된 전역 훅이 없습니다.".to_string());
     }
 
@@ -421,7 +425,7 @@ fn post_to_bridge(payload: &Value) {
     let _ = stream.read(&mut discard);
 }
 
-/// Fast fail-open Antigravity hook CLI entry (`mecha-shark-companion.exe --hook`).
+/// Fast fail-open Antigravity hook CLI entry (`agent-companion.exe --hook`).
 /// Never initializes WebView2 or GUI; completes in <5ms.
 pub fn run_hook_cli() {
     let mut raw = String::new();

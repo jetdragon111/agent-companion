@@ -813,12 +813,10 @@ export class WebGL2ParticleVFX {
           twinkle: 9.0,
         });
       }
-    } else if (happiness >= 72 && state === "idle" && sleepy < 0.2) {
-      this.emitAccum.sparkle += safeDt * 1.1;
-      while (this.emitAccum.sparkle >= 1.0) {
-        this.emitAccum.sparkle -= 1.0;
-        this.spawnHappySparkle(happySparkleAnchor[0], happySparkleAnchor[1], 1);
-      }
+    } else {
+      // Sparkles during head-petting are emitted on active pet strokes (`handlePet`),
+      // not looped indefinitely while idle.
+      this.emitAccum.sparkle = 0;
     }
 
     // 4. Subtle sleepy floating wisps rising above the head when drowsy (5m) or sleeping (10m+)

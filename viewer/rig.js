@@ -137,6 +137,7 @@ export class MechaSharkRig {
     this.softMuscleScale = typeof feat.softMuscleScale === "number" ? feat.softMuscleScale : 1.0;
     this.allowClosedJaw = Boolean(feat.allowClosedJaw);
     this.eyelidSquintFloor = Number(this.rigConfig.eyelidSquintFloor) || 0.0;
+    this.idleEyelidBase = Number(this.rigConfig.idleEyelidBase) || 0.0;
     this.legExtendPx = Number(this.rigConfig.legExtendPx) || 0.0;
     const layerIds = new Set((manifest.layers || []).map((l) => l.id));
     this._hasDorsalFin = layerIds.has("dorsal_fin");
@@ -1232,26 +1233,28 @@ export class MechaSharkRig {
       return;
     }
 
-    // Expressive base eyelid level per state (calibrated to eyelidSlidePx = -32px linear eye opening)
+    // Expressive base eyelid level per state (calibrated to eyelidSlidePx = -32px linear eye opening;
+    // characters with deeper eyelid dead-zones supply `eyelidSquintFloor` / `idleEyelidBase`)
     let baseLid = 0;
-    if (this.stateName === "thinking") baseLid = 0.28;      // noticeable focused squint (~16% iris)
-    else if (this.stateName === "working") baseLid = 0.12;  // crisp attentive gaze
-    else if (this.stateName === "waiting") baseLid = 0.06;  // bright open friendly retriever eyes
-    else if (this.stateName === "error") baseLid = 0.14;
-    else if (this.stateName === "done") baseLid = 0.34;     // clearly visible satisfied smile squint (~21% iris)
+    const lidFloor = this.eyelidSquintFloor;
+    if (this.stateName === "thinking") baseLid = 0.28 + lidFloor * 0.55;      // focused squint
+    else if (this.stateName === "working") baseLid = 0.12 + lidFloor * 0.95;  // crisp attentive gaze
+    else if (this.stateName === "waiting") baseLid = 0.06;                    // bright open attentive eyes
+    else if (this.stateName === "error") baseLid = 0.14 + lidFloor * 1.0;     // sharp fault glare
+    else if (this.stateName === "done") baseLid = 0.34 + lidFloor * 0.35;     // satisfied smile squint
     else if (this.stateName === "drowsy") {
       // Gently bobbing sleepy half-lids (~36-54% closed) so drowsiness reads clearly
       const drowsyCycle = Math.sin(this.time * 0.85) * 0.5 + 0.5;
       baseLid = clamp(0.36 + Math.pow(drowsyCycle, 1.25) * 0.18, 0.34, 0.55);
     } else if (this.stateName === "idle") {
-      // Gentle warm eye softness at high hidden happiness
-      baseLid = smoothstep(60, 95, this._happiness) * 0.14;
+      // Composed resting lid (optional per-character) + gentle warm softness at high happiness
+      baseLid = this.idleEyelidBase + smoothstep(60, 95, this._happiness) * (this.idleEyelidBase > 0 ? 0.06 : 0.14);
     }
 
     const maxBase = this.stateName === "drowsy" ? 0.56 : 0.85;
     const effSquint =
-      reactSquint > 0.005 && this.eyelidSquintFloor > 0
-        ? reactSquint + this.eyelidSquintFloor * smoothstep(0.0, 0.10, reactSquint)
+      reactSquint > 0.005 && lidFloor > 0 && baseLid < lidFloor
+        ? reactSquint + (lidFloor - baseLid) * smoothstep(0.0, 0.10, reactSquint)
         : reactSquint;
     const targetLid = clamp(baseLid + effSquint, 0, maxBase);
 
@@ -1726,7 +1729,7 @@ export class MechaSharkRig {
     if (this.stateName === "done") cornerLiftGoal = 0.80;
     else if (this.stateName === "waiting") cornerLiftGoal = 0.45;
     else if (this.stateName === "responding") cornerLiftGoal = 0.25;
-    else if (this.stateName === "idle") cornerLiftGoal = this.allowClosedJaw ? -0.15 : happyBoost * 0.40;
+    else if (this.stateName === "idle") cornerLiftGoal = this.allowClosedJaw ? -0.32 : happyBoost * 0.40;
     else if (this.stateName === "error") cornerLiftGoal = this.allowClosedJaw ? -1.0 : -0.75;
     else if (this.stateName === "thinking") cornerLiftGoal = this.allowClosedJaw ? -0.55 : -0.35;
     else if (this.stateName === "working") cornerLiftGoal = this.allowClosedJaw ? -0.35 : 0.0;
@@ -2196,6 +2199,8 @@ export class MechaSharkRig {
         ? 1.04
         : this.stateName === "thinking"
         ? this.allowClosedJaw ? 0.92 : 0.96
+        : this.allowClosedJaw && this.stateName === "idle"
+        ? 0.96
         : 1.0;
 
     const irisL = lm.get("eye_iris_l");
@@ -2237,7 +2242,7 @@ export class MechaSharkRig {
     }
 
     // Brows: asymmetric strained furrow in `thinking`, warm happy softness, & touch reactions
-    const happyBrowBias = this.stateName === "idle" ? -happyBoost * 0.18 : 0;
+    const happyBrowBias = this.stateName === "idle" ? -happyBoost * (this.allowClosedJaw ? 0.06 : 0.18) : 0;
     const baseMood =
       this.overrides.brow !== null
         ? this.overrides.brow

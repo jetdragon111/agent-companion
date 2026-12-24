@@ -47,39 +47,39 @@ jobs:
         shell: pwsh
         run: |
           $readmeLines = @(
-            "Mecha-Shark Companion (Portable)",
-            "================================",
+            "Agent Companion (Portable)",
+            "==========================",
             "1. Extract this folder anywhere.",
-            "2. Run Mecha-Shark-Companion.exe.",
+            "2. Run Agent-Companion.exe.",
             "3. Right-click the system tray icon for language, skins, camera, SFX, window move, or Antigravity hooks.",
             "4. Hold Shift + Drag (or Alt + Drag) on the character to move the window."
           )
 
           $stageRecommended = "release_portable_recommended"
           New-Item -ItemType Directory -Force -Path $stageRecommended | Out-Null
-          Copy-Item "src-tauri\target\release\mecha-shark-companion.exe" "$stageRecommended\Mecha-Shark-Companion.exe"
+          Copy-Item "src-tauri\target\release\agent-companion.exe" "$stageRecommended\Agent-Companion.exe"
           Copy-Item "LICENSE" "$stageRecommended\LICENSE.txt"
           Copy-Item "LICENSE-ASSETS" "$stageRecommended\LICENSE-ASSETS.txt"
           Copy-Item "CREDITS.md" "$stageRecommended\CREDITS.md"
           ($readmeLines -join "`r`n") | Set-Content -Encoding UTF8 "$stageRecommended\README-PORTABLE.txt"
-          Compress-Archive -Path "$stageRecommended\*" -DestinationPath "Mecha-Shark-Companion-windows-x64-recommended.zip" -Force
+          Compress-Archive -Path "$stageRecommended\*" -DestinationPath "Agent-Companion-windows-x64-recommended.zip" -Force
 
           $stageExperimental = "release_portable_native_experimental"
           New-Item -ItemType Directory -Force -Path $stageExperimental | Out-Null
-          Copy-Item "native\target\release\mecha-shark-companion.exe" "$stageExperimental\Mecha-Shark-Companion.exe"
+          Copy-Item "native\target\release\mecha-shark-companion.exe" "$stageExperimental\Agent-Companion.exe"
           Copy-Item "LICENSE" "$stageExperimental\LICENSE.txt"
           Copy-Item "LICENSE-ASSETS" "$stageExperimental\LICENSE-ASSETS.txt"
           Copy-Item "CREDITS.md" "$stageExperimental\CREDITS.md"
           ($readmeLines -join "`r`n") | Set-Content -Encoding UTF8 "$stageExperimental\README-PORTABLE.txt"
-          Compress-Archive -Path "$stageExperimental\*" -DestinationPath "Mecha-Shark-Companion-windows-x64-native-experimental.zip" -Force
+          Compress-Archive -Path "$stageExperimental\*" -DestinationPath "Agent-Companion-windows-x64-native-experimental.zip" -Force
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: mecha-shark-windows-x64
+          name: agent-companion-windows-x64
           path: |
-            Mecha-Shark-Companion-windows-x64-recommended.zip
-            Mecha-Shark-Companion-windows-x64-native-experimental.zip
+            Agent-Companion-windows-x64-recommended.zip
+            Agent-Companion-windows-x64-native-experimental.zip
 
       - name: Remove stale release assets if re-publishing tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -89,8 +89,8 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           $keep = @(
-            "Mecha-Shark-Companion-windows-x64-recommended.zip",
-            "Mecha-Shark-Companion-windows-x64-native-experimental.zip"
+            "Agent-Companion-windows-x64-recommended.zip",
+            "Agent-Companion-windows-x64-native-experimental.zip"
           )
           $existing = gh release view "${{ github.ref_name }}" --json assets --jq ".assets[].name" 2>$null
           if ($LASTEXITCODE -ne 0) {
@@ -112,8 +112,8 @@ jobs:
         run: |
           @'
           ### Downloads
-          - **`Mecha-Shark-Companion-windows-x64-recommended.zip` (Recommended)**: Tauri v2 + WebView2 build. Most stable, actively developed primary build across Windows 10/11 GPUs and VMs.
-          - **`Mecha-Shark-Companion-windows-x64-native-experimental.zip` (Experimental)**: Pure-Rust (`wgpu` / DirectX 12) single-process build without WebView2. Frozen experimental build.
+          - **`Agent-Companion-windows-x64-recommended.zip` (Recommended)**: Tauri v2 + WebView2 build. Most stable, actively developed primary build across Windows 10/11 GPUs and VMs.
+          - **`Agent-Companion-windows-x64-native-experimental.zip` (Experimental)**: Pure-Rust (`wgpu` / DirectX 12) single-process build without WebView2. Frozen experimental build.
 
           > Portable Windows 10/11 build (unsigned). If Windows SmartScreen appears, click **More info > Run anyway**.
           '@ | Set-Content -Encoding UTF8 "release_notes.md"
@@ -127,8 +127,8 @@ jobs:
           generate_release_notes: false
           body_path: release_notes.md
           files: |
-            Mecha-Shark-Companion-windows-x64-recommended.zip
-            Mecha-Shark-Companion-windows-x64-native-experimental.zip
+            Agent-Companion-windows-x64-recommended.zip
+            Agent-Companion-windows-x64-native-experimental.zip
 
       - name: Sync release description on tag re-publish
         if: startsWith(github.ref, 'refs/tags/v')

@@ -1,12 +1,12 @@
 [package]
-name = "mecha-shark-companion"
+name = "agent-companion"
 version = "1.4.1"
-description = "Mecha-Shark Antigravity WebGL2 2.5D Desktop Companion"
-authors = ["Antigravity Community"]
+description = "Agent Companion WebGL2 2.5D Desktop Companion"
+authors = ["Agent Companion Contributors"]
 edition = "2021"
 
 [lib]
-name = "mecha_shark_companion_lib"
+name = "agent_companion_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]

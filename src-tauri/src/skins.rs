@@ -41,6 +41,15 @@ pub struct ExternalSkin {
 
 pub fn user_skins_dir() -> Option<PathBuf> {
     if let Some(appdata) = std::env::var_os("APPDATA") {
+        return Some(PathBuf::from(appdata).join("AgentCompanion").join("skins"));
+    }
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|h| PathBuf::from(h).join(".agent-companion").join("skins"))
+}
+
+pub fn legacy_user_skins_dir() -> Option<PathBuf> {
+    if let Some(appdata) = std::env::var_os("APPDATA") {
         return Some(PathBuf::from(appdata).join("MechaSharkCompanion").join("skins"));
     }
     std::env::var_os("HOME")
@@ -64,6 +73,11 @@ pub fn candidate_skin_roots() -> Vec<PathBuf> {
             roots.push(u);
         }
     }
+    if let Some(l) = legacy_user_skins_dir() {
+        if !roots.iter().any(|r| r == &l) {
+            roots.push(l);
+        }
+    }
     roots
 }
 
@@ -77,15 +91,23 @@ fn active_marker_path() -> Option<PathBuf> {
     user_skins_dir().map(|d| d.join(".active"))
 }
 
+fn legacy_active_marker_path() -> Option<PathBuf> {
+    legacy_user_skins_dir().map(|d| d.join(".active"))
+}
+
 pub fn read_active_skin() -> Option<String> {
-    let p = active_marker_path()?;
-    let raw = fs::read_to_string(p).ok()?;
-    let trimmed = raw.trim().to_ascii_lowercase();
-    if trimmed.is_empty() || !is_safe_segment(&trimmed) {
-        None
-    } else {
-        Some(trimmed)
+    for p in [active_marker_path(), legacy_active_marker_path()]
+        .into_iter()
+        .flatten()
+    {
+        if let Ok(raw) = fs::read_to_string(p) {
+            let trimmed = raw.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() && is_safe_segment(&trimmed) {
+                return Some(trimmed);
+            }
+        }
     }
+    None
 }
 
 pub fn write_active_skin(skin_id: &str) {
@@ -98,6 +120,9 @@ pub fn write_active_skin(skin_id: &str) {
     let clean = skin_id.trim().to_ascii_lowercase();
     if clean.is_empty() || clean == "standard" {
         let _ = fs::remove_file(p);
+        if let Some(lp) = legacy_active_marker_path() {
+            let _ = fs::remove_file(lp);
+        }
     } else if is_safe_segment(&clean) {
         let _ = fs::write(p, format!("{clean}\n"));
     }
@@ -180,7 +205,8 @@ fn scan_skin_folder(id: &str, folder: &Path, url_prefix: &str) -> Option<Externa
     })
 }
 
-/// Discover all installed external skins across `<exe_dir>/skins/` and `%APPDATA%/MechaSharkCompanion/skins/`.
+/// Discover all installed external skins across `<exe_dir>/skins/`, `%APPDATA%/AgentCompanion/skins/`,
+/// and legacy `%APPDATA%/MechaSharkCompanion/skins/`.
 /// Pass `url_prefix = "skin://"` for Tauri binary IPC loading, or `"http://127.0.0.1:8765"` for HTTP clients.
 pub fn discover_skins(url_prefix: &str) -> Vec<ExternalSkin> {
     let mut map: BTreeMap<String, ExternalSkin> = BTreeMap::new();

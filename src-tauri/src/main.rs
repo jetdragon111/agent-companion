@@ -5,12 +5,12 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     if args.iter().any(|a| a == "--hook") {
-        mecha_shark_companion_lib::hook::run_hook_cli();
+        agent_companion_lib::hook::run_hook_cli();
         return;
     }
 
     if args.iter().any(|a| a == "--install-hook") {
-        match mecha_shark_companion_lib::hook::install_global_hook() {
+        match agent_companion_lib::hook::install_global_hook() {
             Ok(msg) => println!("{msg}"),
             Err(err) => {
                 eprintln!("[error] {err}");
@@ -21,7 +21,7 @@ fn main() {
     }
 
     if args.iter().any(|a| a == "--uninstall-hook") {
-        match mecha_shark_companion_lib::hook::uninstall_global_hook() {
+        match agent_companion_lib::hook::uninstall_global_hook() {
             Ok(msg) => println!("{msg}"),
             Err(err) => {
                 eprintln!("[error] {err}");
@@ -31,5 +31,5 @@ fn main() {
         return;
     }
 
-    mecha_shark_companion_lib::run();
+    agent_companion_lib::run();
 }

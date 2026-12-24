@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Mecha-Shark Companion are documented in this file.
+All notable changes to Agent Companion are documented in this file.
 
 ## v1.4.1
 

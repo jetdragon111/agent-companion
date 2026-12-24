@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Mecha-Shark Companion",
+  "productName": "Agent Companion",
   "version": "1.4.1",
-  "identifier": "com.antigravity.mecha-shark",
+  "identifier": "com.antigravity.agent-companion",
   "build": {
     "beforeBuildCommand": "node scripts/stage_frontend.mjs",
     "frontendDist": "../dist"
@@ -12,7 +12,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Mecha-Shark Companion",
+        "title": "Agent Companion",
         "url": "viewer/index.html",
         "width": 420,
         "height": 540,

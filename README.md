@@ -82,8 +82,8 @@
 
 ## Getting Started
 
-1. Download **`Mecha-Shark-Companion-windows-x64-recommended.zip`** from [Releases](../../releases/latest).
-2. Extract the zip and run **`Mecha-Shark-Companion.exe`**.
+1. Download **`Agent-Companion-windows-x64-recommended.zip`** from [Releases](../../releases/latest).
+2. Extract the zip and run **`Agent-Companion.exe`**.
 3. To sync with Antigravity, right-click the system tray icon and enable **Antigravity Global Hook** (no Python required).
 
 Because this is an unsigned open-source build, Windows SmartScreen may warn on first launch. Click **More info > Run anyway**, or build from source below.
@@ -102,7 +102,7 @@ Open the HUD gear menu (`⚙`) or right-click the system tray icon to switch cha
 
 ## Custom Skins
 
-1. Right-click the tray icon > **Character Variant** > **Open Skins Folder...** (`%APPDATA%\MechaSharkCompanion\skins\`, or `./skins/` next to a portable `.exe`).
+1. Right-click the tray icon > **Character Variant** > **Open Skins Folder...** (`%APPDATA%\AgentCompanion\skins\`, or `./skins/` next to a portable `.exe`; legacy `%APPDATA%\MechaSharkCompanion\skins\` is also detected automatically).
 2. Add a folder containing transparent RGBA PNGs aligned to the target canvas (`1752x2336` for Mecha-Shark, `1784x2240` for Quasar; for example `skins/my-skin/torso_base.png` and an optional `skin.json` such as `{"label": "my-skin", "character": "mecha_shark"}`).
 3. New or updated files reload automatically, or you can refresh manually from the HUD or tray (**Reload Skins**).
 
@@ -130,7 +130,7 @@ Yes. It runs standalone as a desktop companion out of the box. You can preview a
 <summary><b>Agent Integration, Local API &amp; Architecture</b></summary>
 
 ### Antigravity Global Hook &amp; UIA Watcher
-- Enabling **Antigravity Global Hook** from the tray adds `Mecha-Shark-Companion.exe --hook` to `~/.gemini/config/hooks.json` (backing up the existing file to `hooks.json.bak`).
+- Enabling **Antigravity Global Hook** from the tray adds `Agent-Companion.exe --hook` to `~/.gemini/config/hooks.json` (backing up the existing file to `hooks.json.bak`).
 - During active agent turns only, a read-only Windows UI Automation watcher captures live streaming replies (`responding`) and approval/choice prompts (`waiting`), and sleeps at 0% CPU while idle.
 
 ### Local HTTP / SSE API (`http://127.0.0.1:8765`)
@@ -156,7 +156,7 @@ Requests are restricted to local origins (`127.0.0.1`, `localhost`, `tauri.local
 ### Prerequisites
 Windows 10/11, Visual Studio C++ Build Tools, Rust (stable MSVC), Node.js 20+.
 
-Close any running `Mecha-Shark-Companion.exe` (or `mecha-shark-companion.exe`) instance before rebuilding so Windows does not lock the binary during linking.
+Close any running `Agent-Companion.exe` (or `agent-companion.exe`) instance before rebuilding so Windows does not lock the binary during linking.
 
 ```powershell
 # Tauri v2 (Primary build, WebView2 + NSIS/MSI installers)
@@ -172,7 +172,7 @@ python -X utf8 bridge/server.py --port 8765
 ```
 
 ### Legacy Experimental Build (Pure-Rust `wgpu` / DirectX 12)
-Frozen at **v1.2.2** (`Mecha-Shark-Companion-windows-x64-native-experimental.zip`). Does not include v1.3.0+ ambient rim lighting, audio reactivity, or multi-character support.
+Frozen at **v1.2.2** (`Agent-Companion-windows-x64-native-experimental.zip`). Does not include v1.3.0+ ambient rim lighting, audio reactivity, or multi-character support.
 
 ```powershell
 node scripts/stage_frontend.mjs

@@ -82,8 +82,8 @@
 
 ## 설치 및 실행
 
-1. [Releases](../../releases/latest)에서 **`Mecha-Shark-Companion-windows-x64-recommended.zip`**을 받습니다.
-2. 압축을 풀고 **`Mecha-Shark-Companion.exe`**를 실행합니다.
+1. [Releases](../../releases/latest)에서 **`Agent-Companion-windows-x64-recommended.zip`**을 받습니다.
+2. 압축을 풀고 **`Agent-Companion.exe`**를 실행합니다.
 3. Antigravity와 연동하려면 시스템 트레이 아이콘을 우클릭해 **Antigravity Global Hook**을 켭니다(Python 불필요).
 
 코드 서명이 없는 오픈소스 빌드라 첫 실행 시 Windows SmartScreen 경고가 뜰 수 있습니다. 이 경우 **추가 정보 > 실행**을 누르거나 아래 안내대로 직접 빌드해 사용하시면 됩니다.
@@ -102,7 +102,7 @@
 
 ## 커스텀 스킨
 
-1. 트레이 아이콘 우클릭 > **Character Variant** > **Open Skins Folder...** (`%APPDATA%\MechaSharkCompanion\skins\` 또는 포터블 `.exe` 옆 `./skins/`).
+1. 트레이 아이콘 우클릭 > **Character Variant** > **Open Skins Folder...** (`%APPDATA%\AgentCompanion\skins\` 또는 포터블 `.exe` 옆 `./skins/`, 기존 `%APPDATA%\MechaSharkCompanion\skins\`도 자동 인식).
 2. 대상 캐릭터 캔버스 크기에 맞춘 투명 RGBA PNG 폴더를 넣습니다 (Mecha-Shark `1752x2336`, Quasar `1784x2240`; 예: `skins/my-skin/torso_base.png`, 선택 `skin.json`: `{"label": "my-skin", "character": "mecha_shark"}`).
 3. 실행 중인 앱이 파일 변경을 감지해 바로 반영하며, HUD 새로고침 버튼이나 트레이 **Reload Skins**로 수동 새로고침도 가능합니다.
 
@@ -130,7 +130,7 @@
 <summary><b>에이전트 연동 · 로컬 API · 아키텍처</b></summary>
 
 ### Antigravity Global Hook 및 UIA 감시기
-- 트레이에서 **Antigravity Global Hook**을 켜면 `~/.gemini/config/hooks.json`에 `Mecha-Shark-Companion.exe --hook` 항목이 등록되며, 기존 파일은 `hooks.json.bak`으로 백업됩니다.
+- 트레이에서 **Antigravity Global Hook**을 켜면 `~/.gemini/config/hooks.json`에 `Agent-Companion.exe --hook` 항목이 등록되며, 기존 파일은 `hooks.json.bak`으로 백업됩니다.
 - 에이전트 턴이 진행 중일 때만 읽기 전용 Windows UI Automation 감시기가 동작해 실시간 응답 말풍선(`responding`)과 승인/선택 대기(`waiting`)를 표시하고, 유휴 상태에서는 CPU 0%로 대기합니다.
 
 ### 로컬 HTTP / SSE API (`http://127.0.0.1:8765`)
@@ -156,7 +156,7 @@
 ### 필수 환경
 Windows 10/11, Visual Studio C++ Build Tools, Rust (stable MSVC), Node.js 20+.
 
-빌드 전 실행 중인 `Mecha-Shark-Companion.exe` (또는 `mecha-shark-companion.exe`) 프로세스를 먼저 종료해 주세요. 실행 중이면 Windows 파일 잠금 때문에 링크 단계에서 덮어쓰기가 실패할 수 있습니다.
+빌드 전 실행 중인 `Agent-Companion.exe` (또는 `agent-companion.exe`) 프로세스를 먼저 종료해 주세요. 실행 중이면 Windows 파일 잠금 때문에 링크 단계에서 덮어쓰기가 실패할 수 있습니다.
 
 ```powershell
 # Tauri v2 (주력 빌드, WebView2 + NSIS/MSI 설치 파일)
@@ -172,7 +172,7 @@ python -X utf8 bridge/server.py --port 8765
 ```
 
 ### 구버전 실험 빌드 (순수 Rust `wgpu` / DirectX 12)
-**v1.2.2 기준 동결** (`Mecha-Shark-Companion-windows-x64-native-experimental.zip`). v1.3.0 이후의 주변광 림 라이팅, 사운드 반응, 멀티 캐릭터 기능은 포함되어 있지 않습니다.
+**v1.2.2 기준 동결** (`Agent-Companion-windows-x64-native-experimental.zip`). v1.3.0 이후의 주변광 림 라이팅, 사운드 반응, 멀티 캐릭터 기능은 포함되어 있지 않습니다.
 
 ```powershell
 node scripts/stage_frontend.mjs

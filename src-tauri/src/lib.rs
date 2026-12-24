@@ -172,7 +172,7 @@ impl SingleInstanceGuard {
             CreateMutexW(
                 None,
                 false,
-                w!("Local\\MechaSharkCompanion_SingleInstance_v1"),
+                w!("Local\\AgentCompanion_SingleInstance_v1"),
             )
         }
         .ok()?;
@@ -211,6 +211,10 @@ fn app_data_dir() -> Option<std::path::PathBuf> {
     skins::user_skins_dir().and_then(|d| d.parent().map(|p| p.to_path_buf()))
 }
 
+fn legacy_app_data_dir() -> Option<std::path::PathBuf> {
+    skins::legacy_user_skins_dir().and_then(|d| d.parent().map(|p| p.to_path_buf()))
+}
+
 fn sanitize_char_id(raw: &str) -> String {
     let trimmed = raw.trim().to_ascii_lowercase();
     if !trimmed.is_empty()
@@ -242,30 +246,48 @@ fn load_persisted_settings() -> PersistedSettings {
         }
     }
 
+    // One-time transparent migration from legacy `%APPDATA%/MechaSharkCompanion/settings.json`
+    if let Some(legacy_dir) = legacy_app_data_dir() {
+        let legacy_json = legacy_dir.join("settings.json");
+        if let Ok(raw) = std::fs::read_to_string(&legacy_json) {
+            if let Ok(mut parsed) = serde_json::from_str::<PersistedSettings>(&raw) {
+                parsed.lang = if parsed.lang.eq_ignore_ascii_case("ko") {
+                    "ko".to_string()
+                } else {
+                    "en".to_string()
+                };
+                parsed.character = sanitize_char_id(&parsed.character);
+                save_persisted_settings(&parsed);
+                return parsed;
+            }
+        }
+    }
+
     // One-time transparent migration from legacy individual `.txt` pref files
+    let pref_dir = legacy_app_data_dir().filter(|d| d.exists()).unwrap_or(dir);
     let mut s = PersistedSettings::default();
     let mut migrated = false;
-    if let Ok(raw) = std::fs::read_to_string(dir.join("all_desktops.txt")) {
+    if let Ok(raw) = std::fs::read_to_string(pref_dir.join("all_desktops.txt")) {
         s.all_desktops = matches!(raw.trim(), "1" | "true" | "yes");
         migrated = true;
     }
-    if let Ok(raw) = std::fs::read_to_string(dir.join("lang.txt")) {
+    if let Ok(raw) = std::fs::read_to_string(pref_dir.join("lang.txt")) {
         if raw.trim().eq_ignore_ascii_case("ko") {
             s.lang = "ko".to_string();
         }
         migrated = true;
     }
-    if let Ok(raw) = std::fs::read_to_string(dir.join("ambient_rim.txt")) {
+    if let Ok(raw) = std::fs::read_to_string(pref_dir.join("ambient_rim.txt")) {
         if !raw.trim().is_empty() {
             s.ambient_rim = !matches!(raw.trim(), "0" | "false" | "no");
         }
         migrated = true;
     }
-    if let Ok(raw) = std::fs::read_to_string(dir.join("audio_reactive.txt")) {
+    if let Ok(raw) = std::fs::read_to_string(pref_dir.join("audio_reactive.txt")) {
         s.audio_reactive = matches!(raw.trim(), "1" | "true" | "yes");
         migrated = true;
     }
-    if let Ok(raw) = std::fs::read_to_string(dir.join("character.txt")) {
+    if let Ok(raw) = std::fs::read_to_string(pref_dir.join("character.txt")) {
         s.character = sanitize_char_id(&raw);
         migrated = true;
     }
@@ -810,7 +832,8 @@ fn is_autostart_enabled() -> bool {
     let Ok(run) = hkcu.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run") else {
         return false;
     };
-    run.get_value::<String, _>("MechaSharkCompanion").is_ok()
+    run.get_value::<String, _>("AgentCompanion").is_ok()
+        || run.get_value::<String, _>("MechaSharkCompanion").is_ok()
 }
 
 #[cfg(windows)]
@@ -824,10 +847,12 @@ fn set_autostart_enabled(enable: bool) -> Result<String, String> {
     if enable {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let val = format!("\"{}\"", exe.to_string_lossy());
-        run.set_value("MechaSharkCompanion", &val)
+        run.set_value("AgentCompanion", &val)
             .map_err(|e| e.to_string())?;
+        let _ = run.delete_value("MechaSharkCompanion");
         Ok("enabled".to_string())
     } else {
+        let _ = run.delete_value("AgentCompanion");
         let _ = run.delete_value("MechaSharkCompanion");
         Ok("disabled".to_string())
     }
@@ -1048,7 +1073,7 @@ pub fn run() {
         append_app_log("lifecycle.log", "DUPLICATE INSTANCE blocked by single-instance mutex");
         return;
     };
-    append_app_log("lifecycle.log", "START Mecha-Shark Companion");
+    append_app_log("lifecycle.log", "START Agent Companion");
     let hub = StateHub::new();
     let init_settings = load_persisted_settings();
     let move_unlocked = Arc::new(AtomicBool::new(false));
@@ -1358,9 +1383,9 @@ pub fn run() {
             let tray_icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))
                 .expect("valid tray PNG");
 
-            TrayIconBuilder::with_id("mecha-shark-tray")
+            TrayIconBuilder::with_id("agent-companion-tray")
                 .icon(tray_icon)
-                .tooltip("Mecha-Shark Companion")
+                .tooltip("Agent Companion")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
@@ -1590,7 +1615,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building Mecha-Shark Companion");
+        .expect("error while building Agent Companion");
 
     app.run(move |_app_handle, event| match event {
         tauri::RunEvent::ExitRequested { api, code, .. } => {
