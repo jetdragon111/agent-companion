@@ -106,7 +106,9 @@ Key safety choices:
 | `SessionEnd` | `codex:hook:SessionEnd` | `idle` | Ends active Codex turn |
 
 ### 4.2 Rollout Session Watcher (`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`)
-Codex Desktop App and CLI continuously append structured JSONL records under `~/.codex/sessions/` (or `$CODEX_HOME/sessions/`). Even without hooks enabled, the tiered watcher tails active `rollout-*.jsonl` files incrementally by live byte offset (`File::open` handle metadata, so flushed appends are detected immediately on Windows NTFS even while Codex keeps the write handle open and cached `mtime` does not advance):
+Codex Desktop App and CLI continuously append structured JSONL records under `~/.codex/sessions/` (or `$CODEX_HOME/sessions/`). Even without hooks enabled, the tiered watcher tails active `rollout-*.jsonl` files incrementally by live byte offset (`File::open` handle metadata, so flushed appends are detected immediately on Windows NTFS even while Codex keeps the write handle open and cached `mtime` stays frozen at thread creation time).
+
+To stay immune to frozen NTFS `mtime` on long-lived threads, rollout files are sorted newest-first by timestamped filename (`rollout-YYYY-MM-DDTHH-MM-SS-...`): the top 6 newest threads are always seeded into `hot_paths` on startup (polled every `350ms` active / `1000ms` idle), and a `2.5s` scan checks live byte length across the top 30 newest threads (`10s` while resting):
 
 | Rollout Record (`type` / `payload.type`) | Companion State | Behavior |
 |---|---|---|
@@ -126,7 +128,7 @@ When Antigravity and Codex are both open at the same time, `StateHub` classifies
 
 1. **Active Takeover:** Any active state (`thinking`, `working`, `waiting`, `responding`, `error`) from either agent immediately claims ownership (`active_agent`) and refreshes `active_agent_updated_at`.
 2. **Active-Agent Protection:** While Agent A owns an active state (within a `180s` freshness window), passive events (`idle`, `done`, `SessionStart`, `SessionEnd`, `Interrupt`) from Agent B are ignored so a quiet or newly opened window in one tool never erases live work in the other.
-3. **Clean Release:** When the owning agent transitions to `idle` (or finishes `done -> idle`), ownership clears (`active_agent = None`). Manual HTTP API calls and auto-decay timers are never blocked.
+3. **Clean Release:** When the owning agent transitions to `idle` (or finishes `done -> idle`), ownership clears (`active_agent = None`) while `last_agent` is preserved in the `activeAgent` snapshot field (`"antigravity"` | `"codex"`) so the compact `Agy | Codex` badge on the collapsed `Agent State` HUD tab always shows which agent is currently active. Manual HTTP API calls and auto-decay timers are never blocked.
 4. **Zero Cross-Wake Overhead:** Codex hooks and rollout updates only set `codex_turn_active_until` for the JSONL watcher and never wake Antigravity's Windows UIA thread.
 
 ---

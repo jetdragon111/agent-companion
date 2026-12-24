@@ -119,7 +119,7 @@ Normal usage sits around 220 MB RAM. Frame rate throttles down automatically whi
 </details>
 
 <details>
-<summary><b>Can I use it without Antigravity?</b></summary>
+<summary><b>Can I use it without Antigravity or Codex?</b></summary>
 
 Yes. It runs standalone as a desktop companion out of the box. You can preview all 9 states anytime with keys <kbd>1</kbd>-<kbd>9</kbd>, or drive it from your own scripts through the local HTTP API.
 

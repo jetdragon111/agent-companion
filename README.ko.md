@@ -119,7 +119,7 @@
 </details>
 
 <details>
-<summary><b>Antigravity 없이도 쓸 수 있나요?</b></summary>
+<summary><b>Antigravity나 Codex 없이도 쓸 수 있나요?</b></summary>
 
 네, 별도 연동 없이 바탕화면 캐릭터 위젯으로 바로 쓸 수 있습니다. 키보드 <kbd>1</kbd>-<kbd>9</kbd>로 9가지 상태를 직접 확인할 수 있고, 로컬 HTTP API로 다른 도구나 스크립트와 연결하는 것도 가능합니다.
 

@@ -47,7 +47,7 @@ jobs:
             "==========================",
             "1. Extract this folder anywhere.",
             "2. Run Agent-Companion.exe.",
-            "3. Right-click the system tray icon for language, skins, camera, SFX, window move, or Antigravity hooks.",
+            "3. Right-click the system tray icon for language, skins, camera, SFX, window move, or agent hooks (Antigravity / Codex).",
             "4. Hold Shift + Drag (or Alt + Drag) on the character to move the window."
           )
 
