@@ -127,7 +127,13 @@
       <div class="accordion-card">
         <details class="acc-item" id="secStateDebug">
           <summary class="acc-head">
-            <span data-i18n="secState">Agent State</span>
+            <span class="acc-head-left">
+              <span data-i18n="secState">Agent State</span>
+              <span class="agent-mini-bar" id="agentSourceBar" role="group" aria-label="Active Agent">
+                <span class="agent-mini-pill active" id="btnAgentAgy" data-agent="antigravity" role="button" tabindex="0" aria-pressed="true" title="Antigravity (auto-switches on activity)">Agy</span>
+                <span class="agent-mini-pill" id="btnAgentCodex" data-agent="codex" role="button" tabindex="0" aria-pressed="false" title="Codex (auto-switches on activity)">Codex</span>
+              </span>
+            </span>
             <span class="acc-right" id="accStateRight" title="LOCAL · -- fps">
               <span class="status-dot-flat" id="accStateDot"></span>
               <span id="accStateLabel">Idle</span>
@@ -135,16 +141,6 @@
             </span>
           </summary>
           <div class="acc-body">
-            <div class="agent-source-bar" id="agentSourceBar" role="group" aria-label="Active Agent">
-              <button type="button" class="agent-pill" id="btnAgentAgy" data-agent="antigravity" aria-pressed="false" title="Antigravity (auto-switches on activity)">
-                <span class="agent-dot" aria-hidden="true"></span>
-                <span>Agy</span>
-              </button>
-              <button type="button" class="agent-pill" id="btnAgentCodex" data-agent="codex" aria-pressed="false" title="Codex (auto-switches on activity)">
-                <span class="agent-dot" aria-hidden="true"></span>
-                <span>Codex</span>
-              </button>
-            </div>
             <div class="acc-subbar">
               <span class="sub-hint" data-i18n="subHintState">Preview states (keys 1-9)</span>
               <button class="ghost-btn" id="btnBlink" data-i18n="btnBlink">Blink</button>
@@ -1337,8 +1333,17 @@
       }
 
       for (const btn of [btnAgentAgy, btnAgentCodex]) {
-        btn?.addEventListener("click", () => {
+        btn?.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
           syncActiveAgentUi(btn.dataset.agent, rig.stateName);
+        });
+        btn?.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            syncActiveAgentUi(btn.dataset.agent, rig.stateName);
+          }
         });
       }
 

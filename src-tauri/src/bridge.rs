@@ -4,7 +4,9 @@ use crate::WakeSignal;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -268,6 +270,13 @@ fn find_codex_rollout_files(sessions_root: &Path) -> Vec<PathBuf> {
     if sessions_root.is_dir() {
         walk_codex_rollouts(sessions_root, 0, &mut out);
     }
+    // Filenames are `rollout-YYYY-MM-DDTHH-MM-SS-<id>.jsonl`; reverse-sorting by filename
+    // places the newest threads first even when Windows NTFS freezes `mtime` on open handles.
+    out.sort_by(|a, b| {
+        let fa = a.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let fb = b.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        fb.cmp(fa)
+    });
     out
 }
 
@@ -2729,6 +2738,8 @@ fn poll_codex_rollouts_tiered(
     do_full_scan: bool,
 ) -> CodexPollResult {
     const HOT_WINDOW_SEC: f64 = 600.0;
+    const ALWAYS_HOT_TOP_N: usize = 6;
+    const FULL_SCAN_LIVE_CHECK_TOP_N: usize = 30;
 
     let now = now_secs();
     let active_hint = hint.filter(|h| h.is_file());
@@ -2738,6 +2749,8 @@ fn poll_codex_rollouts_tiered(
         }
     }
 
+    // `find_codex_rollout_files` returns files sorted newest-first by timestamped filename,
+    // independent of Windows NTFS `mtime` caching on long-lived open handles.
     let scan_list: Vec<PathBuf> = if !initial_seeded || do_full_scan {
         find_codex_rollout_files(root)
     } else {
@@ -2750,7 +2763,7 @@ fn poll_codex_rollouts_tiered(
         refreshed_hot.push(h.clone());
     }
 
-    for path in scan_list {
+    for (idx, path) in scan_list.into_iter().enumerate() {
         let Ok(meta) = fs::metadata(&path) else { continue };
         let Ok(mt_sys) = meta.modified() else { continue };
         let Ok(mt_dur) = mt_sys.duration_since(UNIX_EPOCH) else { continue };
@@ -2758,31 +2771,39 @@ fn poll_codex_rollouts_tiered(
 
         let prev_mt = mtimes.get(&path).copied();
         let prev_off = offsets.get(&path).copied();
+        let is_top_hot = (do_full_scan || !initial_seeded) && idx < ALWAYS_HOT_TOP_N;
+        let is_top_live = (do_full_scan || !initial_seeded) && idx < FULL_SCAN_LIVE_CHECK_TOP_N;
         let is_already_hot = hot_paths.iter().any(|p| p == &path) || active_hint.as_ref() == Some(&path);
-        let is_recent_mt = (now - mt) <= HOT_WINDOW_SEC;
+        let is_recent_activity = (now - mt) <= HOT_WINDOW_SEC
+            || prev_mt.map(|pm| (now - pm) <= HOT_WINDOW_SEC).unwrap_or(false);
 
-        // Keep hot paths alive using either NTFS mtime OR recent live byte-growth timestamp
         if (do_full_scan || !initial_seeded)
-            && (is_recent_mt || prev_mt.map(|pm| (now - pm) <= HOT_WINDOW_SEC).unwrap_or(false))
+            && (is_top_hot || is_recent_activity)
             && !refreshed_hot.iter().any(|p| p == &path)
         {
             refreshed_hot.push(path.clone());
         }
 
         if prev_off.is_none() && !initial_seeded {
-            let init_len = if is_recent_mt {
+            // Seed top recent threads with true open-handle live byte length (immune to NTFS caching)
+            let init_len = if is_top_live || is_recent_activity {
                 live_file_len(&path).unwrap_or_else(|| meta.len())
             } else {
                 meta.len()
             };
-            mtimes.insert(path.clone(), mt);
+            mtimes.insert(path.clone(), if is_top_hot { now } else { mt });
             offsets.insert(path, init_len);
             continue;
         }
 
-        // On Windows NTFS, open append handles keep `fs::metadata().modified()` cached while
-        // `File::open()?.metadata()?.len()` immediately reflects newly flushed bytes.
-        let need_live_check = prev_off.is_none() || is_already_hot || is_recent_mt || prev_mt.map(|pm| mt > pm + 0.005).unwrap_or(true);
+        // Always check true live handle byte length for hot files, top-N newest threads,
+        // newly created files, or any file whose NTFS metadata mtime/len moved.
+        let need_live_check = prev_off.is_none()
+            || is_already_hot
+            || is_top_live
+            || is_recent_activity
+            || prev_mt.map(|pm| mt > pm + 0.005).unwrap_or(true)
+            || prev_off.map(|po| meta.len() != po).unwrap_or(true);
         if !need_live_check {
             continue;
         }
@@ -3299,12 +3320,12 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
             if let Some(codex_root) = codex_sessions_root_dir() {
                 if codex_root.is_dir() {
                     let codex_hint = hub.active_codex_transcript_hint();
+                    // Discover new Codex threads quickly (2.5s active/idle, 10s resting)
+                    // because Windows NTFS freezes `mtime` on long-lived rollout handles.
                     let full_interval = if is_resting {
                         RESTING_FULL_SCAN_INTERVAL
-                    } else if codex_hot_paths.is_empty() {
-                        EMPTY_HOT_SCAN_INTERVAL
                     } else {
-                        FULL_SCAN_INTERVAL
+                        Duration::from_millis(2500)
                     };
                     let do_full_scan =
                         !codex_initial_seeded || codex_last_full_scan.elapsed() >= full_interval;
@@ -4221,6 +4242,60 @@ mod tests {
         let p4 = poll_codex_rollouts_tiered(&tmp, p3.mtimes, p3.offsets, p3.seen_keys, p3.hot_paths, None, true, false);
         assert_eq!(p4.events.len(), 1);
         assert!(matches!(p4.events[0].1, CodexEvent::FinalReply { .. }));
+
+        drop(writer);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn codex_watcher_detects_appends_to_preexisting_thread_even_when_launched_mid_session() {
+        use std::io::Write as _;
+
+        let tmp = std::env::temp_dir().join(format!("codex_preexisting_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let day_dir = tmp.join("2026").join("12").join("25");
+        fs::create_dir_all(&day_dir).unwrap();
+        let file = day_dir.join("rollout-2026-12-25T01-21-47-existing.jsonl");
+
+        // Pre-existing rollout already on disk before Agent Companion starts
+        let mut writer = fs::OpenOptions::new().create(true).write(true).open(&file).unwrap();
+        writeln!(writer, r#"{{"timestamp":"2026-12-25T01:21:47Z","ordinal":1,"type":"event_msg","payload":{{"type":"task_complete","turn_id":"t0","last_agent_message":"이전 턴 완료."}}}}"#).unwrap();
+        writer.flush().unwrap();
+
+        // Initial seed must put newest thread into hot_paths without emitting historical turn
+        let p0 = poll_codex_rollouts_tiered(
+            &tmp,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            Vec::new(),
+            None,
+            false,
+            true,
+        );
+        assert!(p0.events.is_empty());
+        assert!(p0.hot_paths.contains(&file), "newest pre-existing thread must be seeded into hot_paths");
+
+        // Simulate stale mtime (>30 min old) in map to mimic Windows NTFS frozen mtime on an open handle
+        let mut stale_mtimes = p0.mtimes;
+        stale_mtimes.insert(file.clone(), now_secs() - 1800.0);
+
+        // User starts a new turn in the same open thread
+        writeln!(writer, r#"{{"timestamp":"2026-12-25T01:40:00Z","ordinal":2,"type":"event_msg","payload":{{"type":"task_started","turn_id":"t1"}}}}"#).unwrap();
+        writer.flush().unwrap();
+
+        let p1 = poll_codex_rollouts_tiered(
+            &tmp,
+            stale_mtimes,
+            p0.offsets,
+            p0.seen_keys,
+            p0.hot_paths,
+            None,
+            true,
+            true,
+        );
+        assert_eq!(p1.events.len(), 1, "must detect append on top-N thread even with frozen stale mtime");
+        assert!(matches!(p1.events[0].1, CodexEvent::UserPrompt { .. }));
 
         drop(writer);
         let _ = fs::remove_dir_all(&tmp);
