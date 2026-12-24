@@ -135,6 +135,16 @@
             </span>
           </summary>
           <div class="acc-body">
+            <div class="agent-source-bar" id="agentSourceBar" role="group" aria-label="Active Agent">
+              <button type="button" class="agent-pill" id="btnAgentAgy" data-agent="antigravity" aria-pressed="false" title="Antigravity (auto-switches on activity)">
+                <span class="agent-dot" aria-hidden="true"></span>
+                <span>Agy</span>
+              </button>
+              <button type="button" class="agent-pill" id="btnAgentCodex" data-agent="codex" aria-pressed="false" title="Codex (auto-switches on activity)">
+                <span class="agent-dot" aria-hidden="true"></span>
+                <span>Codex</span>
+              </button>
+            </div>
             <div class="acc-subbar">
               <span class="sub-hint" data-i18n="subHintState">Preview states (keys 1-9)</span>
               <button class="ghost-btn" id="btnBlink" data-i18n="btnBlink">Blink</button>
@@ -218,6 +228,16 @@
             </span>
           </summary>
           <div class="acc-body">
+            <div class="agent-source-bar" id="agentSourceBar" role="group" aria-label="Active Agent">
+              <button type="button" class="agent-pill" id="btnAgentAgy" data-agent="antigravity" aria-pressed="false" title="Antigravity (auto-switches on activity)">
+                <span class="agent-dot" aria-hidden="true"></span>
+                <span>Agy</span>
+              </button>
+              <button type="button" class="agent-pill" id="btnAgentCodex" data-agent="codex" aria-pressed="false" title="Codex (auto-switches on activity)">
+                <span class="agent-dot" aria-hidden="true"></span>
+                <span>Codex</span>
+              </button>
+            </div>
             <div class="acc-subbar">
               <span class="sub-hint" data-i18n="subHintRig">Fine-tune pose &amp; suit shader</span>
               <button class="ghost-btn" id="btnAutoReset" data-i18n="btnAutoReset">Auto Reset</button>
@@ -530,6 +550,8 @@
           secVariant: "Character Skin",
           secState: "Agent State",
           subHintState: "Preview states (keys 1-9)",
+          tipAgentAgy: "Antigravity (auto-switches on activity)",
+          tipAgentCodex: "Codex (auto-switches on activity)",
           btnBlink: "Blink",
           secDisplayPerf: "Backdrop & Performance",
           bgTransparent: "Transparent",
@@ -614,6 +636,8 @@
           secVariant: "캐릭터 스킨",
           secState: "에이전트 상태",
           subHintState: "상태 미리보기 (숫자 1-9)",
+          tipAgentAgy: "Antigravity (작업 시작 시 자동 전환)",
+          tipAgentCodex: "Codex (작업 시작 시 자동 전환)",
           btnBlink: "눈 깜빡임",
           secDisplayPerf: "배경 및 성능",
           bgTransparent: "투명 배경",
@@ -1268,12 +1292,71 @@
         camBtnMap.set(key, btn);
       }
 
+      const btnAgentAgy = document.getElementById("btnAgentAgy");
+      const btnAgentCodex = document.getElementById("btnAgentCodex");
+      let currentActiveAgent = "antigravity";
+
+      function inferAgentFromPayload(data) {
+        if (!data || typeof data !== "object") return null;
+        if (data.activeAgent === "antigravity" || data.activeAgent === "codex") {
+          return data.activeAgent;
+        }
+        const src = typeof data.source === "string" ? data.source : "";
+        if (src.startsWith("codex:")) return "codex";
+        if (src.startsWith("hook:") || src === "watcher" || src.startsWith("uia-")) {
+          return "antigravity";
+        }
+        return null;
+      }
+
+      function syncActiveAgentUi(agentId, stateKey = rig.stateName) {
+        if (agentId === "antigravity" || agentId === "codex") {
+          currentActiveAgent = agentId;
+        }
+        const isBusy =
+          stateKey === "thinking" ||
+          stateKey === "working" ||
+          stateKey === "waiting" ||
+          stateKey === "responding" ||
+          stateKey === "error";
+        const activeDotCol = isBusy
+          ? STATUS_COLORS[stateKey] || "var(--accent-active)"
+          : "var(--accent-active)";
+        for (const btn of [btnAgentAgy, btnAgentCodex]) {
+          if (!btn) continue;
+          const active = Boolean(currentActiveAgent && btn.dataset.agent === currentActiveAgent);
+          btn.classList.toggle("active", active);
+          btn.setAttribute("aria-pressed", active ? "true" : "false");
+          if (active) {
+            btn.style.setProperty("--agent-dot-color", activeDotCol);
+          } else {
+            btn.style.removeProperty("--agent-dot-color");
+          }
+        }
+        refreshStateStatusTooltip();
+      }
+
+      for (const btn of [btnAgentAgy, btnAgentCodex]) {
+        btn?.addEventListener("click", () => {
+          syncActiveAgentUi(btn.dataset.agent, rig.stateName);
+        });
+      }
+
       function refreshStateStatusTooltip() {
         if (!accStateRight) return;
         const modeTxt = bridgeConnected ? "LIVE" : "LOCAL";
-        accStateRight.title = currentStatusDetail
-          ? `${currentStatusDetail} · ${modeTxt} · ${currentFpsDisplay}`
-          : `${modeTxt} · ${currentFpsDisplay}`;
+        const agentTag =
+          currentActiveAgent === "codex"
+            ? "Codex"
+            : currentActiveAgent === "antigravity"
+            ? "Agy"
+            : "";
+        const parts = [];
+        if (agentTag) parts.push(agentTag);
+        if (currentStatusDetail) parts.push(currentStatusDetail);
+        parts.push(modeTxt);
+        parts.push(currentFpsDisplay);
+        accStateRight.title = parts.join(" · ");
       }
 
       function syncStateBadgeUi(key, detail = "") {
@@ -1284,7 +1367,7 @@
         accStateDot.style.background = col;
         accStateLabel.textContent = lbl;
         currentStatusDetail = detail || "";
-        refreshStateStatusTooltip();
+        syncActiveAgentUi(currentActiveAgent, key);
       }
 
       let syncUpdateUi = () => {};
@@ -1303,6 +1386,8 @@
         if (bannerText) bannerText.textContent = dict.moveBanner;
         if (btnThemeLight && dict.tipThemeLight) btnThemeLight.title = dict.tipThemeLight;
         if (btnThemeDark && dict.tipThemeDark) btnThemeDark.title = dict.tipThemeDark;
+        if (btnAgentAgy && dict.tipAgentAgy) btnAgentAgy.title = dict.tipAgentAgy;
+        if (btnAgentCodex && dict.tipAgentCodex) btnAgentCodex.title = dict.tipAgentCodex;
         for (const [k, btn] of stateBtnMap) {
           const lbl = btn.querySelector(".tile-label");
           if (lbl && dict.states[k]) lbl.textContent = dict.states[k];
@@ -2481,6 +2566,10 @@
         }
         if (typeof data.workSec === "number") {
           rig.syncServerWorkTime(data.workSec);
+        }
+        const detectedAgent = inferAgentFromPayload(data);
+        if (detectedAgent) {
+          syncActiveAgentUi(detectedAgent, data.state || rig.stateName);
         }
         if (data.state) {
           applyState(

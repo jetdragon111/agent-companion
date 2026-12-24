@@ -678,6 +678,12 @@ fn extract_codex_tool_name(event: &Value) -> String {
             if input_str.contains("tools.view_image") {
                 return "view_image".to_string();
             }
+            if input_str.contains("Get-Content") || input_str.contains("Get-ChildItem") {
+                return "read_file".to_string();
+            }
+            if input_str.contains("Select-String") || input_str.contains("rg ") {
+                return "grep_search".to_string();
+            }
         }
     }
     raw.to_string()
@@ -837,9 +843,10 @@ fn map_codex_event(event: &Value) -> (Option<Value>, Value) {
             }
             (
                 Some(json!({
-                    "state": "thinking",
+                    "state": "working",
                     "source": "codex:hook:PostToolUse",
-                    "detail": format!("{tool_name} done"),
+                    "detail": tool_name,
+                    "bubble": tool_bubble(&tool_name),
                     "transcriptPath": transcript_path,
                     "ttl": 180.0,
                     "nextState": "idle"

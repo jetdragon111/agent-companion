@@ -106,7 +106,7 @@ Key safety choices:
 | `SessionEnd` | `codex:hook:SessionEnd` | `idle` | Ends active Codex turn |
 
 ### 4.2 Rollout Session Watcher (`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`)
-Codex Desktop App and CLI continuously append structured JSONL records under `~/.codex/sessions/` (or `$CODEX_HOME/sessions/`). Even without hooks enabled, the tiered watcher parses the tail of active `rollout-*.jsonl` files:
+Codex Desktop App and CLI continuously append structured JSONL records under `~/.codex/sessions/` (or `$CODEX_HOME/sessions/`). Even without hooks enabled, the tiered watcher tails active `rollout-*.jsonl` files incrementally by live byte offset (`File::open` handle metadata, so flushed appends are detected immediately on Windows NTFS even while Codex keeps the write handle open and cached `mtime` does not advance):
 
 | Rollout Record (`type` / `payload.type`) | Companion State | Behavior |
 |---|---|---|

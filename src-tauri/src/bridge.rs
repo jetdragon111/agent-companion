@@ -509,6 +509,8 @@ fn extract_latest_reply_info(
 pub struct WidgetStateSnapshot {
     pub state: String,
     pub source: String,
+    #[serde(rename = "activeAgent")]
+    pub active_agent: Option<String>,
     pub detail: String,
     pub bubble: String,
     pub bubbles: Vec<String>,
@@ -549,6 +551,14 @@ impl AgentKind {
             AgentKind::Manual
         }
     }
+
+    pub fn as_id(self) -> Option<&'static str> {
+        match self {
+            AgentKind::Antigravity => Some("antigravity"),
+            AgentKind::Codex => Some("codex"),
+            AgentKind::Manual => None,
+        }
+    }
 }
 
 fn is_active_agent_state(state: &str) -> bool {
@@ -573,6 +583,7 @@ struct InnerState {
     turn_start_reply_key: Option<String>,
     reply_cursor_seeded: bool,
     active_agent: Option<AgentKind>,
+    last_agent: Option<AgentKind>,
     active_agent_updated_at: f64,
     codex_turn_active_until: f64,
     turn_active: bool,
@@ -621,6 +632,7 @@ impl StateHub {
                 turn_start_reply_key: None,
                 reply_cursor_seeded: false,
                 active_agent: None,
+                last_agent: None,
                 active_agent_updated_at: 0.0,
                 codex_turn_active_until: 0.0,
                 turn_active: false,
@@ -636,6 +648,7 @@ impl StateHub {
                 current: WidgetStateSnapshot {
                     state: "idle".to_string(),
                     source: "init".to_string(),
+                    active_agent: None,
                     detail: String::new(),
                     bubble: String::new(),
                     bubbles: Vec::new(),
@@ -888,10 +901,36 @@ impl StateHub {
             let mut g = self.lock_inner();
             let now = now_secs();
             Self::advance_work_clock(&mut g, now, Some(state));
+            let incoming = AgentKind::from_source(source);
+            match incoming {
+                AgentKind::Antigravity | AgentKind::Codex => {
+                    if is_active_agent_state(state) {
+                        g.active_agent = Some(incoming);
+                        g.last_agent = Some(incoming);
+                        g.active_agent_updated_at = now;
+                    } else if state == "idle" && g.active_agent == Some(incoming) {
+                        g.active_agent = None;
+                        g.last_agent = Some(incoming);
+                    } else if g.last_agent.is_none() {
+                        g.last_agent = Some(incoming);
+                    }
+                }
+                AgentKind::Manual => {
+                    if matches!(state, "idle" | "drowsy" | "sleeping") {
+                        g.active_agent = None;
+                    }
+                }
+            }
+            let reported_agent = g
+                .active_agent
+                .or(g.last_agent)
+                .and_then(|k| k.as_id())
+                .map(|s| s.to_string());
             g.seq += 1;
             let snap = WidgetStateSnapshot {
                 state: state.to_string(),
                 source: source.to_string(),
+                active_agent: reported_agent,
                 detail: detail.to_string(),
                 bubble: clean_bubble,
                 bubbles: clean_bubbles,
@@ -901,22 +940,6 @@ impl StateHub {
                 updated_at: now,
             };
             g.current = snap.clone();
-            match AgentKind::from_source(source) {
-                AgentKind::Antigravity | AgentKind::Codex => {
-                    let kind = AgentKind::from_source(source);
-                    if is_active_agent_state(state) {
-                        g.active_agent = Some(kind);
-                        g.active_agent_updated_at = now;
-                    } else if state == "idle" && g.active_agent == Some(kind) {
-                        g.active_agent = None;
-                    }
-                }
-                AgentKind::Manual => {
-                    if matches!(state, "idle" | "drowsy" | "sleeping") {
-                        g.active_agent = None;
-                    }
-                }
-            }
             self.state_code.store(encode_state_code(state), Ordering::Relaxed);
             snap
         };
@@ -2018,6 +2041,7 @@ fn poll_transcripts_tiered(
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 enum CodexEvent {
     UserPrompt {
         sig: String,
@@ -2077,6 +2101,50 @@ impl CodexEvent {
     }
 }
 
+/// Read true live byte length via an open handle (`GetFileInformationByHandle` on Windows),
+/// which reflects flushed append writes even when NTFS directory-entry `mtime` is still cached.
+fn live_file_len(path: &Path) -> Option<u64> {
+    File::open(path).ok()?.metadata().ok().map(|m| m.len())
+}
+
+/// Read newly appended complete newline-terminated UTF-8 text starting at `start_offset`.
+/// Returns `(chunk_text, next_offset)` where `next_offset` stops at the final `\n` so
+/// partially written lines are never truncated or skipped.
+fn read_appended_complete_lines(path: &Path, start_offset: u64, max_bytes: u64) -> Option<(String, u64)> {
+    let mut f = File::open(path).ok()?;
+    let size = f.metadata().ok()?.len();
+    if size == 0 {
+        return Some((String::new(), 0));
+    }
+    let effective_start = if size < start_offset { 0 } else { start_offset };
+    if size <= effective_start {
+        return Some((String::new(), effective_start));
+    }
+    let read_from = if size - effective_start > max_bytes {
+        size.saturating_sub(max_bytes)
+    } else {
+        effective_start
+    };
+    f.seek(SeekFrom::Start(read_from)).ok()?;
+    let mut buf = Vec::with_capacity((size - read_from) as usize);
+    f.read_to_end(&mut buf).ok()?;
+
+    // Advance offset only through the last complete newline so torn trailing lines wait for the next poll
+    let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else {
+        return Some((String::new(), effective_start));
+    };
+    let complete_len = last_nl + 1;
+    let next_offset = read_from + complete_len as u64;
+    let mut slice = &buf[..complete_len];
+    // If we jumped into the middle of a large burst, drop the first partial line
+    if read_from > effective_start {
+        if let Some(first_nl) = slice.iter().position(|&b| b == b'\n') {
+            slice = &slice[first_nl + 1..];
+        }
+    }
+    Some((String::from_utf8_lossy(slice).into_owned(), next_offset))
+}
+
 fn infer_codex_exec_tool(name: &str, input: Option<&Value>) -> String {
     if name != "exec" {
         return name.to_string();
@@ -2090,6 +2158,12 @@ fn infer_codex_exec_tool(name: &str, input: Option<&Value>) -> String {
         }
         if raw.contains("tools.view_image") {
             return "view_image".to_string();
+        }
+        if raw.contains("Get-Content") || raw.contains("Get-ChildItem") {
+            return "read_file".to_string();
+        }
+        if raw.contains("Select-String") || raw.contains("rg ") {
+            return "grep_search".to_string();
         }
         if raw.contains("tools.exec_command") {
             return "exec_command".to_string();
@@ -2115,6 +2189,7 @@ fn extract_codex_question(args_val: Option<&Value>) -> Option<String> {
     extract_reply_sentences(q, 1, 90).into_iter().next()
 }
 
+#[cfg(test)]
 fn read_latest_codex_event(path: &Path) -> Option<CodexEvent> {
     let raw = read_tail_utf8(path, 262_144)?;
     let norm_path = normalize_transcript_key_path(path);
@@ -2356,8 +2431,286 @@ fn read_latest_codex_event(path: &Path) -> Option<CodexEvent> {
     None
 }
 
+fn parse_codex_delta_event(path: &Path, chunk: &str) -> Option<CodexEvent> {
+    let norm_path = normalize_transcript_key_path(path);
+    let mut final_reply: Option<CodexEvent> = None;
+    let mut aborted: Option<CodexEvent> = None;
+    let mut waiting: Option<CodexEvent> = None;
+    let mut tool_error: Option<CodexEvent> = None;
+    let mut commentary: Option<CodexEvent> = None;
+    let mut tool_activity: Option<CodexEvent> = None;
+    let mut reasoning: Option<CodexEvent> = None;
+    let mut user_prompt: Option<CodexEvent> = None;
+
+    let mut waiting_call_id: Option<String> = None;
+
+    for line in chunk.lines() {
+        let ln = line.trim();
+        if ln.is_empty() {
+            continue;
+        }
+        let Ok(obj) = serde_json::from_str::<Value>(ln) else {
+            continue;
+        };
+        let typ = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let ts = obj.get("timestamp").and_then(|v| v.as_str()).unwrap_or("");
+        let ord = obj
+            .get("ordinal")
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+
+        if matches!(typ, "token_usage_record" | "turn_context" | "world_state" | "session_meta") {
+            continue;
+        }
+
+        if typ == "event_msg" {
+            let Some(payload) = obj.get("payload") else { continue };
+            let ptype = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if matches!(ptype, "token_count" | "thread_settings_applied") {
+                continue;
+            }
+            if matches!(ptype, "task_complete" | "turn_complete" | "turn_completed") {
+                let text = payload
+                    .get("last_agent_message")
+                    .or_else(|| payload.get("last_assistant_message"))
+                    .or_else(|| payload.get("message"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let turn_id = payload.get("turn_id").and_then(|v| v.as_str()).unwrap_or("");
+                let head: String = text.chars().take(28).collect();
+                let reply_key = format!("{norm_path}#codex:{turn_id}:{head}");
+                final_reply = Some(CodexEvent::FinalReply {
+                    reply_key,
+                    text,
+                    sig: format!("codex|complete|{ord}|{turn_id}|{ts}"),
+                });
+                continue;
+            }
+            if matches!(ptype, "turn_aborted" | "task_aborted" | "error") {
+                let reason = payload
+                    .get("reason")
+                    .or_else(|| payload.get("message"))
+                    .or_else(|| payload.get("error"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(ptype);
+                let lower = reason.to_ascii_lowercase();
+                let is_error = ptype == "error"
+                    || !(lower.contains("interrupt") || lower.contains("cancel") || lower.contains("abort"));
+                aborted = Some(CodexEvent::Aborted {
+                    is_error,
+                    detail: reason.chars().take(80).collect(),
+                    sig: format!("codex|abort|{ord}|{ts}"),
+                });
+                continue;
+            }
+            if ptype == "task_started" || ptype == "user_message" {
+                let turn_id = payload.get("turn_id").and_then(|v| v.as_str()).unwrap_or("");
+                user_prompt = Some(CodexEvent::UserPrompt {
+                    sig: format!("codex|start|{ord}|{turn_id}|{ts}"),
+                });
+                continue;
+            }
+            if ptype == "item_completed" {
+                let Some(item) = payload.get("item") else { continue };
+                let itype = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                let turn_id = payload.get("turn_id").and_then(|v| v.as_str()).unwrap_or("");
+                let item_id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                match itype {
+                    "UserMessage" => {
+                        user_prompt = Some(CodexEvent::UserPrompt {
+                            sig: format!("codex|user|{ord}|{item_id}|{ts}"),
+                        });
+                    }
+                    "Reasoning" => {
+                        reasoning = Some(CodexEvent::Thinking {
+                            detail: "codex reasoning".to_string(),
+                            sig: format!("codex|reason|{ord}|{item_id}|{ts}"),
+                        });
+                    }
+                    "AgentMessage" => {
+                        let phase = item.get("phase").and_then(|v| v.as_str()).unwrap_or("");
+                        let text = extract_codex_content_text(item.get("content"));
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let head: String = text.chars().take(28).collect();
+                        let reply_key = format!("{norm_path}#codex:{turn_id}:{item_id}:{head}");
+                        if phase == "commentary" {
+                            commentary = Some(CodexEvent::Commentary {
+                                reply_key,
+                                text,
+                                sig: format!("codex|commentary|{ord}|{item_id}|{ts}"),
+                            });
+                        } else {
+                            final_reply = Some(CodexEvent::FinalReply {
+                                reply_key,
+                                text,
+                                sig: format!("codex|final|{ord}|{item_id}|{ts}"),
+                            });
+                        }
+                    }
+                    "CommandExecution" | "Extension" | "FileChange" | "McpToolCall" => {
+                        let tool_name = match itype {
+                            "CommandExecution" => {
+                                let cmd_str = item
+                                    .get("command")
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_default();
+                                if cmd_str.contains("Get-Content") || cmd_str.contains("Get-ChildItem") {
+                                    "read_file".to_string()
+                                } else if cmd_str.contains("Select-String") || cmd_str.contains("rg ") {
+                                    "grep_search".to_string()
+                                } else {
+                                    "exec_command".to_string()
+                                }
+                            }
+                            "FileChange" => "apply_patch".to_string(),
+                            "Extension" => item
+                                .get("kind")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("extension")
+                                .to_string(),
+                            _ => item
+                                .get("tool")
+                                .or_else(|| item.get("name"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("tool")
+                                .to_string(),
+                        };
+                        let failed = item
+                            .get("status")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.eq_ignore_ascii_case("failed") || s.eq_ignore_ascii_case("error"))
+                            .unwrap_or(false)
+                            || item
+                                .get("exit_code")
+                                .and_then(|v| v.as_i64())
+                                .map(|c| c != 0)
+                                .unwrap_or(false);
+                        if failed {
+                            tool_error = Some(CodexEvent::ToolError {
+                                detail: format!("{tool_name} error"),
+                                tool_name,
+                                sig: format!("codex|err|{ord}|{item_id}|{ts}"),
+                            });
+                        } else {
+                            tool_activity = Some(CodexEvent::ToolRunning {
+                                tool_name,
+                                sig: format!("codex|tool|{ord}|{item_id}|{ts}"),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+
+        if typ == "response_item" {
+            let Some(payload) = obj.get("payload") else { continue };
+            let ptype = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            match ptype {
+                "custom_tool_call_output" | "function_call_output" => {
+                    if let Some(cid) = payload.get("call_id").and_then(|v| v.as_str()) {
+                        if waiting_call_id.as_deref() == Some(cid) {
+                            waiting = None;
+                            waiting_call_id = None;
+                        }
+                    }
+                }
+                "custom_tool_call" | "function_call" => {
+                    let raw_name = payload
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("tool");
+                    let tool_name = infer_codex_exec_tool(
+                        raw_name,
+                        payload.get("input").or_else(|| payload.get("arguments")),
+                    );
+                    let cid = payload.get("call_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if matches!(
+                        tool_name.as_str(),
+                        "request_user_input_async" | "message_user" | "request_permissions"
+                    ) {
+                        let question = extract_codex_question(
+                            payload.get("arguments").or_else(|| payload.get("input")),
+                        );
+                        waiting_call_id = if cid.is_empty() { None } else { Some(cid.to_string()) };
+                        waiting = Some(CodexEvent::WaitingInput {
+                            tool_name,
+                            question,
+                            sig: format!("codex|wait|{ord}|{cid}|{ts}"),
+                        });
+                    } else {
+                        tool_activity = Some(CodexEvent::ToolRunning {
+                            tool_name,
+                            sig: format!("codex|run|{ord}|{cid}|{ts}"),
+                        });
+                    }
+                }
+                "reasoning" => {
+                    let rid = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    reasoning = Some(CodexEvent::Thinking {
+                        detail: "codex reasoning".to_string(),
+                        sig: format!("codex|reasoning|{ord}|{rid}|{ts}"),
+                    });
+                }
+                "message" => {
+                    let role = payload.get("role").and_then(|v| v.as_str()).unwrap_or("");
+                    let phase = payload.get("phase").and_then(|v| v.as_str()).unwrap_or("");
+                    let msg_id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let text = extract_codex_content_text(payload.get("content"));
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if role == "assistant" {
+                        let head: String = text.chars().take(28).collect();
+                        let reply_key = format!("{norm_path}#codex:{msg_id}:{head}");
+                        if phase == "commentary" {
+                            if commentary.is_none() {
+                                commentary = Some(CodexEvent::Commentary {
+                                    reply_key,
+                                    text,
+                                    sig: format!("codex|msg_commentary|{ord}|{msg_id}|{ts}"),
+                                });
+                            }
+                        } else if phase == "final_answer" || phase == "final" {
+                            if final_reply.is_none() {
+                                final_reply = Some(CodexEvent::FinalReply {
+                                    reply_key,
+                                    text,
+                                    sig: format!("codex|msg_final|{ord}|{msg_id}|{ts}"),
+                                });
+                            }
+                        }
+                    } else if role == "user" && !text.trim_start().starts_with("<environment_context>") {
+                        user_prompt = Some(CodexEvent::UserPrompt {
+                            sig: format!("codex|msg_user|{ord}|{msg_id}|{ts}"),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Prioritize meaningful state milestones within a single poll delta so fast tools (<350ms)
+    // and mid-turn commentary are never masked by follow-up bookkeeping lines.
+    final_reply
+        .or(aborted)
+        .or(waiting)
+        .or(tool_error)
+        .or(commentary)
+        .or(tool_activity)
+        .or(reasoning)
+        .or(user_prompt)
+}
+
 struct CodexPollResult {
     mtimes: HashMap<PathBuf, f64>,
+    offsets: HashMap<PathBuf, u64>,
     seen_keys: HashMap<PathBuf, String>,
     hot_paths: Vec<PathBuf>,
     initial_seeded: bool,
@@ -2368,6 +2721,7 @@ struct CodexPollResult {
 fn poll_codex_rollouts_tiered(
     root: &Path,
     mut mtimes: HashMap<PathBuf, f64>,
+    mut offsets: HashMap<PathBuf, u64>,
     mut seen_keys: HashMap<PathBuf, String>,
     mut hot_paths: Vec<PathBuf>,
     hint: Option<PathBuf>,
@@ -2375,7 +2729,6 @@ fn poll_codex_rollouts_tiered(
     do_full_scan: bool,
 ) -> CodexPollResult {
     const HOT_WINDOW_SEC: f64 = 600.0;
-    const SEED_PARSE_WINDOW_SEC: f64 = 180.0;
 
     let now = now_secs();
     let active_hint = hint.filter(|h| h.is_file());
@@ -2403,28 +2756,49 @@ fn poll_codex_rollouts_tiered(
         let Ok(mt_dur) = mt_sys.duration_since(UNIX_EPOCH) else { continue };
         let mt = mt_dur.as_secs_f64();
 
-        let is_hot = (now - mt) <= HOT_WINDOW_SEC;
-        if (do_full_scan || !initial_seeded) && is_hot && !refreshed_hot.iter().any(|p| p == &path) {
+        let prev_mt = mtimes.get(&path).copied();
+        let prev_off = offsets.get(&path).copied();
+        let is_already_hot = hot_paths.iter().any(|p| p == &path) || active_hint.as_ref() == Some(&path);
+        let is_recent_mt = (now - mt) <= HOT_WINDOW_SEC;
+
+        // Keep hot paths alive using either NTFS mtime OR recent live byte-growth timestamp
+        if (do_full_scan || !initial_seeded)
+            && (is_recent_mt || prev_mt.map(|pm| (now - pm) <= HOT_WINDOW_SEC).unwrap_or(false))
+            && !refreshed_hot.iter().any(|p| p == &path)
+        {
             refreshed_hot.push(path.clone());
         }
 
-        let prev = mtimes.get(&path).copied();
-        if prev.is_none() && !initial_seeded {
+        if prev_off.is_none() && !initial_seeded {
+            let init_len = if is_recent_mt {
+                live_file_len(&path).unwrap_or_else(|| meta.len())
+            } else {
+                meta.len()
+            };
             mtimes.insert(path.clone(), mt);
-            if (now - mt) <= SEED_PARSE_WINDOW_SEC {
-                if let Some(ev) = read_latest_codex_event(&path) {
-                    seen_keys.insert(path, ev.sig().to_string());
-                }
-            }
+            offsets.insert(path, init_len);
             continue;
         }
 
-        if let Some(pm) = prev {
-            if mt <= pm + 0.005 {
-                continue;
-            }
+        // On Windows NTFS, open append handles keep `fs::metadata().modified()` cached while
+        // `File::open()?.metadata()?.len()` immediately reflects newly flushed bytes.
+        let need_live_check = prev_off.is_none() || is_already_hot || is_recent_mt || prev_mt.map(|pm| mt > pm + 0.005).unwrap_or(true);
+        if !need_live_check {
+            continue;
         }
-        mtimes.insert(path.clone(), mt);
+        let Some(cur_len) = live_file_len(&path) else {
+            continue;
+        };
+        let start_off = prev_off.unwrap_or(0);
+        if prev_off.is_some() && cur_len == start_off {
+            continue;
+        }
+
+        let Some((chunk, next_off)) = read_appended_complete_lines(&path, start_off, 262_144) else {
+            continue;
+        };
+        offsets.insert(path.clone(), next_off);
+        mtimes.insert(path.clone(), now.max(mt));
         if !hot_paths.iter().any(|p| p == &path) {
             hot_paths.push(path.clone());
         }
@@ -2432,7 +2806,10 @@ fn poll_codex_rollouts_tiered(
             refreshed_hot.push(path.clone());
         }
 
-        let Some(ev) = read_latest_codex_event(&path) else {
+        if chunk.trim().is_empty() {
+            continue;
+        }
+        let Some(ev) = parse_codex_delta_event(&path, &chunk) else {
             continue;
         };
         let sig = ev.sig().to_string();
@@ -2457,6 +2834,7 @@ fn poll_codex_rollouts_tiered(
 
     CodexPollResult {
         mtimes,
+        offsets,
         seen_keys,
         hot_paths,
         initial_seeded: true,
@@ -2547,6 +2925,17 @@ fn dispatch_codex_watcher_event(hub: &Arc<StateHub>, path: &Path, ev: CodexEvent
             hub.mark_codex_turn_activity(true);
             if hub.is_preserving_recent_tool_error() {
                 return;
+            }
+            // Let a just-emitted Codex commentary bubble play briefly (~1.3s) before switching to working
+            {
+                let cur = hub.snapshot();
+                if cur.state == "responding"
+                    && cur.source == "codex:watcher"
+                    && cur.detail == "commentary"
+                    && (now_secs() - cur.updated_at) < 1.3
+                {
+                    return;
+                }
             }
             let tool_bub = tool_bubble(&tool_name);
             let _ = hub.set_state(
@@ -2659,6 +3048,7 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
         let mut last_full_scan = Instant::now() - FULL_SCAN_INTERVAL;
 
         let mut codex_mtimes: HashMap<PathBuf, f64> = HashMap::new();
+        let mut codex_offsets: HashMap<PathBuf, u64> = HashMap::new();
         let mut codex_seen_keys: HashMap<PathBuf, String> = HashMap::new();
         let mut codex_hot_paths: Vec<PathBuf> = Vec::new();
         let mut codex_initial_seeded = false;
@@ -2921,6 +3311,7 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
 
                     if do_full_scan || !codex_hot_paths.is_empty() || codex_hint.is_some() {
                         let cur_mtimes = std::mem::take(&mut codex_mtimes);
+                        let cur_offsets = std::mem::take(&mut codex_offsets);
                         let cur_seen = std::mem::take(&mut codex_seen_keys);
                         let cur_hot = std::mem::take(&mut codex_hot_paths);
 
@@ -2928,6 +3319,7 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                             poll_codex_rollouts_tiered(
                                 &codex_root,
                                 cur_mtimes,
+                                cur_offsets,
                                 cur_seen,
                                 cur_hot,
                                 codex_hint,
@@ -2939,6 +3331,7 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
 
                         if let Ok(poll) = res {
                             codex_mtimes = poll.mtimes;
+                            codex_offsets = poll.offsets;
                             codex_seen_keys = poll.seen_keys;
                             codex_hot_paths = poll.hot_paths;
                             codex_initial_seeded = poll.initial_seeded;
@@ -3760,10 +4153,76 @@ mod tests {
         assert_eq!(snap_after_agy_idle.state, "thinking");
         assert_eq!(snap_after_agy_idle.source, "codex:hook:UserPromptSubmit");
 
-        // 5. Codex itself transitions to idle -> clears ownership cleanly
+        // 5. Codex itself transitions to idle -> clears ownership cleanly while retaining last activeAgent
         let snap_codex_done = hub
             .set_state("idle", "codex:hook:Interrupt", "codex interrupted", None, None, "idle", "", Vec::new())
             .unwrap();
         assert_eq!(snap_codex_done.state, "idle");
+        assert_eq!(snap_codex_done.active_agent.as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn codex_incremental_poller_tracks_open_handle_appends_even_without_mtime_change() {
+        use std::io::Write as _;
+
+        let tmp = std::env::temp_dir().join(format!("codex_open_handle_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let day_dir = tmp.join("2026").join("12").join("25");
+        fs::create_dir_all(&day_dir).unwrap();
+        let file = day_dir.join("rollout-2026-12-25T01-21-47-live.jsonl");
+
+        // 0. Seed empty sessions tree
+        let p0 = poll_codex_rollouts_tiered(
+            &tmp,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            Vec::new(),
+            None,
+            false,
+            true,
+        );
+        assert!(p0.events.is_empty());
+
+        // 1. Keep a single write handle open across the entire turn (just like Codex Desktop App)
+        let mut writer = fs::OpenOptions::new().create(true).write(true).open(&file).unwrap();
+        writeln!(writer, r#"{{"timestamp":"2026-12-25T01:21:47Z","ordinal":1,"type":"event_msg","payload":{{"type":"task_started","turn_id":"t1"}}}}"#).unwrap();
+        writer.flush().unwrap();
+
+        let p1 = poll_codex_rollouts_tiered(&tmp, p0.mtimes, p0.offsets, p0.seen_keys, p0.hot_paths, None, true, true);
+        assert_eq!(p1.events.len(), 1);
+        assert!(matches!(p1.events[0].1, CodexEvent::UserPrompt { .. }));
+
+        // 2. Append commentary on the SAME open handle -> must detect immediately on hot-only poll
+        writeln!(writer, r#"{{"timestamp":"2026-12-25T01:21:52Z","ordinal":2,"type":"event_msg","payload":{{"type":"item_completed","turn_id":"t1","item":{{"type":"AgentMessage","id":"m1","phase":"commentary","content":[{{"type":"Text","text":"파일을 확인하겠습니다."}}]}}}}}}"#).unwrap();
+        writer.flush().unwrap();
+
+        let p2 = poll_codex_rollouts_tiered(&tmp, p1.mtimes, p1.offsets, p1.seen_keys, p1.hot_paths, None, true, false);
+        assert_eq!(p2.events.len(), 1);
+        assert!(matches!(p2.events[0].1, CodexEvent::Commentary { .. }));
+
+        // 3. Append fast tool call + CommandExecution in the SAME burst -> must emit ToolRunning (working), NOT thinking
+        writeln!(writer, r#"{{"timestamp":"2026-12-25T01:21:54Z","ordinal":3,"type":"response_item","payload":{{"type":"custom_tool_call","call_id":"c1","name":"exec","input":"await tools.exec_command({{cmd:\"Get-Content README.md\"}});"}}}}"#).unwrap();
+        writeln!(writer, r#"{{"timestamp":"2026-12-25T01:21:55Z","ordinal":4,"type":"event_msg","payload":{{"type":"item_completed","turn_id":"t1","item":{{"type":"CommandExecution","id":"e1","command":["pwsh","-Command","Get-Content README.md"],"status":"completed","exit_code":0}}}}}}"#).unwrap();
+        writeln!(writer, r#"{{"timestamp":"2026-12-25T01:21:55Z","ordinal":5,"type":"response_item","payload":{{"type":"custom_tool_call_output","call_id":"c1","output":[]}}}}"#).unwrap();
+        writer.flush().unwrap();
+
+        let p3 = poll_codex_rollouts_tiered(&tmp, p2.mtimes, p2.offsets, p2.seen_keys, p2.hot_paths, None, true, false);
+        assert_eq!(p3.events.len(), 1);
+        match &p3.events[0].1 {
+            CodexEvent::ToolRunning { tool_name, .. } => assert_eq!(tool_name, "read_file"),
+            other => panic!("expected ToolRunning(read_file), got {other:?}"),
+        }
+
+        // 4. Append task_complete on the SAME open handle -> must emit FinalReply (responding -> done -> idle)
+        writeln!(writer, r#"{{"timestamp":"2026-12-25T01:23:58Z","ordinal":6,"type":"event_msg","payload":{{"type":"task_complete","turn_id":"t1","last_agent_message":"작업을 완료했습니다."}}}}"#).unwrap();
+        writer.flush().unwrap();
+
+        let p4 = poll_codex_rollouts_tiered(&tmp, p3.mtimes, p3.offsets, p3.seen_keys, p3.hot_paths, None, true, false);
+        assert_eq!(p4.events.len(), 1);
+        assert!(matches!(p4.events[0].1, CodexEvent::FinalReply { .. }));
+
+        drop(writer);
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
