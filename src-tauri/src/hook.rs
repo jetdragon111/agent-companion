@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const HOOK_KEY: &str = "agent-companion-status";
+const LEGACY_HOOK_KEY: &str = "mecha-shark-status";
 const CODEX_HOOK_ARG: &str = "--hook-codex";
 
 fn home_dir() -> Option<PathBuf> {
@@ -274,6 +275,7 @@ pub fn install_global_hook() -> Result<String, String> {
         "timeout": 5
     });
 
+    root.remove(LEGACY_HOOK_KEY);
     root.insert(
         HOOK_KEY.to_string(),
         json!({
@@ -319,7 +321,9 @@ pub fn uninstall_global_hook() -> Result<String, String> {
         .cloned()
         .unwrap_or_default();
 
-    if root.remove(HOOK_KEY).is_none() {
+    let removed_new = root.remove(HOOK_KEY).is_some();
+    let removed_legacy = root.remove(LEGACY_HOOK_KEY).is_some();
+    if !removed_new && !removed_legacy {
         return Ok("설치된 전역 훅이 없습니다.".to_string());
     }
 

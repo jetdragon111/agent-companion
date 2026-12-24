@@ -18,6 +18,7 @@ assets/qa_preview/
 *.bak
 
 # Local dev / agent docs & helper scripts
+.agents/
 AGENTS.md
 PLAN.md
 UI_GUIDELINES.md
