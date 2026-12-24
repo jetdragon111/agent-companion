@@ -2,7 +2,7 @@ use serde::Serialize;
 
 pub const RELEASES_LATEST_URL: &str =
     "https://github.com/jetdragon111/agent-companion/releases/latest";
-const ALLOWED_URL_PREFIX: &str = "https://github.com/jetdragon111/agent-companion/releases";
+const ALLOWED_TAG_PREFIX: &str = "https://github.com/jetdragon111/agent-companion/releases/tag/";
 const API_HOST: &str = "api.github.com";
 const API_PATH: &str = "/repos/jetdragon111/agent-companion/releases/latest";
 
@@ -20,20 +20,36 @@ pub fn current_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
-pub fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
+pub fn parse_semver(raw: &str) -> Option<(u32, u32, u32, bool)> {
     let clean = raw.trim().trim_start_matches(['v', 'V']);
-    let mut parts = clean.split('.');
+    let without_build = clean.split('+').next()?;
+    let (core, is_stable) = match without_build.split_once('-') {
+        Some((c, pre)) if !pre.is_empty() => (c, false),
+        Some(_) => return None,
+        None => (without_build, true),
+    };
+    let mut parts = core.split('.');
     let major: u32 = parts.next()?.parse().ok()?;
     let minor: u32 = parts.next()?.parse().ok()?;
-    let patch_raw = parts.next().unwrap_or("0");
-    let patch_num = patch_raw.split(['-', '+']).next().unwrap_or("0");
-    let patch: u32 = patch_num.parse().ok()?;
-    Some((major, minor, patch))
+    let patch: u32 = match parts.next() {
+        Some(p) => p.parse().ok()?,
+        None => 0,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch, is_stable))
 }
 
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
     match (parse_semver(current), parse_semver(latest)) {
-        (Some(c), Some(l)) => l > c,
+        (Some((cm, cn, cp, c_stable)), Some((lm, ln, lp, l_stable))) => {
+            // Never prompt stable users to install a prerelease tag
+            if c_stable && !l_stable {
+                return false;
+            }
+            (lm, ln, lp, l_stable) > (cm, cn, cp, c_stable)
+        }
         _ => false,
     }
 }
@@ -41,11 +57,21 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
 pub fn sanitize_release_url(candidate: Option<&str>) -> String {
     if let Some(raw) = candidate {
         let trimmed = raw.trim();
-        if trimmed.starts_with(ALLOWED_URL_PREFIX)
-            && trimmed.len() <= 240
-            && !trimmed.chars().any(|c| c.is_control() || c == '"' || c == ' ')
-        {
+        if trimmed == RELEASES_LATEST_URL {
             return trimmed.to_string();
+        }
+        if let Some(tag_part) = trimmed.strip_prefix(ALLOWED_TAG_PREFIX) {
+            if !tag_part.is_empty()
+                && trimmed.len() <= 240
+                && !tag_part.contains("..")
+                && !tag_part.contains('/')
+                && !tag_part.contains('\\')
+                && !tag_part.contains('?')
+                && !tag_part.contains('#')
+                && !trimmed.chars().any(|c| c.is_control() || c == '"' || c.is_whitespace())
+            {
+                return trimmed.to_string();
+            }
         }
     }
     RELEASES_LATEST_URL.to_string()
@@ -150,6 +176,7 @@ fn fetch_latest_release_json() -> Result<String, String> {
 
         const MAX_BYTES: usize = 128 * 1024;
         let mut body = Vec::new();
+        let mut buf = [0u8; 16 * 1024];
         loop {
             let mut avail: u32 = 0;
             WinHttpQueryDataAvailable(request.0, &mut avail)
@@ -157,11 +184,10 @@ fn fetch_latest_release_json() -> Result<String, String> {
             if avail == 0 {
                 break;
             }
-            let chunk_size = (avail as usize).min(16 * 1024);
+            let chunk_size = (avail as usize).min(buf.len());
             if body.len() + chunk_size > MAX_BYTES {
                 return Err("Response exceeded maximum allowed size".to_string());
             }
-            let mut buf = vec![0u8; chunk_size];
             let mut read: u32 = 0;
             WinHttpReadData(
                 request.0,
@@ -270,8 +296,11 @@ mod tests {
         assert!(is_newer_version("1.4.2", "v1.4.10"));
         assert!(is_newer_version("1.4.2", "v1.5.0"));
         assert!(is_newer_version("1.4.2", "v2.0.0"));
+        assert!(is_newer_version("1.4.2-rc.1", "v1.4.2"));
+        assert!(!is_newer_version("1.4.2", "v1.4.3-beta.1"));
         assert!(!is_newer_version("1.4.2", "v1.4.2"));
         assert!(!is_newer_version("1.4.2", "v1.4.1"));
+        assert!(!is_newer_version("1.4.2", "v1.4.3.invalid"));
         assert!(!is_newer_version("1.4.2", "not-a-version"));
     }
 
@@ -282,6 +311,18 @@ mod tests {
                 "https://github.com/jetdragon111/agent-companion/releases/tag/v1.4.3"
             )),
             "https://github.com/jetdragon111/agent-companion/releases/tag/v1.4.3"
+        );
+        assert_eq!(
+            sanitize_release_url(Some(
+                "https://github.com/jetdragon111/agent-companion/releases/tag/../../evil"
+            )),
+            RELEASES_LATEST_URL
+        );
+        assert_eq!(
+            sanitize_release_url(Some(
+                "https://github.com/jetdragon111/agent-companion/releases-evil/tag/v1.4.3"
+            )),
+            RELEASES_LATEST_URL
         );
         assert_eq!(
             sanitize_release_url(Some("https://evil.example/payload.exe")),

@@ -125,19 +125,30 @@ void main() {
 const MAX_PARTICLES = 320;
 const INSTANCE_FLOATS = 10; // x, y, sx, sy, angle, r, g, b, a, shape
 
+const DEFAULT_VFX_CONFIG = Object.freeze({
+  headCrownVents: [[876, 148], [785, 178], [967, 178]],
+  neckVents: [[736, 310], [1016, 310], [706, 392], [1046, 392]],
+  shoulderVents: [[590, 445], [1162, 445]],
+  serratusVents: [[548, 945], [1204, 945]],
+  hipJointVents: [[658, 1410], [1094, 1410]],
+  mouthVents: [[876, 358], [828, 354], [924, 354]],
+  doneAura: [876, 760, 740, 1020],
+  happySparkleAnchor: [876, 175],
+  workingDataCenterX: 876,
+  sleepWispRect: [940, 1060, 120, 185],
+});
+
 function rand(lo, hi) {
   return lo + Math.random() * (hi - lo);
 }
 
-/** Organic soft-edge elliptical sample (denser near core, smooth natural taper outward). */
-function randOrganicAura(cx, cy, rx, ry, canvasW = 1752, canvasH = 2336) {
+/** Organic soft-edge elliptical sample written into `out` (zero allocation). */
+function randOrganicAuraInto(cx, cy, rx, ry, canvasW, canvasH, out) {
   const ang = Math.random() * Math.PI * 2;
   // Bell-like radial distribution avoids any visible hard box or ring boundary
   const r = Math.pow(Math.random(), 0.72) * (0.35 + 0.65 * Math.random());
-  return [
-    Math.max(40, Math.min(canvasW - 40, cx + Math.cos(ang) * rx * r)),
-    Math.max(40, Math.min(canvasH - 110, cy + Math.sin(ang) * ry * r)),
-  ];
+  out[0] = Math.max(40, Math.min(canvasW - 40, cx + Math.cos(ang) * rx * r));
+  out[1] = Math.max(40, Math.min(canvasH - 110, cy + Math.sin(ang) * ry * r));
 }
 
 export class WebGL2ParticleVFX {
@@ -145,21 +156,13 @@ export class WebGL2ParticleVFX {
     this.gl = gl;
     this.particles = [];
     this._pool = [];
+    this._evictIdx = 0;
+    this._auraOut = [0, 0];
+    this._addScratch = new Float32Array(MAX_PARTICLES * INSTANCE_FLOATS);
     this.canvasWidth = 1752;
     this.canvasHeight = 2336;
     this.theme = "shark";
-    this.config = {
-      headCrownVents: [[876, 148], [785, 178], [967, 178]],
-      neckVents: [[736, 310], [1016, 310], [706, 392], [1046, 392]],
-      shoulderVents: [[590, 445], [1162, 445]],
-      serratusVents: [[548, 945], [1204, 945]],
-      hipJointVents: [[658, 1410], [1094, 1410]],
-      mouthVents: [[876, 358], [828, 354], [924, 354]],
-      doneAura: [876, 760, 740, 1020],
-      happySparkleAnchor: [876, 175],
-      workingDataCenterX: 876,
-      sleepWispRect: [940, 1060, 120, 185],
-    };
+    this.config = { ...DEFAULT_VFX_CONFIG };
     this.emitAccum = {
       smoke: 0,
       mouthSmoke: 0,
@@ -183,6 +186,7 @@ export class WebGL2ParticleVFX {
         this.particles.pop();
       }
     }
+    this._evictIdx = 0;
     for (const k of Object.keys(this.emitAccum)) {
       this.emitAccum[k] = 0;
     }
@@ -202,10 +206,11 @@ export class WebGL2ParticleVFX {
   }
 
   setConfig(cfg, opts = {}) {
-    if (cfg && typeof cfg === "object") {
-      this.config = { ...this.config, ...cfg };
-      this._rebuildVentCaches();
-    }
+    this.config = {
+      ...DEFAULT_VFX_CONFIG,
+      ...(cfg && typeof cfg === "object" ? cfg : {}),
+    };
+    this._rebuildVentCaches();
     if (typeof opts.canvasWidth === "number") this.canvasWidth = opts.canvasWidth;
     if (typeof opts.canvasHeight === "number") this.canvasHeight = opts.canvasHeight;
     if (typeof opts.theme === "string") this.theme = opts.theme;
@@ -278,40 +283,57 @@ export class WebGL2ParticleVFX {
     gl.bindVertexArray(null);
   }
 
-  _spawn(p) {
+  dispose() {
+    const gl = this.gl;
+    if (!gl) return;
+    if (this.quadVbo) { gl.deleteBuffer(this.quadVbo); this.quadVbo = null; }
+    if (this.instanceVbo) { gl.deleteBuffer(this.instanceVbo); this.instanceVbo = null; }
+    if (this.vao) { gl.deleteVertexArray(this.vao); this.vao = null; }
+    if (this.program) { gl.deleteProgram(this.program); this.program = null; }
+    this.clear();
+  }
+
+  _allocSlot(
+    x, y, vx, vy, gravity, drag, sizeX, sizeY, grow, angle,
+    orientToVel, spin, maxLife, r, g, b, a, shape, additive, twinkle = 0
+  ) {
     let slot;
+    let append = true;
     if (this.particles.length >= MAX_PARTICLES) {
-      // Reuse slot 0 in O(1) without Array.shift() copying
-      slot = this.particles[0];
-      const last = this.particles.pop();
-      if (this.particles.length > 0) this.particles[0] = last;
+      // Rotate eviction cursor in-place so newly spawned bursts never overwrite themselves
+      if (this._evictIdx >= this.particles.length) this._evictIdx = 0;
+      slot = this.particles[this._evictIdx];
+      this._evictIdx = (this._evictIdx + 1) % this.particles.length;
+      append = false;
     } else if (this._pool.length > 0) {
       slot = this._pool.pop();
     } else {
       slot = {};
     }
-    slot.x = p.x;
-    slot.y = p.y;
-    slot.vx = p.vx;
-    slot.vy = p.vy;
-    slot.gravity = p.gravity;
-    slot.drag = p.drag;
-    slot.sizeX = p.sizeX;
-    slot.sizeY = p.sizeY;
-    slot.grow = p.grow;
-    slot.angle = p.angle;
-    slot.orientToVel = Boolean(p.orientToVel);
-    slot.spin = p.spin;
-    slot.life = p.life;
-    slot.maxLife = p.maxLife;
-    slot.r = p.r;
-    slot.g = p.g;
-    slot.b = p.b;
-    slot.a = p.a;
-    slot.shape = p.shape;
-    slot.additive = Boolean(p.additive);
-    slot.twinkle = p.twinkle || 0;
-    this.particles.push(slot);
+    slot.x = x;
+    slot.y = y;
+    slot.vx = vx;
+    slot.vy = vy;
+    slot.gravity = gravity;
+    slot.logDrag = Math.log(drag) * 60;
+    slot.sizeX = sizeX;
+    slot.sizeY = sizeY;
+    slot.grow = grow;
+    slot.angle = angle;
+    slot.orientToVel = orientToVel;
+    slot.spin = spin;
+    slot.life = 0;
+    slot.maxLife = maxLife;
+    slot.r = r;
+    slot.g = g;
+    slot.b = b;
+    slot.a = a;
+    slot.shape = shape;
+    slot.additive = additive;
+    slot.twinkle = twinkle;
+    if (append) {
+      this.particles.push(slot);
+    }
   }
 
   /** Burst celebratory sparkles on `done` entry (organic full-body aura, NO ring particles). */
@@ -319,35 +341,19 @@ export class WebGL2ParticleVFX {
     const [ax, ay, rx, ry] = this.config.doneAura;
     const isQuasar = this.theme === "quasar";
     const actualCount = isQuasar ? Math.max(14, Math.round(count * 0.85)) : count;
+    const pt = this._auraOut;
     for (let i = 0; i < actualCount; i++) {
       const isDeep = Math.random() < (isQuasar ? 0.55 : 0.35);
-      const col = isQuasar
-        ? isDeep ? [0.06, 0.44, 0.98] : [0.10, 0.72, 1.0]
-        : isDeep ? [0.94, 1.0, 0.96] : [0.20, 1.0, 0.54];
-      const [sx, sy] = randOrganicAura(ax, ay, rx, ry, this.canvasWidth, this.canvasHeight);
+      const r = isQuasar ? (isDeep ? 0.06 : 0.10) : (isDeep ? 0.94 : 0.20);
+      const g = isQuasar ? (isDeep ? 0.44 : 0.72) : 1.0;
+      const b = isQuasar ? (isDeep ? 0.98 : 1.0) : (isDeep ? 0.96 : 0.54);
+      randOrganicAuraInto(ax, ay, rx, ry, this.canvasWidth, this.canvasHeight, pt);
       const sz = rand(32, 68);
-      this._spawn({
-        x: sx,
-        y: sy,
-        vx: rand(-55, 55),
-        vy: rand(-150, -45),
-        gravity: 16,
-        drag: 0.96,
-        sizeX: sz,
-        sizeY: sz,
-        grow: 0.30,
-        angle: rand(0, Math.PI * 0.5),
-        spin: rand(-1.3, 1.3),
-        life: 0,
-        maxLife: rand(0.75, 1.55),
-        r: col[0],
-        g: col[1],
-        b: col[2],
-        a: rand(0.88, 1.0),
-        shape: 2,
-        additive: !isQuasar,
-        twinkle: rand(6, 12),
-      });
+      this._allocSlot(
+        pt[0], pt[1], rand(-55, 55), rand(-150, -45), 16, 0.96, sz, sz, 0.30,
+        rand(0, Math.PI * 0.5), false, rand(-1.3, 1.3), rand(0.75, 1.55),
+        r, g, b, rand(0.88, 1.0), 2, !isQuasar, rand(6, 12)
+      );
     }
   }
 
@@ -356,32 +362,15 @@ export class WebGL2ParticleVFX {
     const isQuasar = this.theme === "quasar";
     for (let i = 0; i < count; i++) {
       const warmMint = Math.random() < 0.5;
-      const col = isQuasar
-        ? warmMint ? [0.08, 0.50, 0.98] : [0.12, 0.76, 1.0]
-        : warmMint ? [0.35, 1.0, 0.78] : [0.45, 0.94, 1.0];
+      const r = isQuasar ? (warmMint ? 0.08 : 0.12) : (warmMint ? 0.35 : 0.45);
+      const g = isQuasar ? (warmMint ? 0.50 : 0.76) : (warmMint ? 1.0 : 0.94);
+      const b = isQuasar ? (warmMint ? 0.98 : 1.0) : (warmMint ? 0.78 : 1.0);
       const sz = rand(24, 44);
-      this._spawn({
-        x: cx + rand(-180, 180),
-        y: cy + rand(-70, 50),
-        vx: rand(-28, 28),
-        vy: rand(-110, -42),
-        gravity: -8,
-        drag: 0.97,
-        sizeX: sz,
-        sizeY: sz,
-        grow: 0.22,
-        angle: rand(0, Math.PI * 0.5),
-        spin: rand(-1.1, 1.1),
-        life: 0,
-        maxLife: rand(0.75, 1.25),
-        r: col[0],
-        g: col[1],
-        b: col[2],
-        a: 0.94,
-        shape: 2,
-        additive: !isQuasar,
-        twinkle: 9.0,
-      });
+      this._allocSlot(
+        cx + rand(-180, 180), cy + rand(-70, 50), rand(-28, 28), rand(-110, -42),
+        -8, 0.97, sz, sz, 0.22, rand(0, Math.PI * 0.5), false, rand(-1.1, 1.1),
+        rand(0.75, 1.25), r, g, b, 0.94, 2, !isQuasar, 9.0
+      );
     }
   }
 
@@ -391,32 +380,15 @@ export class WebGL2ParticleVFX {
     const isQuasar = this.theme === "quasar";
     for (let i = 0; i < count; i++) {
       const isAlt = Math.random() < 0.45;
-      const col = isQuasar
-        ? isAlt ? [0.06, 0.46, 0.98] : [0.14, 0.76, 1.0]
-        : isAlt ? [1.0, 0.98, 0.88] : [1.0, 0.90, 0.42];
+      const r = isQuasar ? (isAlt ? 0.06 : 0.14) : 1.0;
+      const g = isQuasar ? (isAlt ? 0.46 : 0.76) : (isAlt ? 0.98 : 0.90);
+      const b = isQuasar ? (isAlt ? 0.98 : 1.0) : (isAlt ? 0.88 : 0.42);
       const sz = rand(22, 40);
-      this._spawn({
-        x: cx + rand(-220, 220),
-        y: cy + rand(-65, 95),
-        vx: rand(-26, 26),
-        vy: rand(-88, -32),
-        gravity: -6,
-        drag: 0.97,
-        sizeX: sz,
-        sizeY: sz,
-        grow: 0.18,
-        angle: rand(0, Math.PI * 0.5),
-        spin: rand(-1.0, 1.0),
-        life: 0,
-        maxLife: rand(0.75, 1.35),
-        r: col[0],
-        g: col[1],
-        b: col[2],
-        a: 0.92,
-        shape: 2,
-        additive: !isQuasar,
-        twinkle: 7.5,
-      });
+      this._allocSlot(
+        cx + rand(-220, 220), cy + rand(-65, 95), rand(-26, 26), rand(-88, -32),
+        -6, 0.97, sz, sz, 0.18, rand(0, Math.PI * 0.5), false, rand(-1.0, 1.0),
+        rand(0.75, 1.35), r, g, b, 0.92, 2, !isQuasar, 7.5
+      );
     }
   }
 
@@ -427,26 +399,23 @@ export class WebGL2ParticleVFX {
     const isQuasar = this.theme === "quasar";
     const sparkCount = isQuasar ? 20 : 18;
     for (let i = 0; i < sparkCount; i++) {
-      const [vx0, vy0] = vents[i % vents.length];
-      this._spawnSpark(vx0, vy0, 3, 1.0);
+      const v = vents[i % vents.length];
+      this._spawnSpark(v[0], v[1], 3, 1.0);
     }
     const smokeCount = isQuasar ? 6 : 8;
     for (let i = 0; i < smokeCount; i++) {
-      const [vx0, vy0] = vents[i % vents.length];
-      this._spawnSmoke(vx0, vy0, 3, 1.0);
+      const v = vents[i % vents.length];
+      this._spawnSmoke(v[0], v[1], 3, 1.0);
     }
     const m0 = c.mouthVents[0] || [876, 358];
     this._spawnMouthSmoke(m0[0], m0[1]);
   }
 
   _spawnSmoke(x, y, tier, intensityScale = 1.0) {
-    // tier 1 = mild steam, tier 2 = medium steam plume, tier 3 = dark error smoke
     const isError = tier >= 3;
     const isMed = tier === 2;
     const isQuasar = this.theme === "quasar";
     const vis = 0.55 + 0.45 * intensityScale;
-    // On Quasar's white armor, keep steam airy cool ice-mist and error smoke softer medium slate
-    // so plumes never look like heavy black soot blobs against white plating.
     const shade = isQuasar
       ? isError ? rand(0.34, 0.48) : isMed ? rand(0.68, 0.80) : rand(0.76, 0.88)
       : isError ? rand(0.11, 0.24) : isMed ? rand(0.76, 0.90) : rand(0.84, 0.95);
@@ -460,27 +429,18 @@ export class WebGL2ParticleVFX {
         ? isError ? rand(0.28, 0.42) : isMed ? rand(0.22, 0.34) : rand(0.16, 0.26)
         : isError ? rand(0.56, 0.76) : isMed ? rand(0.44, 0.62) : rand(0.36, 0.50)
     ) * vis;
-    this._spawn({
-      x: x + rand(-42, 42),
-      y: y + rand(-18, 14),
-      vx: rand(-34, 34),
-      vy: isError ? rand(-155, -88) : isMed ? rand(-128, -72) : rand(-105, -58),
-      gravity: -20,
-      drag: 0.985,
-      sizeX: sz,
-      sizeY: sz * rand(0.88, 1.15),
-      grow: isError ? 1.12 : isMed ? 1.02 : 0.92,
-      angle: rand(0, Math.PI * 2),
-      spin: rand(-0.62, 0.62),
-      life: 0,
-      maxLife: isError ? rand(1.3, 2.1) : isMed ? rand(1.1, 1.75) : rand(0.95, 1.45),
-      r: shade * (isQuasar ? (isError ? 0.95 : 0.92) : 1.0),
-      g: shade * (isQuasar ? (isError ? 0.98 : 0.97) : isError ? 0.98 : 1.01),
-      b: shade * (isQuasar ? 1.06 : isError ? 1.02 : 1.05),
-      a: alpha,
-      shape: 0,
-      additive: false,
-    });
+    this._allocSlot(
+      x + rand(-42, 42), y + rand(-18, 14), rand(-34, 34),
+      isError ? rand(-155, -88) : isMed ? rand(-128, -72) : rand(-105, -58),
+      -20, 0.985, sz, sz * rand(0.88, 1.15),
+      isError ? 1.12 : isMed ? 1.02 : 0.92,
+      rand(0, Math.PI * 2), false, rand(-0.62, 0.62),
+      isError ? rand(1.3, 2.1) : isMed ? rand(1.1, 1.75) : rand(0.95, 1.45),
+      shade * (isQuasar ? (isError ? 0.95 : 0.92) : 1.0),
+      shade * (isQuasar ? (isError ? 0.98 : 0.97) : isError ? 0.98 : 1.01),
+      shade * (isQuasar ? 1.06 : isError ? 1.02 : 1.05),
+      alpha, 0, false, 0
+    );
   }
 
   /** Much lower-density dark smoke wisp seeping gently from the mouth during `error`. */
@@ -488,54 +448,30 @@ export class WebGL2ParticleVFX {
     const isQuasar = this.theme === "quasar";
     const shade = isQuasar ? rand(0.30, 0.44) : rand(0.10, 0.22);
     const sz = rand(34, 58);
-    this._spawn({
-      x: x + rand(-36, 36),
-      y: y + rand(-8, 10),
-      vx: rand(-22, 22),
-      vy: rand(-78, -42),
-      gravity: -14,
-      drag: 0.986,
-      sizeX: sz,
-      sizeY: sz * rand(0.85, 1.12),
-      grow: 0.95,
-      angle: rand(0, Math.PI * 2),
-      spin: rand(-0.5, 0.5),
-      life: 0,
-      maxLife: rand(1.1, 1.8),
-      r: shade,
-      g: shade * 0.98,
-      b: shade * (isQuasar ? 1.06 : 1.02),
-      a: isQuasar ? rand(0.14, 0.24) : rand(0.20, 0.34),
-      shape: 0,
-      additive: false,
-    });
+    this._allocSlot(
+      x + rand(-36, 36), y + rand(-8, 10), rand(-22, 22), rand(-78, -42),
+      -14, 0.986, sz, sz * rand(0.85, 1.12), 0.95, rand(0, Math.PI * 2),
+      false, rand(-0.5, 0.5), rand(1.1, 1.8),
+      shade, shade * 0.98, shade * (isQuasar ? 1.06 : 1.02),
+      isQuasar ? rand(0.14, 0.24) : rand(0.20, 0.34), 0, false, 0
+    );
   }
 
-  /**
-   * Spawn either a sharp crackling jagged electric arc (anchored briefly near a seam/vent)
-   * or a cluster of tiny fast-flying tapered spark flecks.
-   */
   _spawnSpark(x, y, tier, intensityScale = 1.0) {
     const isError = tier >= 3;
     const vis = 0.55 + 0.45 * intensityScale;
     const isQuasar = this.theme === "quasar";
     const isArc = Math.random() < (isQuasar ? 0.58 : isError ? 0.46 : 0.42);
-    // Quasar T2: bold electric cobalt-blue; Quasar Error: 55% deep cobalt + 45% fiery orange/gold fault sparks
     const isQuasarFaultWarm = isQuasar && isError && Math.random() < 0.45;
     const isCyan = isQuasar ? !isQuasarFaultWarm : Math.random() < (isError ? 0.36 : 0.48);
 
-    const sr = isQuasar
-      ? isQuasarFaultWarm ? 1.0 : 0.03
-      : isCyan ? 0.38 : 1.0;
+    const sr = isQuasar ? (isQuasarFaultWarm ? 1.0 : 0.03) : (isCyan ? 0.38 : 1.0);
     const sg = isQuasar
-      ? isQuasarFaultWarm ? rand(0.42, 0.64) : 0.36
-      : isCyan ? 0.90 : rand(0.54, 0.78);
-    const sb = isQuasar
-      ? isQuasarFaultWarm ? 0.04 : 1.0
-      : isCyan ? 1.0 : 0.16;
+      ? (isQuasarFaultWarm ? rand(0.42, 0.64) : 0.36)
+      : (isCyan ? 0.90 : rand(0.54, 0.78));
+    const sb = isQuasar ? (isQuasarFaultWarm ? 0.04 : 1.0) : (isCyan ? 1.0 : 0.16);
 
     if (isArc) {
-      // Crisp jagged zigzag electric arc crackling near the vent
       const ang = rand(-Math.PI, Math.PI);
       const len = (
         isQuasar
@@ -547,67 +483,32 @@ export class WebGL2ParticleVFX {
           ? isError ? rand(24, 38) : rand(18, 28)
           : isError ? rand(14, 24) : rand(10, 18)
       ) * vis;
-      this._spawn({
-        x: x + rand(-28, 28),
-        y: y + rand(-18, 18),
-        vx: Math.cos(ang) * rand(12, 42),
-        vy: Math.sin(ang) * rand(12, 42) - 18,
-        gravity: 0,
-        drag: 0.92,
-        sizeX: len,
-        sizeY: thick,
-        grow: 0.12,
-        angle: ang,
-        orientToVel: false,
-        spin: rand(-1.5, 1.5),
-        life: 0,
-        maxLife: isQuasar
+      this._allocSlot(
+        x + rand(-28, 28), y + rand(-18, 18),
+        Math.cos(ang) * rand(12, 42), Math.sin(ang) * rand(12, 42) - 18,
+        0, 0.92, len, thick, 0.12, ang, false, rand(-1.5, 1.5),
+        isQuasar
           ? isError ? rand(0.16, 0.30) : rand(0.14, 0.24)
           : isError ? rand(0.08, 0.18) : rand(0.07, 0.14),
-        r: sr,
-        g: sg,
-        b: sb,
-        a: (isQuasar ? 1.0 : isError ? 0.96 : 0.88) * vis,
-        shape: 1,
-        additive: !isQuasar,
-        twinkle: isQuasar ? 34.0 : 55.0,
-      });
+        sr, sg, sb, (isQuasar ? 1.0 : isError ? 0.96 : 0.88) * vis,
+        1, !isQuasar, isQuasar ? 34.0 : 55.0
+      );
     } else {
-      // Fast-flying tapered ember-spark fleck (crisp needle with gravity arc)
       const ang = rand(-Math.PI * 0.95, -Math.PI * 0.05);
       const spd = isError ? rand(260, 560) : rand(170, 340);
-      this._spawn({
-        x: x + rand(-26, 26),
-        y: y + rand(-14, 14),
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
-        gravity: 780,
-        drag: 0.955,
-        sizeX: (
-          isQuasar
-            ? isError ? rand(24, 42) : rand(20, 34)
-            : isError ? rand(13, 25) : rand(10, 18)
-        ) * vis,
-        sizeY: (
-          isQuasar
-            ? isError ? rand(5.2, 8.2) : rand(4.5, 7.0)
-            : isError ? rand(2.6, 4.4) : rand(2.2, 3.6)
-        ) * vis,
-        grow: -0.35,
-        angle: ang,
-        orientToVel: true,
-        spin: 0,
-        life: 0,
-        maxLife: isQuasar
+      this._allocSlot(
+        x + rand(-26, 26), y + rand(-14, 14),
+        Math.cos(ang) * spd, Math.sin(ang) * spd,
+        780, 0.955,
+        (isQuasar ? (isError ? rand(24, 42) : rand(20, 34)) : (isError ? rand(13, 25) : rand(10, 18))) * vis,
+        (isQuasar ? (isError ? rand(5.2, 8.2) : rand(4.5, 7.0)) : (isError ? rand(2.6, 4.4) : rand(2.2, 3.6))) * vis,
+        -0.35, ang, true, 0,
+        isQuasar
           ? isError ? rand(0.28, 0.52) : rand(0.24, 0.44)
           : isError ? rand(0.22, 0.44) : rand(0.16, 0.34),
-        r: sr,
-        g: isQuasar ? sg : isCyan ? 0.94 : rand(0.46, 0.76),
-        b: sb,
-        a: (isQuasar ? 1.0 : isError ? 0.98 : 0.88) * vis,
-        shape: 4,
-        additive: !isQuasar,
-      });
+        sr, isQuasar ? sg : isCyan ? 0.94 : rand(0.46, 0.76), sb,
+        (isQuasar ? 1.0 : isError ? 0.98 : 0.88) * vis, 4, !isQuasar, 0
+      );
     }
   }
 
@@ -619,27 +520,17 @@ export class WebGL2ParticleVFX {
     const isGold = !isQuasar && Math.random() < 0.68;
     const isDeep = isQuasar && Math.random() < 0.52;
     const horiz = Math.random() < 0.72;
-    this._spawn({
-      x,
-      y,
-      vx: rand(-16, 16),
-      vy: rand(-74, -30),
-      gravity: 0,
-      drag: 0.99,
-      sizeX: horiz ? rand(34, 78) : rand(7.5, 11.5),
-      sizeY: horiz ? rand(7.0, 11.5) : rand(26, 48),
-      grow: 0.08,
-      angle: 0,
-      spin: 0,
-      life: 0,
-      maxLife: rand(0.85, 1.45),
-      r: isGold ? 1.0 : isQuasar ? (isDeep ? 0.05 : 0.10) : 0.35,
-      g: isGold ? 0.72 : isQuasar ? (isDeep ? 0.40 : 0.68) : 0.95,
-      b: isGold ? 0.22 : isQuasar ? (isDeep ? 0.96 : 1.0) : 1.0,
-      a: isQuasar ? rand(0.76, 0.94) : rand(0.64, 0.92),
-      shape: 3,
-      additive: !isQuasar,
-    });
+    this._allocSlot(
+      x, y, rand(-16, 16), rand(-74, -30), 0, 0.99,
+      horiz ? rand(34, 78) : rand(7.5, 11.5),
+      horiz ? rand(7.0, 11.5) : rand(26, 48),
+      0.08, 0, false, 0, rand(0.85, 1.45),
+      isGold ? 1.0 : isQuasar ? (isDeep ? 0.05 : 0.10) : 0.35,
+      isGold ? 0.72 : isQuasar ? (isDeep ? 0.40 : 0.68) : 0.95,
+      isGold ? 0.22 : isQuasar ? (isDeep ? 0.96 : 1.0) : 1.0,
+      isQuasar ? rand(0.76, 0.94) : rand(0.64, 0.92),
+      3, !isQuasar, 0
+    );
   }
 
   /** Quasar-only: crisp electric-cobalt swirling light motes during `thinking` (high contrast on white armor). */
@@ -653,28 +544,13 @@ export class WebGL2ParticleVFX {
     const swirlSpd = rand(38, 72);
     const isDeep = Math.random() < 0.52;
     const sz = rand(18, 34);
-    this._spawn({
-      x,
-      y,
-      vx: -Math.sin(ang) * swirlSpd,
-      vy: Math.cos(ang) * swirlSpd * 0.45 - 24,
-      gravity: -6,
-      drag: 0.985,
-      sizeX: sz,
-      sizeY: sz,
-      grow: 0.14,
-      angle: rand(0, Math.PI * 0.5),
-      spin: rand(-0.9, 0.9),
-      life: 0,
-      maxLife: rand(1.1, 1.85),
-      r: isDeep ? 0.06 : 0.12,
-      g: isDeep ? 0.42 : 0.72,
-      b: 1.0,
-      a: rand(0.78, 0.94),
-      shape: 2,
-      additive: false,
-      twinkle: 5.5,
-    });
+    this._allocSlot(
+      x, y, -Math.sin(ang) * swirlSpd, Math.cos(ang) * swirlSpd * 0.45 - 24,
+      -6, 0.985, sz, sz, 0.14, rand(0, Math.PI * 0.5), false, rand(-0.9, 0.9),
+      rand(1.1, 1.85),
+      isDeep ? 0.06 : 0.12, isDeep ? 0.42 : 0.72, 1.0, rand(0.78, 0.94),
+      2, false, 5.5
+    );
   }
 
   /**
@@ -683,7 +559,7 @@ export class WebGL2ParticleVFX {
    * @param {{ state: string, overheatTier: number, overheatScale?: number, sleepy: number, happiness: number }} ctx
    */
   update(dt, ctx) {
-    const safeDt = Math.min(dt, 0.05);
+    const safeDt = Math.max(0, Math.min(Number(dt) || 0, 0.05));
     const {
       state,
       overheatTier = 0,
@@ -696,7 +572,6 @@ export class WebGL2ParticleVFX {
     const {
       mouthVents,
       doneAura,
-      happySparkleAnchor,
       sleepWispRect,
     } = this.config;
 
@@ -773,45 +648,35 @@ export class WebGL2ParticleVFX {
         this.emitAccum.data -= 1.0;
         this._spawnWorkingData();
       }
+    } else {
+      this.emitAccum.data = 0;
     }
 
     // 3. Done celebratory sparkles (wide organic body aura with zero box cutoff; no rings)
     if (state === "done") {
       this.emitAccum.sparkle += safeDt * (isQuasar ? 7.5 : 9.5);
+      const pt = this._auraOut;
       while (this.emitAccum.sparkle >= 1.0) {
         this.emitAccum.sparkle -= 1.0;
         const isDeep = Math.random() < (isQuasar ? 0.55 : 0.35);
-        const [sx, sy] = randOrganicAura(
+        randOrganicAuraInto(
           doneAura[0],
           doneAura[1] + 20,
           doneAura[2] + 20,
           doneAura[3] + 20,
           this.canvasWidth,
-          this.canvasHeight
+          this.canvasHeight,
+          pt
         );
         const sz = rand(28, 60);
-        this._spawn({
-          x: sx,
-          y: sy,
-          vx: rand(-34, 34),
-          vy: rand(-95, -32),
-          gravity: 8,
-          drag: 0.97,
-          sizeX: sz,
-          sizeY: sz,
-          grow: 0.24,
-          angle: rand(0, Math.PI * 0.5),
-          spin: rand(-1.1, 1.1),
-          life: 0,
-          maxLife: rand(0.75, 1.4),
-          r: isQuasar ? (isDeep ? 0.06 : 0.12) : (isDeep ? 0.94 : 0.20),
-          g: isQuasar ? (isDeep ? 0.44 : 0.72) : 1.0,
-          b: isQuasar ? 1.0 : (isDeep ? 0.96 : 0.54),
-          a: rand(0.86, 1.0),
-          shape: 2,
-          additive: !isQuasar,
-          twinkle: 9.0,
-        });
+        this._allocSlot(
+          pt[0], pt[1], rand(-34, 34), rand(-95, -32), 8, 0.97, sz, sz, 0.24,
+          rand(0, Math.PI * 0.5), false, rand(-1.1, 1.1), rand(0.75, 1.4),
+          isQuasar ? (isDeep ? 0.06 : 0.12) : (isDeep ? 0.94 : 0.20),
+          isQuasar ? (isDeep ? 0.44 : 0.72) : 1.0,
+          isQuasar ? 1.0 : (isDeep ? 0.96 : 0.54),
+          rand(0.86, 1.0), 2, !isQuasar, 9.0
+        );
       }
     } else {
       // Sparkles during head-petting are emitted on active pet strokes (`handlePet`),
@@ -827,28 +692,20 @@ export class WebGL2ParticleVFX {
       while (this.emitAccum.sleep >= 1.0) {
         this.emitAccum.sleep -= 1.0;
         const sz = rand(18, 32);
-        this._spawn({
-          x: rand(sleepWispRect[0], sleepWispRect[1]),
-          y: rand(sleepWispRect[2], sleepWispRect[3]),
-          vx: rand(12, 28),
-          vy: rand(-56, -28),
-          gravity: -5,
-          drag: 0.99,
-          sizeX: sz,
-          sizeY: sz,
-          grow: 0.48,
-          angle: 0,
-          spin: 0.35,
-          life: 0,
-          maxLife: rand(1.7, 2.6),
-          r: isQuasar ? 0.16 : state === "sleeping" ? 0.46 : 0.56,
-          g: isQuasar ? 0.54 : state === "sleeping" ? 0.74 : 0.86,
-          b: 1.0,
-          a: (isQuasar ? 0.52 : state === "sleeping" ? 0.42 : 0.38) * wispStrength,
-          shape: 0,
-          additive: !isQuasar,
-        });
+        this._allocSlot(
+          rand(sleepWispRect[0], sleepWispRect[1]),
+          rand(sleepWispRect[2], sleepWispRect[3]),
+          rand(12, 28), rand(-56, -28), -5, 0.99, sz, sz, 0.48, 0,
+          false, 0.35, rand(1.7, 2.6),
+          isQuasar ? 0.16 : state === "sleeping" ? 0.46 : 0.56,
+          isQuasar ? 0.54 : state === "sleeping" ? 0.74 : 0.86,
+          1.0,
+          (isQuasar ? 0.52 : state === "sleeping" ? 0.42 : 0.38) * wispStrength,
+          0, !isQuasar, 0
+        );
       }
+    } else {
+      this.emitAccum.sleep = 0;
     }
 
     // 4b. Gentle attentive beacon sparkles while waiting for user input or permission
@@ -858,6 +715,8 @@ export class WebGL2ParticleVFX {
         this.emitAccum.wait -= 1.0;
         this.burstWaitingPrompt(1);
       }
+    } else {
+      this.emitAccum.wait = 0;
     }
 
     // 5. Integrate active particles (O(1) swap-and-pop expiry)
@@ -872,7 +731,7 @@ export class WebGL2ParticleVFX {
         continue;
       }
       p.vy += p.gravity * safeDt;
-      const damp = Math.pow(p.drag, safeDt * 60);
+      const damp = Math.exp(p.logDrag * safeDt);
       p.vx *= damp;
       p.vy *= damp;
       p.x += p.vx * safeDt;
@@ -885,15 +744,18 @@ export class WebGL2ParticleVFX {
     }
   }
 
-  _drawBatch(viewProj, additiveFlag) {
-    const gl = this.gl;
-    let count = 0;
-    const buf = this.instanceData;
+  render(viewProj) {
+    const n = this.particles.length;
+    if (n === 0 || !this.program) return;
 
-    for (let i = 0; i < this.particles.length; i++) {
+    const nonAddBuf = this.instanceData;
+    const addBuf = this._addScratch;
+    let nonAddCount = 0;
+    let addCount = 0;
+
+    // Single pass partitioning into standard-alpha & additive scratch buffers (zero subarray/view allocs)
+    for (let i = 0; i < n; i++) {
       const p = this.particles[i];
-      if (!!p.additive !== additiveFlag) continue;
-
       const t = p.life / p.maxLife;
       const fadeIn = Math.min(1.0, t / 0.16);
       const fadeOut = 1.0 - Math.pow(Math.max(0, (t - 0.35) / 0.65), 1.6);
@@ -902,43 +764,57 @@ export class WebGL2ParticleVFX {
       if (alpha <= 0.004) continue;
 
       const scale = Math.max(0.15, 1.0 + p.grow * t);
-      const base = count * INSTANCE_FLOATS;
-      buf[base + 0] = p.x;
-      buf[base + 1] = p.y;
-      buf[base + 2] = p.sizeX * scale;
-      buf[base + 3] = p.sizeY * scale;
-      buf[base + 4] = p.angle;
-      buf[base + 5] = p.r;
-      buf[base + 6] = p.g;
-      buf[base + 7] = p.b;
-      buf[base + 8] = alpha;
-      buf[base + 9] = p.shape;
-      count++;
-      if (count >= MAX_PARTICLES) break;
+      if (p.additive) {
+        if (addCount >= MAX_PARTICLES) continue;
+        const base = addCount * INSTANCE_FLOATS;
+        addBuf[base + 0] = p.x;
+        addBuf[base + 1] = p.y;
+        addBuf[base + 2] = p.sizeX * scale;
+        addBuf[base + 3] = p.sizeY * scale;
+        addBuf[base + 4] = p.angle;
+        addBuf[base + 5] = p.r;
+        addBuf[base + 6] = p.g;
+        addBuf[base + 7] = p.b;
+        addBuf[base + 8] = alpha;
+        addBuf[base + 9] = p.shape;
+        addCount++;
+      } else {
+        if (nonAddCount >= MAX_PARTICLES) continue;
+        const base = nonAddCount * INSTANCE_FLOATS;
+        nonAddBuf[base + 0] = p.x;
+        nonAddBuf[base + 1] = p.y;
+        nonAddBuf[base + 2] = p.sizeX * scale;
+        nonAddBuf[base + 3] = p.sizeY * scale;
+        nonAddBuf[base + 4] = p.angle;
+        nonAddBuf[base + 5] = p.r;
+        nonAddBuf[base + 6] = p.g;
+        nonAddBuf[base + 7] = p.b;
+        nonAddBuf[base + 8] = alpha;
+        nonAddBuf[base + 9] = p.shape;
+        nonAddCount++;
+      }
     }
 
-    if (count === 0) return;
+    if (nonAddCount === 0 && addCount === 0) return;
 
+    const gl = this.gl;
     gl.useProgram(this.program);
     gl.uniformMatrix3fv(this.uViewProj, false, viewProj);
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, buf.subarray(0, count * INSTANCE_FLOATS));
 
-    if (additiveFlag) {
-      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    } else {
+    if (nonAddCount > 0) {
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, nonAddBuf, 0, nonAddCount * INSTANCE_FLOATS);
       gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, nonAddCount);
     }
 
-    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
-    gl.bindVertexArray(null);
-  }
+    if (addCount > 0) {
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, addBuf, 0, addCount * INSTANCE_FLOATS);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, addCount);
+    }
 
-  render(viewProj) {
-    if (this.particles.length === 0) return;
-    // Draw standard-alpha smoke first, then additive sparks/sparkles/data on top
-    this._drawBatch(viewProj, false);
-    this._drawBatch(viewProj, true);
+    gl.bindVertexArray(null);
   }
 }

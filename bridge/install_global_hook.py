@@ -16,6 +16,7 @@ import os
 import shutil
 
 HOOK_KEY = "agent-companion-status"
+LEGACY_HOOK_KEY = "mecha-shark-status"
 BRIDGE_DIR = os.path.dirname(os.path.abspath(__file__))
 HOOK_SCRIPT = os.path.join(BRIDGE_DIR, "agy_hook.py").replace("\\", "/")
 GLOBAL_HOOKS_PATH = os.path.join(os.path.expanduser("~"), ".gemini", "config", "hooks.json")
@@ -45,16 +46,24 @@ def main():
         with open(GLOBAL_HOOKS_PATH, "r", encoding="utf-8") as f:
             content = f.read().strip()
             if content:
-                existing = json.loads(content)
+                parsed = json.loads(content)
+                if not isinstance(parsed, dict):
+                    raise SystemExit(f"[error] Expected JSON object in {GLOBAL_HOOKS_PATH}")
+                existing = parsed
 
     if args.uninstall:
-        if HOOK_KEY in existing:
-            del existing[HOOK_KEY]
+        removed_any = False
+        for k in (HOOK_KEY, LEGACY_HOOK_KEY):
+            if k in existing:
+                del existing[k]
+                removed_any = True
+        if removed_any:
             action = "Removed"
         else:
             print(f"[info] '{HOOK_KEY}' was not present in {GLOBAL_HOOKS_PATH}.")
             return
     else:
+        existing.pop(LEGACY_HOOK_KEY, None)
         existing[HOOK_KEY] = build_hook_entry()
         action = "Installed"
 

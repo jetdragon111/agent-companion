@@ -226,7 +226,20 @@ fn normalize_inline_chips(raw_lines: &[&str]) -> Vec<String> {
 /// Parse the raw `DocumentRange.GetText(-1)` dump from Antigravity's chat document
 /// and extract the active turn's clean assistant response text.
 pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
-    let raw_lines: Vec<&str> = doc_text.lines().collect();
+    // Fast-path: slice from the final "You said" boundary when it contains an agent section
+    // so long multi-thousand-line chats avoid splitting and scanning full history every poll.
+    let effective_doc = if let Some(pos) = doc_text.rfind("You said") {
+        let line_start = doc_text[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let tail = &doc_text[line_start..];
+        if tail.contains("Agent working") || tail.contains("Agent said") {
+            tail
+        } else {
+            doc_text
+        }
+    } else {
+        return None;
+    };
+    let raw_lines: Vec<&str> = effective_doc.lines().collect();
 
     // 1. Cut off everything from the message composer footer onward.
     // Note: when the user types into the input box, the "Ask anything," placeholder disappears
@@ -666,16 +679,28 @@ mod win_uia {
 
         /// Read the active Antigravity chat document text via cached `IUIAutomationTextPattern`.
         pub fn read_chat_document_text(&mut self) -> Option<String> {
-            let hwnd = find_antigravity_hwnd()?;
-
-            // Invalidate cache if target window changed or closed
-            if self.cached_hwnd != Some(hwnd)
-                || !unsafe { IsWindow(Some(hwnd)).as_bool() }
-                || unsafe { IsIconic(hwnd).as_bool() }
-            {
-                self.cached_hwnd = Some(hwnd);
-                self.cached_tp = None;
-            }
+            // Fast-path: reuse cached HWND while still valid, visible, and unminimized
+            // to avoid EnumWindows + OpenProcess across all desktop windows every 380ms.
+            let hwnd = if let Some(cached) = self.cached_hwnd {
+                let still_valid = unsafe {
+                    IsWindow(Some(cached)).as_bool()
+                        && IsWindowVisible(cached).as_bool()
+                        && !IsIconic(cached).as_bool()
+                };
+                if still_valid {
+                    cached
+                } else {
+                    self.cached_hwnd = None;
+                    self.cached_tp = None;
+                    let found = find_antigravity_hwnd()?;
+                    self.cached_hwnd = Some(found);
+                    found
+                }
+            } else {
+                let found = find_antigravity_hwnd()?;
+                self.cached_hwnd = Some(found);
+                found
+            };
 
             if self.cached_tp.is_none() {
                 if let Some(failed_at) = self.last_resolve_fail {
@@ -700,15 +725,30 @@ mod win_uia {
             match read_res {
                 Ok(text) if !text.is_empty() => Some(text),
                 _ => {
-                    // Retry once with fresh Document lookup (e.g. after switching conversation)
-                    self.cached_tp = self.resolve_text_pattern(hwnd);
-                    let tp2 = self.cached_tp.as_ref()?;
-                    unsafe {
+                    // Retry once with fresh HWND + Document lookup (e.g. after switching window or conversation)
+                    if let Some(fresh_hwnd) = find_antigravity_hwnd() {
+                        self.cached_hwnd = Some(fresh_hwnd);
+                        self.cached_tp = self.resolve_text_pattern(fresh_hwnd);
+                    } else {
+                        self.cached_hwnd = None;
+                        self.cached_tp = None;
+                    }
+                    let Some(tp2) = self.cached_tp.as_ref() else {
+                        self.last_resolve_fail = Some(Instant::now());
+                        return None;
+                    };
+                    let retry_res = unsafe {
                         tp2.DocumentRange()
                             .and_then(|r| r.GetText(-1))
                             .map(|b| b.to_string())
                             .ok()
+                            .filter(|s| !s.is_empty())
+                    };
+                    if retry_res.is_none() {
+                        self.cached_tp = None;
+                        self.last_resolve_fail = Some(Instant::now());
                     }
+                    retry_res
                 }
             }
         }
@@ -733,13 +773,13 @@ pub fn is_stale_completed_turn(
     if !seen_working_this_turn {
         return true;
     }
-    if !last_completed_prompt_sig.is_empty() && parsed.prompt_sig == last_completed_prompt_sig {
-        return true;
-    }
-    if !last_completed_text.is_empty() && parsed.clean_text == last_completed_text {
-        return true;
-    }
-    if !prev_turn_prompt_sig.is_empty() && parsed.prompt_sig == prev_turn_prompt_sig {
+    // Once `Agent working` has rendered for the new turn, allow repeated identical user prompts
+    // (e.g. "계속해줘", "ok") as long as the assistant's reply text actually changed.
+    let same_prompt = (!last_completed_prompt_sig.is_empty()
+        && parsed.prompt_sig == last_completed_prompt_sig)
+        || (!prev_turn_prompt_sig.is_empty() && parsed.prompt_sig == prev_turn_prompt_sig);
+    let same_text = !last_completed_text.is_empty() && parsed.clean_text == last_completed_text;
+    if same_text && (same_prompt || parsed.prompt_sig.is_empty()) {
         return true;
     }
     false
@@ -838,7 +878,7 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                             if !parsed.clean_text.is_empty() && last_completed_text.is_empty() {
                                 last_completed_text = parsed.clean_text.clone();
                             }
-                            std::thread::sleep(Duration::from_millis(220));
+                            hub.sleep_uia(Duration::from_millis(220));
                             continue;
                         }
 
@@ -860,20 +900,29 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                         // Once this turn has already finished ("Agent said"), ignore subsequent DOM
                         // expansions (such as clicking "Worked for 7m") so tool logs never trigger responding.
                         if turn_completed_seen && parsed.is_agent_said {
-                            std::thread::sleep(Duration::from_millis(380));
+                            hub.sleep_uia(Duration::from_millis(380));
                             continue;
                         }
 
                         if need_baseline_refresh {
                             last_baseline_epoch = status.baseline_epoch;
-                            baseline_text = parsed.clean_text.clone();
-                            prev_delta_len = 0;
-                            stream_triggered = false;
-                            sent_responding_signal = false;
-                            last_waiting_kind = None;
-                            last_sent_bubbles.clear();
-                            turn_completed_seen = false;
-                        } else if parsed.waiting_kind.is_some() {
+                            if last_waiting_kind.is_some() && parsed.waiting_kind.is_none() {
+                                last_waiting_kind = None;
+                                hub.on_uia_waiting_state(false, "", "");
+                            }
+                            if !parsed.is_agent_said {
+                                baseline_text = parsed.clean_text.clone();
+                                prev_delta_len = 0;
+                                stream_triggered = false;
+                                sent_responding_signal = false;
+                                last_waiting_kind = None;
+                                last_sent_bubbles.clear();
+                                turn_completed_seen = false;
+                                hub.sleep_uia(Duration::from_millis(380));
+                                continue;
+                            }
+                        }
+                        if parsed.waiting_kind.is_some() {
                             if let Some(kind) = parsed.waiting_kind {
                                 if Some(kind) != last_waiting_kind {
                                     last_waiting_kind = Some(kind);
@@ -901,12 +950,10 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                         } else {
                             if last_waiting_kind.is_some() {
                                 last_waiting_kind = None;
-                                hub.on_uia_waiting_state(false, "", "");
-                                // Re-anchor baseline right after leaving a permission/choice prompt
-                                // so lingering command-card text never triggers a false `responding` bubble.
-                                baseline_text = parsed.clean_text.clone();
-                                prev_delta_len = 0;
                                 if parsed.is_agent_said {
+                                    let delta = extract_delta_after_baseline(&parsed.clean_text, &baseline_text);
+                                    let ready = extract_streaming_ready_sentences(delta, true, 3, 96);
+                                    hub.on_uia_stream_update(ready, true);
                                     turn_completed_seen = true;
                                     if !parsed.prompt_sig.is_empty() {
                                         last_completed_prompt_sig = parsed.prompt_sig.clone();
@@ -915,15 +962,22 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                                         last_completed_text = parsed.clean_text.clone();
                                     }
                                     hub.mark_turn_ended();
+                                    hub.sleep_uia(Duration::from_millis(380));
+                                    continue;
                                 }
-                                std::thread::sleep(Duration::from_millis(380));
+                                hub.on_uia_waiting_state(false, "", "");
+                                // Re-anchor baseline right after leaving a permission/choice prompt
+                                // so lingering command-card text never triggers a false `responding` bubble.
+                                baseline_text = parsed.clean_text.clone();
+                                prev_delta_len = 0;
+                                hub.sleep_uia(Duration::from_millis(380));
                                 continue;
                             }
                             if parsed.composer_has_draft {
                                 // User is actively typing in the composer box without a preceding
                                 // `Message input` / `Good response` boundary: skip streaming so
                                 // live user keystrokes never leak into assistant bubbles.
-                                std::thread::sleep(Duration::from_millis(380));
+                                hub.sleep_uia(Duration::from_millis(380));
                                 continue;
                             }
                             let delta = extract_delta_after_baseline(&parsed.clean_text, &baseline_text);
@@ -972,7 +1026,7 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                     }
                 }
 
-                std::thread::sleep(Duration::from_millis(380));
+                hub.sleep_uia(Duration::from_millis(380));
             }
         })
         .ok();
@@ -1239,6 +1293,21 @@ Message input";
             "이전 요청입니다",
             "이전 응답을 완료했습니다.",
             "이전 요청입니다",
+            true
+        ));
+        // Repeated identical user prompt (e.g. "계속해줘") with a brand-new reply after Agent working must pass
+        let repeated_prompt_new_reply = ParsedAgentTurn {
+            prompt_sig: "계속해줘".to_string(),
+            is_agent_said: true,
+            waiting_kind: None,
+            composer_has_draft: false,
+            clean_text: "다음 단계도 완료했습니다.".to_string(),
+        };
+        assert!(!is_stale_completed_turn(
+            &repeated_prompt_new_reply,
+            "계속해줘",
+            "첫 번째 단계를 완료했습니다.",
+            "계속해줘",
             true
         ));
     }

@@ -110,16 +110,17 @@ fn is_safe_segment(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-fn mtime_tag(path: &Path) -> u64 {
-    fs::metadata(path)
-        .and_then(|m| m.modified())
+fn mtime_tag(meta: &fs::Metadata) -> String {
+    let (secs, nanos) = meta
+        .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map(|d| (d.as_secs(), d.subsec_nanos()))
+        .unwrap_or((0, 0));
+    format!("{secs}_{nanos}_{}", meta.len())
 }
 
-fn format_layer_url(prefix: &str, id: &str, stem: &str, ver: u64) -> String {
+fn format_layer_url(prefix: &str, id: &str, stem: &str, ver: &str) -> String {
     if prefix == "skin://" {
         format!("skin://{id}/{stem}.png?v={ver}")
     } else {
@@ -131,20 +132,23 @@ fn scan_skin_folder(id: &str, folder: &Path, url_prefix: &str) -> Option<Externa
     let mut layers = BTreeMap::new();
     let entries = fs::read_dir(folder).ok()?;
     for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
             continue;
         }
+        let path = entry.path();
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         if !ext.eq_ignore_ascii_case("png") {
             continue;
         }
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         if VALID_LAYERS.contains(&stem) {
-            let ver = mtime_tag(&path);
+            let ver = mtime_tag(&meta);
             layers.insert(
                 stem.to_string(),
-                format_layer_url(url_prefix, id, stem, ver),
+                format_layer_url(url_prefix, id, stem, &ver),
             );
         }
     }
@@ -189,57 +193,72 @@ pub fn discover_skins(url_prefix: &str) -> Vec<ExternalSkin> {
         let Ok(entries) = fs::read_dir(&root) else {
             continue;
         };
+        let mut folders = Vec::new();
+        let mut files = Vec::new();
         for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
             let path = entry.path();
-            if path.is_dir() {
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
-                let id = name.to_ascii_lowercase();
-                if !is_safe_segment(&id) || id == "standard" {
-                    continue;
-                }
-                if let Some(skin) = scan_skin_folder(&id, &path, url_prefix) {
-                    map.entry(id).or_insert(skin);
-                }
-            } else if path.is_file() {
-                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                if !ext.eq_ignore_ascii_case("png") {
-                    continue;
-                }
-                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                    continue;
-                };
-                let id = stem.to_ascii_lowercase();
-                if !is_safe_segment(&id) || id == "standard" {
-                    continue;
-                }
-                let ver = mtime_tag(&path);
-                let mut layers = BTreeMap::new();
-                layers.insert(
-                    "torso_base".to_string(),
-                    format_layer_url(url_prefix, &id, "torso_base", ver),
-                );
-                map.entry(id.clone()).or_insert(ExternalSkin {
-                    id,
-                    label: stem.to_string(),
-                    character: "mecha_shark".to_string(),
-                    layers,
-                });
+            if meta.is_dir() {
+                folders.push(path);
+            } else if meta.is_file() {
+                files.push((path, meta));
             }
+        }
+        folders.sort();
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+
+        // Pass 1: Folder skins always take deterministic precedence over single-file skins (matches resolve_skin_png)
+        for path in folders {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let id = name.to_ascii_lowercase();
+            if !is_safe_segment(&id) || id == "standard" {
+                continue;
+            }
+            if let Some(skin) = scan_skin_folder(&id, &path, url_prefix) {
+                map.entry(id).or_insert(skin);
+            }
+        }
+        // Pass 2: Single-file shorthand skins (`<id>.png`)
+        for (path, meta) in files {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if !ext.eq_ignore_ascii_case("png") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let id = stem.to_ascii_lowercase();
+            if !is_safe_segment(&id) || id == "standard" {
+                continue;
+            }
+            let ver = mtime_tag(&meta);
+            let mut layers = BTreeMap::new();
+            layers.insert(
+                "torso_base".to_string(),
+                format_layer_url(url_prefix, &id, "torso_base", &ver),
+            );
+            map.entry(id.clone()).or_insert(ExternalSkin {
+                id,
+                label: stem.to_string(),
+                character: "mecha_shark".to_string(),
+                layers,
+            });
         }
     }
 
     map.into_values().collect()
 }
 
-/// Lightweight fingerprint of installed skins + file mtimes + `.active` marker for auto-reload watching.
-pub fn skins_fingerprint() -> String {
-    let list = discover_skins("skin://");
+/// Build a deterministic fingerprint string from an already-discovered skin list and active marker.
+pub fn fingerprint_from_skins(list: &[ExternalSkin], active: Option<&str>) -> String {
     let mut out = String::new();
-    if let Some(act) = read_active_skin() {
+    if let Some(act) = active {
         out.push_str("active=");
-        out.push_str(&act);
+        out.push_str(act);
         out.push(';');
     }
     for s in list {
@@ -248,15 +267,29 @@ pub fn skins_fingerprint() -> String {
         out.push_str(&s.character);
         out.push(':');
         out.push_str(&s.label);
-        for (k, v) in s.layers {
+        for (k, v) in &s.layers {
             out.push(',');
-            out.push_str(&k);
+            out.push_str(k);
             out.push('=');
-            out.push_str(&v);
+            out.push_str(v);
         }
         out.push('|');
     }
     out
+}
+
+/// Discover skins, active marker, and fingerprint in a single filesystem pass.
+pub fn discover_skins_with_fingerprint(url_prefix: &str) -> (Vec<ExternalSkin>, Option<String>, String) {
+    let list = discover_skins(url_prefix);
+    let active = read_active_skin();
+    let fp = fingerprint_from_skins(&list, active.as_deref());
+    (list, active, fp)
+}
+
+/// Lightweight fingerprint of installed skins + file mtimes + `.active` marker for auto-reload watching.
+pub fn skins_fingerprint() -> String {
+    let (_, _, fp) = discover_skins_with_fingerprint("skin://");
+    fp
 }
 
 /// Resolve a requested `(skin_id, layer_name)` safely to an on-disk PNG path.
@@ -272,16 +305,27 @@ pub fn resolve_skin_png(skin_id: &str, filename: &str) -> Option<PathBuf> {
     }
 
     for root in candidate_skin_roots() {
+        let Ok(canon_root) = fs::canonicalize(&root) else {
+            continue;
+        };
         // 1. Folder form: skins/<id>/<layer>.png
         let folder_cand = root.join(&id).join(format!("{layer_stem}.png"));
         if folder_cand.is_file() {
-            return Some(folder_cand);
+            if let Ok(canon_cand) = fs::canonicalize(&folder_cand) {
+                if canon_cand.starts_with(&canon_root) {
+                    return Some(canon_cand);
+                }
+            }
         }
         // 2. Single-file shorthand for torso_base: skins/<id>.png
         if layer_stem == "torso_base" {
             let file_cand = root.join(format!("{id}.png"));
             if file_cand.is_file() {
-                return Some(file_cand);
+                if let Ok(canon_cand) = fs::canonicalize(&file_cand) {
+                    if canon_cand.starts_with(&canon_root) {
+                        return Some(canon_cand);
+                    }
+                }
             }
         }
     }

@@ -313,7 +313,7 @@
           </svg>
           <span id="lblCheckUpdate">Check for Updates</span>
         </span>
-        <span class="update-row-ver" id="valUpdateVer">v1.4.2</span>
+        <span class="update-row-ver" id="valUpdateVer">v1.5.0</span>
       </button>
     </div>
     </div>
@@ -462,7 +462,25 @@
         });
       }
 
-      // Load multi-character registry (falls back cleanly to default Mecha-Shark)
+      let desktopVisible = true;
+      let wakeRenderLoop = null;
+      let lastInteractionAt = performance.now();
+
+      if (isTauri) {
+        tauriListen("window:visibility", (ev) => {
+          const vis = ev.payload?.visible !== false;
+          const wasVisible = desktopVisible;
+          desktopVisible = vis;
+          if (vis && !wasVisible) {
+            lastInteractionAt = performance.now();
+            if (!document.hidden && typeof wakeRenderLoop === "function") {
+              wakeRenderLoop(true);
+            }
+          }
+        });
+      }
+
+      // Load multi-character registry and Tauri persisted settings in parallel
       let characterList = [
         {
           id: "mecha_shark",
@@ -471,26 +489,57 @@
           assetsBase: "characters/mecha_shark/",
         },
       ];
-      try {
-        const regRes = await fetch("../assets/characters/registry.json");
-        if (regRes.ok) {
-          const reg = await regRes.json();
-          if (Array.isArray(reg.characters) && reg.characters.length > 0) {
-            characterList = reg.characters;
+      let registryDefaultChar = null;
+      let bootSettings = null;
+      let suppressWindowSizeSaveUntil = 0;
+
+      // Apply saved window size early in Tauri mode so WebView resize overlaps texture decode
+      if (isTauri) {
+        try {
+          const rawSz = localStorage.getItem("mechaShark.windowSize");
+          if (rawSz) {
+            const parsedSz = JSON.parse(rawSz);
+            if (parsedSz?.w >= 180 && parsedSz?.h >= 220) {
+              suppressWindowSizeSaveUntil = performance.now() + 650;
+              tauriInvoke("set_window_size", {
+                width: parsedSz.w,
+                height: parsedSz.h,
+                reposition: true,
+              }).catch(() => {});
+            }
           }
+        } catch (_) {}
+      }
+
+      const [regResult, settingsResult] = await Promise.all([
+        fetch("../assets/characters/registry.json")
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        isTauri ? tauriInvoke("get_settings").catch(() => null) : Promise.resolve(null),
+      ]);
+      if (regResult) {
+        if (Array.isArray(regResult.characters) && regResult.characters.length > 0) {
+          characterList = regResult.characters;
         }
-      } catch (_) {}
+        if (typeof regResult.defaultCharacter === "string" && regResult.defaultCharacter.trim()) {
+          registryDefaultChar = regResult.defaultCharacter.trim().toLowerCase();
+        }
+      }
+      if (settingsResult && typeof settingsResult === "object") {
+        bootSettings = settingsResult;
+      }
 
       const bootParams = new URLSearchParams(window.location.search);
       const urlChar = (bootParams.get("character") || "").trim().toLowerCase();
-      let initialCharId = characterList[0].id;
-      if (isTauri) {
-        try {
-          const prefChar = await tauriInvoke("get_active_character");
-          if (prefChar && characterList.some((c) => c.id === prefChar)) {
-            initialCharId = prefChar;
-          }
-        } catch (_) {}
+      let initialCharId =
+        registryDefaultChar && characterList.some((c) => c.id === registryDefaultChar)
+          ? registryDefaultChar
+          : characterList[0].id;
+      if (isTauri && typeof bootSettings?.character === "string") {
+        const prefChar = bootSettings.character.trim().toLowerCase();
+        if (prefChar && characterList.some((c) => c.id === prefChar)) {
+          initialCharId = prefChar;
+        }
       }
       try {
         const savedChar = localStorage.getItem("mechaShark.character");
@@ -704,6 +753,9 @@
         const savedLang = localStorage.getItem("mechaShark.lang");
         if (savedLang === "en" || savedLang === "ko") currentLang = savedLang;
       } catch (_) {}
+      if (typeof bootSettings?.lang === "string" && (bootSettings.lang === "ko" || bootSettings.lang === "en")) {
+        currentLang = bootSettings.lang;
+      }
       const tr = () => I18N[currentLang] || I18N.en;
 
       let currentTheme = "light";
@@ -739,19 +791,19 @@
 
       function updatePanelScrollAffordance() {
         if (!panelScrollWrapEl || !panelScrollEl) return;
+        if (document.body.classList.contains("hud-hidden")) return;
         const hasMoreBelow =
           panelScrollEl.scrollHeight - panelScrollEl.scrollTop - panelScrollEl.clientHeight > 4;
         panelScrollWrapEl.classList.toggle("has-overflow-bottom", hasMoreBelow);
       }
       panelScrollEl?.addEventListener("scroll", updatePanelScrollAffordance, { passive: true });
 
-      let lastInteractionAt = performance.now();
-      let desktopVisible = true;
-      let wakeRenderLoop = null;
       let bridgeConnected = false;
       let currentStatusDetail = "";
       let currentFpsDisplay = "-- fps";
       let invalidateUiRects = () => {};
+      let syncClickThroughOnMoveToggle = () => {};
+      let resetManualPoseSlidersUi = () => {};
 
       function bumpRenderActivity() {
         lastInteractionAt = performance.now();
@@ -784,11 +836,13 @@
         entry.el.classList.remove("visible");
         const idx = activeBubbles.indexOf(entry);
         if (idx >= 0) activeBubbles.splice(idx, 1);
+        invalidateUiRects();
         if (immediate) {
           if (entry.el.parentNode) entry.el.parentNode.removeChild(entry.el);
         } else {
           entry.rmTimer = setTimeout(() => {
             if (entry.el.parentNode) entry.el.parentNode.removeChild(entry.el);
+            invalidateUiRects();
           }, 210);
         }
       }
@@ -828,7 +882,10 @@
         } else if (isStatus) {
           const existing = activeBubbles.find((e) => !e.removed && e.isStatus);
           if (existing) {
-            if (existing.el.textContent !== clean) existing.el.textContent = clean;
+            if (existing.el.textContent !== clean) {
+              existing.el.textContent = clean;
+              invalidateUiRects();
+            }
             if (opts.accentColor) existing.el.style.borderLeftColor = opts.accentColor;
             if (existing.hideTimer) clearTimeout(existing.hideTimer);
             if (durationMs > 0) {
@@ -902,29 +959,46 @@
           removed: false,
         };
         activeBubbles.push(entry);
+        invalidateUiRects();
         el.addEventListener("click", () => {
           if (typeof opts.onClick === "function") opts.onClick();
           removeBubbleEntry(entry);
         });
 
         requestAnimationFrame(() => {
-          if (!entry.removed) el.classList.add("visible");
+          if (!entry.removed) {
+            el.classList.add("visible");
+            invalidateUiRects();
+          }
         });
 
         if (!isStatus && !isUpdate) {
-          let i = 0;
-          const step = Math.max(1, Math.ceil(clean.length / 26));
-          entry.typeTimer = setInterval(() => {
-            i = Math.min(clean.length, i + step);
-            el.textContent = clean.slice(0, i);
-            if (!isWaiting && i > 0) {
-              rig.pushSpeechTextChar(clean[i - 1]);
-            }
-            if (i >= clean.length) {
-              clearInterval(entry.typeTimer);
-              entry.typeTimer = null;
-            }
-          }, 22);
+          if (document.hidden || !desktopVisible) {
+            el.textContent = clean;
+            invalidateUiRects();
+          } else {
+            let i = 0;
+            const step = Math.max(1, Math.ceil(clean.length / 26));
+            entry.typeTimer = setInterval(() => {
+              if (document.hidden || !desktopVisible) {
+                el.textContent = clean;
+                clearInterval(entry.typeTimer);
+                entry.typeTimer = null;
+                invalidateUiRects();
+                return;
+              }
+              i = Math.min(clean.length, i + step);
+              el.textContent = clean.slice(0, i);
+              if (!isWaiting && i > 0) {
+                rig.pushSpeechTextChar(clean[i - 1]);
+              }
+              if (i >= clean.length) {
+                clearInterval(entry.typeTimer);
+                entry.typeTimer = null;
+                invalidateUiRects();
+              }
+            }, 22);
+          }
         }
 
         if (durationMs > 0) {
@@ -1085,21 +1159,30 @@
       });
       renderCharacterButtons();
 
-      async function applyCharacter(charId, persist = true) {
+      let pendingCharSwitch = null;
+      async function applyCharacter(charId, persistBackend = true, persistLocal = true) {
         const target = characterList.find((c) => c.id === charId);
-        if (!target || target.id === currentCharId || isSwitchingCharacter) {
-          return { ok: target?.id === currentCharId, character: currentCharId };
+        if (!target) {
+          return { ok: false, character: currentCharId };
+        }
+        if (isSwitchingCharacter) {
+          pendingCharSwitch = { charId: target.id, persistBackend, persistLocal };
+          return { ok: true, character: currentCharId, queued: true };
+        }
+        if (target.id === currentCharId) {
+          return { ok: true, character: currentCharId };
         }
         isSwitchingCharacter = true;
         bumpRenderActivity();
+        const prevCharId = currentCharId;
+        const prevEntry = resolveCharEntry(prevCharId);
+        const prevState = rig.stateName;
+        const prevAudioEnabled = rig.audioReactiveEnabled;
+        const prevAudioSens = rig.audioSensitivity;
+        const prevOverrides = { ...rig.overrides };
+        const prevWorkSec = rig.cumulativeWorkSec;
+        const prevIdleSec = rig.idleElapsed;
         try {
-          const prevState = rig.stateName;
-          const prevAudioEnabled = rig.audioReactiveEnabled;
-          const prevAudioSens = rig.audioSensitivity;
-          const prevOverrides = { ...rig.overrides };
-          const prevWorkSec = rig.cumulativeWorkSec;
-          const prevIdleSec = rig.idleElapsed;
-
           const manifestUrl = `../assets/${target.manifest}`;
           const assetsBase =
             target.assetsBase === "./" || !target.assetsBase
@@ -1118,6 +1201,7 @@
           rig.overrides.eyeGlow = prevOverrides.eyeGlow;
           rig.cumulativeWorkSec = prevWorkSec;
           rig.idleElapsed = prevIdleSec;
+          resetManualPoseSlidersUi();
           rig.setState(manifest.states[prevState] ? prevState : "idle", { forceEffects: false });
 
           for (const [id, b] of charBtnMap) b.classList.toggle("active", id === currentCharId);
@@ -1125,25 +1209,54 @@
             characterSelectEl.value = currentCharId;
           }
           syncCharacterFeatureUi();
-          await syncExternalSkins(allExternalSkins, null);
+          await syncExternalSkins(allExternalSkins, null, false);
           applyCamera(currentCamPreset || (isTauri ? "upper" : "full"), true, false);
           syncStateBadgeUi(rig.stateName, currentStatusDetail);
           requestAnimationFrame(updatePanelScrollAffordance);
 
-          if (persist) {
+          if (persistLocal) {
             try {
               localStorage.setItem("mechaShark.character", currentCharId);
             } catch (_) {}
-            if (isTauri) {
-              tauriInvoke("set_active_character", { charId: currentCharId }).catch(() => {});
-            }
+          }
+          if (persistBackend && isTauri) {
+            tauriInvoke("set_active_character", { charId: currentCharId }).catch(() => {});
           }
           return { ok: true, character: currentCharId };
         } catch (err) {
           console.error("[Character] Switch failed:", err);
+          // Attempt to restore previous character so canvas is never left blank
+          if (engine.layers.length === 0 && prevEntry) {
+            try {
+              const fbManifestUrl = `../assets/${prevEntry.manifest}`;
+              const fbAssetsBase =
+                prevEntry.assetsBase === "./" || !prevEntry.assetsBase
+                  ? "../assets/"
+                  : `../assets/${prevEntry.assetsBase}`;
+              manifest = await engine.loadManifest(fbManifestUrl, fbAssetsBase);
+              rig = new MechaSharkRig(engine, manifest, {
+                onSfx: (eventName, meta) => sfx.play(eventName, meta),
+                onAutoStateChange: (nextState) => syncStateBadgeUi(nextState),
+              });
+              rig.audioReactiveEnabled = prevAudioEnabled;
+              rig.audioSensitivity = prevAudioSens;
+              rig.overrides.physicsStrength = prevOverrides.physicsStrength;
+              rig.overrides.eyeGlow = prevOverrides.eyeGlow;
+              rig.cumulativeWorkSec = prevWorkSec;
+              rig.idleElapsed = prevIdleSec;
+              rig.setState(manifest.states[prevState] ? prevState : "idle", { forceEffects: false });
+            } catch (_) {}
+          }
           return { ok: false, character: currentCharId, error: err?.message };
         } finally {
           isSwitchingCharacter = false;
+          if (pendingCharSwitch) {
+            const next = pendingCharSwitch;
+            pendingCharSwitch = null;
+            if (next.charId !== currentCharId) {
+              applyCharacter(next.charId, next.persistBackend, next.persistLocal);
+            }
+          }
         }
       }
 
@@ -1189,54 +1302,89 @@
       });
       renderVariantButtons();
 
-      async function applyVariant(key, persist = true, forceReload = false) {
-        const res = await engine.setVariant(key, { forceReload });
-        if (!res.ok) {
-          if (res.reason === "asset_missing") {
-            showBubble(tr().skinMissing, {
-              statusStyle: true,
-              accentColor: STATUS_COLORS.working,
-              durationMs: 3200,
-            });
+      let skinOpChain = Promise.resolve();
+      let variantApplySeq = 0;
+
+      function applyVariant(key, persist = true, forceReload = false) {
+        const mySeq = ++variantApplySeq;
+        const run = async () => {
+          if (mySeq !== variantApplySeq) {
+            return { ok: false, variant: engine.getVariant(), reason: "superseded" };
+          }
+          const res = await engine.setVariant(key, { forceReload });
+          if (mySeq !== variantApplySeq) {
+            return { ok: false, variant: engine.getVariant(), reason: "superseded" };
+          }
+          if (!res.ok) {
+            if (res.reason === "asset_missing") {
+              showBubble(tr().skinMissing, {
+                statusStyle: true,
+                accentColor: STATUS_COLORS.working,
+                durationMs: 3200,
+              });
+            }
+            return res;
+          }
+          for (const [k, b] of variantBtnMap) b.classList.toggle("active", k === res.variant);
+          if (variantSelectEl.value !== res.variant) variantSelectEl.value = res.variant;
+          if (persist) {
+            try {
+              localStorage.setItem("mecha_shark_variant", res.variant);
+            } catch (_) {}
+            if (isTauri) {
+              tauriInvoke("set_active_skin", { skinId: res.variant }).catch(() => {});
+            }
           }
           return res;
-        }
-        for (const [k, b] of variantBtnMap) b.classList.toggle("active", k === res.variant);
-        if (variantSelectEl.value !== res.variant) variantSelectEl.value = res.variant;
-        if (persist) {
-          try {
-            localStorage.setItem("mecha_shark_variant", res.variant);
-          } catch (_) {}
-          if (isTauri) {
-            tauriInvoke("set_active_skin", { skinId: res.variant }).catch(() => {});
-          }
-        }
-        return res;
+        };
+        const p = skinOpChain.then(run, run);
+        skinOpChain = p.catch(() => {});
+        return p;
       }
 
-      async function syncExternalSkins(list, activateId = null) {
-        allExternalSkins = Array.isArray(list) ? list : [];
-        const scoped = allExternalSkins.filter(
-          (s) => (s?.character || "mecha_shark").toLowerCase() === currentCharId
-        );
-        engine.setExternalVariants(scoped);
-        renderVariantButtons();
-        requestAnimationFrame(updatePanelScrollAffordance);
-        const current = engine.getVariant();
-        const avail = engine.getVariants();
-        if (activateId && avail[activateId]) {
-          await applyVariant(activateId, true, false);
-        } else if (!avail[current]) {
-          await applyVariant("standard", false, false);
-        } else if (current !== "standard") {
-          await applyVariant(current, false, false);
-        }
+      function syncExternalSkins(list, activateId = null, persistActivate = false) {
+        const run = async () => {
+          allExternalSkins = Array.isArray(list) ? list : [];
+          const scoped = allExternalSkins.filter(
+            (s) => (s?.character || "mecha_shark").toLowerCase() === currentCharId
+          );
+          engine.setExternalVariants(scoped);
+          renderVariantButtons();
+          requestAnimationFrame(updatePanelScrollAffordance);
+          const current = engine.getVariant();
+          const avail = engine.getVariants();
+          const mySeq = ++variantApplySeq;
+          const targetKey =
+            activateId && avail[activateId]
+              ? activateId
+              : !avail[current]
+              ? "standard"
+              : current !== "standard"
+              ? current
+              : null;
+          if (!targetKey) return;
+          const res = await engine.setVariant(targetKey, { forceReload: false });
+          if (mySeq !== variantApplySeq || !res.ok) return;
+          for (const [k, b] of variantBtnMap) b.classList.toggle("active", k === res.variant);
+          if (variantSelectEl.value !== res.variant) variantSelectEl.value = res.variant;
+          if (persistActivate && activateId && res.variant === activateId) {
+            try {
+              localStorage.setItem("mecha_shark_variant", res.variant);
+            } catch (_) {}
+            if (isTauri) {
+              tauriInvoke("set_active_skin", { skinId: res.variant }).catch(() => {});
+            }
+          }
+        };
+        const p = skinOpChain.then(run, run);
+        skinOpChain = p.catch(() => {});
+        return p;
       }
 
       document.getElementById("btnReloadSkins").addEventListener("click", async () => {
         if (isTauri) {
+          // Rust `reload_skins` calls `refresh_external_skins`, which emits `skins:updated`
           const list = await tauriInvoke("reload_skins", { activate: null }).catch(() => []);
-          await syncExternalSkins(list);
           showBubble(tr().skinsFound((list || []).length), {
             statusStyle: true,
             accentColor: "var(--accent-active)",
@@ -1245,7 +1393,7 @@
         } else if (bridgeOrigin) {
           fetch(`${bridgeOrigin}/api/skins`, { cache: "no-store" })
             .then((r) => (r.ok ? r.json() : null))
-            .then((d) => d && syncExternalSkins(d.skins || []))
+            .then((d) => d && syncExternalSkins(d.skins || [], null, false))
             .catch(() => {});
         }
       });
@@ -1295,29 +1443,15 @@
         return null;
       }
 
-      function syncActiveAgentUi(agentId, stateKey = rig.stateName) {
+      function syncActiveAgentUi(agentId, _stateKey = rig.stateName) {
         if (agentId === "antigravity" || agentId === "codex") {
           currentActiveAgent = agentId;
         }
-        const isBusy =
-          stateKey === "thinking" ||
-          stateKey === "working" ||
-          stateKey === "waiting" ||
-          stateKey === "responding" ||
-          stateKey === "error";
-        const activeDotCol = isBusy
-          ? STATUS_COLORS[stateKey] || "var(--accent-active)"
-          : "var(--accent-active)";
         for (const btn of [btnAgentAgy, btnAgentCodex]) {
           if (!btn) continue;
           const active = Boolean(currentActiveAgent && btn.dataset.agent === currentActiveAgent);
           btn.classList.toggle("active", active);
           btn.setAttribute("aria-pressed", active ? "true" : "false");
-          if (active) {
-            btn.style.setProperty("--agent-dot-color", activeDotCol);
-          } else {
-            btn.style.removeProperty("--agent-dot-color");
-          }
         }
         refreshStateStatusTooltip();
       }
@@ -1366,7 +1500,7 @@
       }
 
       let syncUpdateUi = () => {};
-      function applyLanguage(lang, persist = true) {
+      function applyLanguage(lang, persistBackend = true, persistLocal = true) {
         currentLang = lang === "ko" ? "ko" : "en";
         const dict = tr();
         document.documentElement.lang = currentLang;
@@ -1392,19 +1526,19 @@
         }
         syncStateBadgeUi(rig.stateName, currentStatusDetail);
         syncUpdateUi();
-        if (persist) {
+        if (persistLocal) {
           try {
             localStorage.setItem("mechaShark.lang", currentLang);
           } catch (_) {}
-          if (isTauri) {
-            tauriInvoke("set_language", { lang: currentLang }).catch(() => {});
-          }
+        }
+        if (persistBackend && isTauri) {
+          tauriInvoke("set_language", { lang: currentLang }).catch(() => {});
         }
       }
       document.querySelectorAll("[data-lang]").forEach((btn) => {
-        btn.addEventListener("click", () => applyLanguage(btn.dataset.lang, true));
+        btn.addEventListener("click", () => applyLanguage(btn.dataset.lang, true, true));
       });
-      applyLanguage(currentLang, false);
+      applyLanguage(currentLang, false, false);
 
       const btnCheckUpdate = document.getElementById("btnCheckUpdate");
       const lblCheckUpdate = document.getElementById("lblCheckUpdate");
@@ -1415,7 +1549,7 @@
       const DEFAULT_RELEASES_URL = "https://github.com/jetdragon111/agent-companion/releases/latest";
       const updateState = {
         status: "idle", // "idle" | "checking" | "available" | "up_to_date" | "error"
-        currentVersion: manifest.version || "1.4.2",
+        currentVersion: manifest.version || "1.5.0",
         latestVersion: null,
         releaseUrl: DEFAULT_RELEASES_URL,
       };
@@ -1539,9 +1673,14 @@
       renderUpdateUi();
 
       let syncCompanionTestUi = () => {};
+      let bubbleTestReturnTimer = null;
 
       function applyState(key, detail = "", bubble = "", forceEffects = false, bubbles = null) {
         if (!manifest.states[key]) return;
+        if (bubbleTestReturnTimer) {
+          clearTimeout(bubbleTestReturnTimer);
+          bubbleTestReturnTimer = null;
+        }
         bumpRenderActivity();
         rig.setState(key, { forceEffects });
         syncStateBadgeUi(key, detail);
@@ -1657,12 +1796,16 @@
         }
       }
 
+      const controlPanelRootEl = document.getElementById("controlPanel");
+      if (controlPanelRootEl) {
+        controlPanelRootEl.inert = document.body.classList.contains("hud-hidden");
+      }
+
       function toggleHudVisibility() {
         bumpRenderActivity();
         const hidden = document.body.classList.toggle("hud-hidden");
+        if (controlPanelRootEl) controlPanelRootEl.inert = hidden;
         invalidateUiRects();
-        setTimeout(invalidateUiRects, 220);
-        engine.updateCanvasRect();
         syncHudViewportLayout();
         if (!hidden) {
           fpsLabel.textContent = currentFpsDisplay;
@@ -1672,6 +1815,10 @@
         }
       }
       document.getElementById("hudToggle").addEventListener("click", toggleHudVisibility);
+      if (controlPanelRootEl) {
+        controlPanelRootEl.addEventListener("pointerdown", bumpRenderActivity, { passive: true });
+        controlPanelRootEl.addEventListener("input", bumpRenderActivity, { passive: true });
+      }
 
       // Keep expanded accordion content visible inside scrollable HUD on small windows
       document.querySelectorAll("details.acc-item").forEach((det) => {
@@ -1752,6 +1899,25 @@
         applySuitFinish(engine.suitSmooth, parseFloat(slSuitPattern.value), true);
       });
 
+      resetManualPoseSlidersUi = () => {
+        for (const [slId, valId, defVal, label] of [
+          ["slGazeX", "valGazeX", 0, "auto"],
+          ["slGazeY", "valGazeY", 0, "auto"],
+          ["slBlink", "valBlink", 0, "auto"],
+          ["slJaw", "valJaw", 0, "auto"],
+          ["slBrow", "valBrow", 0, "auto"],
+          ["slTilt", "valTilt", 0, "auto"],
+        ]) {
+          const sl = document.getElementById(slId);
+          if (sl) {
+            sl.value = defVal;
+            paintSliderTrack(sl);
+          }
+          const lb = document.getElementById(valId);
+          if (lb) lb.textContent = label;
+        }
+      };
+
       document.getElementById("btnAutoReset").addEventListener("click", () => {
         rig.overrides.gazeX = null;
         rig.overrides.gazeY = null;
@@ -1762,13 +1928,8 @@
         rig.overrides.physicsStrength = 1.0;
         rig.overrides.eyeGlow = 1.0;
         applySuitFinish(DEFAULT_SUIT_SMOOTH, DEFAULT_SUIT_PATTERN, true);
+        resetManualPoseSlidersUi();
         for (const [slId, valId, defVal, label] of [
-          ["slGazeX", "valGazeX", 0, "auto"],
-          ["slGazeY", "valGazeY", 0, "auto"],
-          ["slBlink", "valBlink", 0, "auto"],
-          ["slJaw", "valJaw", 0, "auto"],
-          ["slBrow", "valBrow", 0, "auto"],
-          ["slTilt", "valTilt", 0, "auto"],
           ["slPhys", "valPhys", 1, "1.00"],
           ["slGlow", "valGlow", 1, "1.00"],
         ]) {
@@ -1887,7 +2048,6 @@
         syncCompanionTestUi();
       });
 
-      let bubbleTestReturnTimer = null;
       btnTestBubble.addEventListener("click", () => {
         sfx.unlock();
         btnTestBubble.classList.add("active");
@@ -1913,6 +2073,7 @@
         moveUnlocked = !!on;
         document.body.classList.toggle("move-unlocked", moveUnlocked);
         btnUnlockMove.setAttribute("aria-checked", moveUnlocked ? "true" : "false");
+        syncClickThroughOnMoveToggle(moveUnlocked);
         if (isTauri && moveUnlocked) {
           tauriInvoke("set_click_through", { ignore: false }).catch(() => {});
         }
@@ -1948,18 +2109,18 @@
         ro.observe(canvas);
         if (panelScrollEl) ro.observe(panelScrollEl);
       }
+      let winSizeTimer = null;
       window.addEventListener("resize", () => {
         engine.updateCanvasRect();
         invalidateUiRects();
         syncHudViewportLayout();
         updatePanelScrollAffordance();
-      });
-
-      if (isTauri) {
-        let winSizeTimer = null;
-        window.addEventListener("resize", () => {
+        if (isTauri) {
           if (winSizeTimer) clearTimeout(winSizeTimer);
+          if (performance.now() < suppressWindowSizeSaveUntil) return;
           winSizeTimer = setTimeout(() => {
+            winSizeTimer = null;
+            if (performance.now() < suppressWindowSizeSaveUntil) return;
             if (window.innerWidth >= 180 && window.innerHeight >= 220) {
               try {
                 localStorage.setItem(
@@ -1969,8 +2130,8 @@
               } catch (_) {}
             }
           }, 260);
-        });
-      }
+        }
+      });
 
       let pointerDown = false;
       let dragMode = null;
@@ -1983,16 +2144,31 @@
       let petAccumDx = 0;
       let petAccumDy = 0;
 
+      let hoverCheckPending = false;
+      let lastHoverX = 0;
+      let lastHoverY = 0;
+
       window.addEventListener("pointermove", (e) => {
         const rect = engine._getCanvasRect();
-        const nx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
-        const ny = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1;
-        rig.setPointerNormalized(nx, ny);
+        if (!isTauri) {
+          const nx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+          const ny = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1;
+          rig.setPointerNormalized(nx, ny);
+        }
 
         if (!pointerDown && e.target === canvas) {
-          const hover = engine.isOpaqueAt(e.clientX, e.clientY, 36);
-          canvas.classList.toggle("hover-character", hover);
-          if (hover) bumpRenderActivity();
+          lastHoverX = e.clientX;
+          lastHoverY = e.clientY;
+          if (!hoverCheckPending) {
+            hoverCheckPending = true;
+            requestAnimationFrame(() => {
+              hoverCheckPending = false;
+              if (pointerDown) return;
+              const hover = engine.isOpaqueAt(lastHoverX, lastHoverY, 24);
+              canvas.classList.toggle("hover-character", hover);
+              if (hover) bumpRenderActivity();
+            });
+          }
         }
 
         if (!pointerDown) return;
@@ -2047,7 +2223,7 @@
         lastY = e.clientY;
       });
 
-      window.addEventListener("pointerleave", () => {
+      document.documentElement.addEventListener("pointerleave", () => {
         rig.pointerActive = false;
       });
 
@@ -2121,7 +2297,13 @@
             if (isTauri) tauriInvoke("sync_move_unlocked", { unlocked: false }).catch(() => {});
           }
           if (panViewMode) setPanViewMode(false);
-        } else if (e.ctrlKey || e.metaKey || e.altKey) {
+          return;
+        }
+        const tag = e.target?.tagName;
+        if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || e.target?.isContentEditable) {
+          return;
+        }
+        if (e.ctrlKey || e.metaKey || e.altKey) {
           return;
         } else if (e.key === "h" || e.key === "H") {
           toggleHudVisibility();
@@ -2260,30 +2442,22 @@
         applyAudioReactive(nextOn, v, true, nextOn !== rig.audioReactiveEnabled);
       });
 
-      if (isTauri) {
-        // Hydrate authoritative backend settings once on startup without redundant disk writes
-        tauriInvoke("get_settings")
-          .then((st) => {
-            if (!st || typeof st !== "object") return;
-            if (typeof st.lang === "string" && (st.lang === "ko" || st.lang === "en") && st.lang !== currentLang) {
-              applyLanguage(st.lang, false);
-            }
-            if (typeof st.ambientRim === "boolean") {
-              applyAmbientRim(st.ambientRim, engine.rimIntensity, false, false);
-            }
-            if (st.ambientRimRgba && typeof st.ambientRimRgba.r === "number") {
-              engine.setAmbientRimColor(
-                st.ambientRimRgba.r,
-                st.ambientRimRgba.g,
-                st.ambientRimRgba.b,
-                st.ambientRimRgba.strength
-              );
-            }
-            if (typeof st.audioReactive === "boolean") {
-              applyAudioReactive(st.audioReactive, rig.audioSensitivity, false, false);
-            }
-          })
-          .catch(() => {});
+      if (isTauri && bootSettings) {
+        // Hydrate authoritative backend settings fetched in parallel at boot
+        if (typeof bootSettings.ambientRim === "boolean") {
+          applyAmbientRim(bootSettings.ambientRim, engine.rimIntensity, false, false);
+        }
+        if (bootSettings.ambientRimRgba && typeof bootSettings.ambientRimRgba.r === "number") {
+          engine.setAmbientRimColor(
+            bootSettings.ambientRimRgba.r,
+            bootSettings.ambientRimRgba.g,
+            bootSettings.ambientRimRgba.b,
+            bootSettings.ambientRimRgba.strength
+          );
+        }
+        if (typeof bootSettings.audioReactive === "boolean") {
+          applyAudioReactive(bootSettings.audioReactive, rig.audioSensitivity, false, false);
+        }
       }
 
       const params = new URLSearchParams(window.location.search);
@@ -2303,19 +2477,6 @@
           savedCam = localStorage.getItem("mecha_shark_camera") || "upper";
         } catch (_) {}
         applyCamera(manifest.cameraPresets[savedCam] ? savedCam : "upper", true, false);
-        try {
-          const rawSz = localStorage.getItem("mechaShark.windowSize");
-          if (rawSz) {
-            const parsedSz = JSON.parse(rawSz);
-            if (parsedSz?.w >= 180 && parsedSz?.h >= 220) {
-              tauriInvoke("set_window_size", {
-                width: parsedSz.w,
-                height: parsedSz.h,
-                reposition: true,
-              }).catch(() => {});
-            }
-          }
-        } catch (_) {}
       }
 
       syncHudViewportLayout();
@@ -2606,14 +2767,27 @@
         invalidateUiRects = () => {
           uiRectCache = null;
         };
-        controlPanelEl?.addEventListener("transitionend", invalidateUiRects);
+        syncClickThroughOnMoveToggle = (unlocked) => {
+          lastIgnoreCursor = unlocked ? false : null;
+        };
+        controlPanelEl?.addEventListener("transitionend", (ev) => {
+          if (ev.target === controlPanelEl) invalidateUiRects();
+        });
 
         function getUiRects() {
           if (!uiRectCache) {
+            const bubbleRects = [];
+            for (const entry of activeBubbles) {
+              if (!entry.removed) {
+                bubbleRects.push(entry.el.getBoundingClientRect());
+              }
+            }
             uiRectCache = {
               hudToggle: hudToggleEl ? hudToggleEl.getBoundingClientRect() : null,
               controlPanel: controlPanelEl ? controlPanelEl.getBoundingClientRect() : null,
               seGrip: seGripEl ? seGripEl.getBoundingClientRect() : null,
+              bubbleStack: bubbleRects.length > 0 && bubbleStackEl ? bubbleStackEl.getBoundingClientRect() : null,
+              bubbleRects,
             };
           }
           return uiRectCache;
@@ -2622,11 +2796,6 @@
         function pointInRect(r, x, y, pad = 2) {
           if (!r || r.width <= 0 || r.height <= 0) return false;
           return x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
-        }
-
-        function pointInVisibleRect(el, x, y, pad = 2) {
-          if (!el) return false;
-          return pointInRect(el.getBoundingClientRect(), x, y, pad);
         }
 
         function isInteractiveAtClient(clientX, clientY) {
@@ -2640,37 +2809,28 @@
             if (pointInRect(rects.seGrip, clientX, clientY, 4)) return true;
           }
           if (pointInRect(rects.hudToggle, clientX, clientY, 4)) return true;
-          for (const entry of activeBubbles) {
-            if (!entry.removed && pointInVisibleRect(entry.el, clientX, clientY, 2)) {
-              return true;
+          if (rects.bubbleStack && pointInRect(rects.bubbleStack, clientX, clientY, 4)) {
+            for (const br of rects.bubbleRects) {
+              if (pointInRect(br, clientX, clientY, 2)) {
+                return true;
+              }
             }
           }
-          return engine.isOpaqueAt(clientX, clientY, 22);
+          return engine.isOpaqueAt(clientX, clientY, 24);
         }
 
         tauriListen("global-cursor", (ev) => {
           const p = ev.payload;
           if (!p) return;
-          if (p.insideWindow) bumpRenderActivity();
           rig.setGlobalPointer(p.dxNorm ?? 0, p.dyNorm ?? 0, p.distPx ?? 0);
-          const shouldIgnore = p.insideWindow
-            ? !isInteractiveAtClient(p.clientX, p.clientY)
-            : !(moveUnlocked || pointerDown);
+          const interactive = p.insideWindow
+            ? isInteractiveAtClient(p.clientX, p.clientY)
+            : (moveUnlocked || pointerDown);
+          if (p.insideWindow && interactive) bumpRenderActivity();
+          const shouldIgnore = !interactive;
           if (shouldIgnore !== lastIgnoreCursor) {
             lastIgnoreCursor = shouldIgnore;
             tauriInvoke("set_click_through", { ignore: shouldIgnore }).catch(() => {});
-          }
-        });
-
-        tauriListen("window:visibility", (ev) => {
-          const vis = ev.payload?.visible !== false;
-          const wasVisible = desktopVisible;
-          desktopVisible = vis;
-          if (vis && !wasVisible) {
-            lastInteractionAt = performance.now();
-            if (!document.hidden && typeof wakeRenderLoop === "function") {
-              wakeRenderLoop(true);
-            }
           }
         });
 
@@ -2697,15 +2857,15 @@
         tauriListen("skins:updated", (ev) => {
           const p = ev.payload;
           if (!p) return;
-          syncExternalSkins(p.skins || [], p.activate || null);
+          syncExternalSkins(p.skins || [], p.activate || null, false);
         });
 
         tauriListen("tray:command", (ev) => {
           const cmd = ev.payload;
           if (!cmd || typeof cmd !== "object") return;
-          if (cmd.type === "character" && cmd.value) applyCharacter(cmd.value, false);
+          if (cmd.type === "character" && cmd.value) applyCharacter(cmd.value, false, true);
           else if (cmd.type === "variant" && cmd.value) applyVariant(cmd.value);
-          else if (cmd.type === "lang" && cmd.value) applyLanguage(cmd.value, false);
+          else if (cmd.type === "lang" && cmd.value) applyLanguage(cmd.value, false, true);
           else if (cmd.type === "camera" && cmd.value) applyCamera(cmd.value);
           else if (cmd.type === "fps" && cmd.value) applyFpsCap(Number(cmd.value));
           else if (cmd.type === "sfx" && cmd.value) {
@@ -2720,6 +2880,11 @@
           } else if (cmd.type === "audio_reactive") {
             applyAudioReactive(Boolean(cmd.value), rig.audioSensitivity, true, false);
           } else if (cmd.type === "reset_window_size") {
+            if (winSizeTimer) {
+              clearTimeout(winSizeTimer);
+              winSizeTimer = null;
+            }
+            suppressWindowSizeSaveUntil = performance.now() + 450;
             try {
               localStorage.removeItem("mechaShark.windowSize");
             } catch (_) {}
@@ -2856,7 +3021,14 @@
         isBridgeConnected: () => bridgeConnected,
       };
 
+      function isAllowedMessageOrigin(origin) {
+        if (!origin) return false;
+        if (origin === window.location.origin) return true;
+        return /^https?:\/\/(127\.0\.0\.1|localhost|tauri\.localhost)(:\d+)?$/i.test(origin);
+      }
+
       window.addEventListener("message", (ev) => {
+        if (!isAllowedMessageOrigin(ev.origin)) return;
         const msg = ev.data;
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "agy:state" && msg.state) {
@@ -2880,6 +3052,7 @@
 
       let lastTime = performance.now();
       let lastWallTime = Date.now();
+      let nextFrameDue = lastTime;
       let fpsFrames = 0;
       let fpsAccum = 0;
       let frameDelayTimer = null;
@@ -2907,12 +3080,16 @@
         if (frameDelayTimer) {
           clearTimeout(frameDelayTimer);
           frameDelayTimer = null;
-          if (resetClock) lastTime = performance.now();
+          const now = performance.now();
+          nextFrameDue = now;
+          if (resetClock) lastTime = now;
           scheduleNextFrame();
           return;
         }
         if (resetClock || !rafScheduled) {
-          if (resetClock) lastTime = performance.now();
+          const now = performance.now();
+          nextFrameDue = now;
+          if (resetClock) lastTime = now;
           scheduleNextFrame();
         }
       };
@@ -2924,7 +3101,6 @@
       });
 
       function computeEffectiveFps(now) {
-        const hudVisible = !document.body.classList.contains("hud-hidden");
         const camSettling =
           Math.abs(engine.camera.zoom - engine.cameraTarget.zoom) > 0.002 ||
           Math.abs(engine.camera.centerX - engine.cameraTarget.centerX) > 0.001 ||
@@ -2933,7 +3109,6 @@
           rig.stateName !== "idle" && rig.stateName !== "drowsy" && rig.stateName !== "sleeping";
         const recentlyInteracted = now - lastInteractionAt < 2500;
         if (
-          hudVisible ||
           pointerDown ||
           activeBubbles.length > 0 ||
           activeState ||
@@ -2956,18 +3131,32 @@
           const hiddenDt = Math.max(0, (wallNow - lastWallTime) / 1000);
           lastWallTime = wallNow;
           lastTime = now;
+          nextFrameDue = now;
           if (hiddenDt > 0) rig.advanceWallClock(hiddenDt);
           return;
         }
 
-        const dt = (now - lastTime) / 1000;
+        const effFps = computeEffectiveFps(now);
+        // Cap rendering to targetFps (e.g. 60fps) on 120/144/240Hz monitors without dropping 60Hz frames
+        if (now + 2.5 < nextFrameDue) {
+          if (effFps >= 58) {
+            scheduleNextFrame();
+          } else {
+            scheduleDelayedFrame(Math.max(4, nextFrameDue - now - 3));
+          }
+          return;
+        }
+
+        const dt = Math.max(0, (now - lastTime) / 1000);
         const wallDt = Math.max(0, (wallNow - lastWallTime) / 1000);
         lastTime = now;
         lastWallTime = wallNow;
 
-        rig.update(dt, wallDt);
-        engine.render(dt);
-        if (debugSeamsEnabled) renderDebugSeams();
+        if (!isSwitchingCharacter) {
+          rig.update(dt, wallDt);
+          engine.render(dt);
+          if (debugSeamsEnabled) renderDebugSeams();
+        }
 
         fpsFrames++;
         fpsAccum += dt;
@@ -2982,13 +3171,13 @@
           fpsAccum = 0;
         }
 
+        const targetMs = 1000 / Math.max(10, effFps);
+        nextFrameDue = now - nextFrameDue > targetMs * 2 ? now + targetMs : nextFrameDue + targetMs;
         // Timer-paced wakeups for <=30fps eco/idle/sleeping avoid 60-144Hz VSync wakeups
-        const effFps = computeEffectiveFps(now);
         if (effFps >= 58) {
           scheduleNextFrame();
         } else {
-          const targetMs = 1000 / Math.max(10, effFps);
-          scheduleDelayedFrame(Math.max(4, targetMs - 8));
+          scheduleDelayedFrame(Math.max(4, nextFrameDue - now - 4));
         }
       }
 

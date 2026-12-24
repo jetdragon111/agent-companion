@@ -1,5 +1,5 @@
 {
-  "version": "1.4.2",
+  "version": "1.5.0",
   "character": "mecha_shark",
   "defaultVariant": "standard",
   "variants": {
@@ -611,8 +611,8 @@
         221
       ],
       "mesh": {
-        "cols": 2,
-        "rows": 4,
+        "cols": 1,
+        "rows": 1,
         "mode": "rigid"
       },
       "physics": {
@@ -679,8 +679,8 @@
         287
       ],
       "mesh": {
-        "cols": 2,
-        "rows": 2,
+        "cols": 1,
+        "rows": 1,
         "mode": "rigid"
       }
     },
@@ -700,8 +700,8 @@
         282
       ],
       "mesh": {
-        "cols": 2,
-        "rows": 2,
+        "cols": 1,
+        "rows": 1,
         "mode": "rigid"
       }
     },
@@ -723,8 +723,8 @@
         276
       ],
       "mesh": {
-        "cols": 2,
-        "rows": 2,
+        "cols": 1,
+        "rows": 1,
         "mode": "rigid"
       }
     },
@@ -746,8 +746,8 @@
         276
       ],
       "mesh": {
-        "cols": 2,
-        "rows": 2,
+        "cols": 1,
+        "rows": 1,
         "mode": "rigid"
       }
     },
@@ -811,8 +811,8 @@
         395
       ],
       "mesh": {
-        "cols": 4,
-        "rows": 4,
+        "cols": 1,
+        "rows": 1,
         "mode": "rigid"
       }
     },
@@ -832,8 +832,8 @@
         266
       ],
       "mesh": {
-        "cols": 2,
-        "rows": 2,
+        "cols": 1,
+        "rows": 1,
         "mode": "rigid"
       }
     },
@@ -853,8 +853,8 @@
         268
       ],
       "mesh": {
-        "cols": 2,
-        "rows": 2,
+        "cols": 1,
+        "rows": 1,
         "mode": "rigid"
       }
     }

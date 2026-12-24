@@ -2,6 +2,24 @@
 
 All notable changes to Agent Companion are documented in this file.
 
+## v1.5.0
+
+### OpenAI Codex Integration & Multi-Agent Arbitration
+- Added OpenAI Codex (Desktop App & CLI) integration via non-blocking (`async: true`) global hooks (`~/.codex/hooks.json`, `agent-companion.exe --hook-codex`) and an incremental open-handle `~/.codex/sessions/**/rollout-*.jsonl` watcher immune to frozen Windows NTFS `mtime`, supporting `thinking`, intermediate `commentary` bubbles, tool status, `waiting` prompts, command errors, and final replies.
+- Added Last-Active-Wins multi-agent arbitration (`AgentKind`) so Antigravity and Codex can run side by side without passive `idle`/`done` events interrupting the active agent, plus a compact `Agy | Codex` active-agent badge on the collapsed `Agent State` HUD tab and Tray `Hooks` submenu.
+- Added [docs/STATE_BRIDGE.md](docs/STATE_BRIDGE.md) documenting the complete Antigravity and Codex state transition, hook, watcher, and arbitration architecture.
+
+### Stability, Audio, Rendering & Bridge Fixes
+- Separated `rim_wake` and `audio_reactive` `WakeSignal` instances (with a 150ms rim capture cooldown) so dragging the window never triggers 30 Hz GDI captures or interrupts active WASAPI audio envelopes.
+- Fixed click-through deadlocks when exiting `sleeping` or locking Move/Resize mode, unified Tauri gaze input onto `global-cursor`, added keyboard shortcut guards for `<select>` inputs, fixed hidden-HUD focus trapping (`visibility: hidden` + `inert`), fixed `reset_window_size` persistence races, and added `postMessage` local-origin validation.
+- Fixed WebGL2/VFX/Rig edge cases: circular eviction in `vfx.js` when reaching `MAX_PARTICLES`, atomic generation-guarded `setVariant` swaps with full GL disposal, `FBO` failure latching, `rig.js` `setState` wake-up ordering and no-op guard, zeroing spring velocities when `physicsStrength == 0`, non-negative `dt` clamping, and async `AudioContext.resume()` playback recovery.
+- Hardened Rust and Python bridges: fixed `on_watcher_final_reply_from` bubble overwrite, same-prompt UIA stale detection, atomic `StateHub` transitions with 300s `working` safety TTLs, Codex delta parser precedence and key parity, SSE lag resync and client EOF detection, `GdiFlush()` + `HALFTONE` + combined-strip weighting in `ambient_rim.rs`, automatic Windows default audio device change recovery + `dt`-scaled DSP + 24/32-bit PCM support in `audio_reactive.rs`, atomic `hooks.json` writes with `\\?\` path normalization, nanosecond skin `mtime` + symlink boundary checks, strict semver/URL checks in `updater.rs`, and scoped static serving + timer cleanup in `bridge/server.py` and UTF-8/no-proxy handling in `bridge/agy_hook.py`.
+
+### Performance, GPU, Memory & Binary Size Optimizations
+- Pre-baked static 10-tap Ambient Rim masks into 1/4-resolution WebGL2 `R8` textures on layer load/swap (10 RGBA taps -> 1 `R8` tap per pixel), reduced all `rigid` character layers to `1x1` quads, lazily compiled suit-bake shaders, compacted uniform-softness `sampleMap` to 1 byte/pixel, cached rig/engine layer references, removed per-frame VFX allocations/redundant passes, and auto-suspended Web Audio `AudioContext` after idle silence.
+- Added a phase-accumulator 60 fps ceiling on 120/144/240 Hz monitors, allowed idle FPS throttling while the HUD is open, removed `#stage` CSS resize transitions (avoiding ~12 WebGL backbuffer reallocations per HUD toggle) and redundant `backdrop-filter` blur passes (keeping lighter `blur(6px)` only on `<= 680px` bottom-sheet overlays), parallelized `registry.json` + `get_settings` startup IPC, cached bubble rects, and removed the unused `Pretendard-Bold.subset.woff2` subset (-264 KB).
+- Offloaded blocking HTTP/sequence disk I/O to `spawn_blocking`, replaced 100ms sequence polling with monotonic `sleep_until`, added 16 KB fast-path tail reads and single-open Codex incremental reads with deleted-file pruning, added cached-HWND and last-turn fast-paths in `uia_watcher.rs`, accelerated `audio_reactive.rs` autocorrelation with prefix sums, eliminated double disk scans on skin hot-reload, removed `winreg 0.55` in favor of `Win32_System_Registry`, and trimmed unused `regex` Unicode tables.
+
 ## v1.4.2
 
 ### App Rename & Cleanup

@@ -4,9 +4,7 @@ use crate::WakeSignal;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
-#[cfg(test)]
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -142,25 +140,25 @@ pub fn extract_reply_sentences(text: &str, max_sentences: usize, max_chars: usiz
             continue;
         }
 
-        // Split line on terminal punctuation followed by whitespace
-        let mut cur = String::new();
-        let chars: Vec<char> = line.chars().collect();
+        // Split line on terminal punctuation followed by whitespace (zero Vec<char> allocation)
+        let mut cur = String::with_capacity(line.len());
+        let mut chars = line.chars().peekable();
         let mut parts: Vec<String> = Vec::new();
-        for (i, &ch) in chars.iter().enumerate() {
+        while let Some(ch) = chars.next() {
             cur.push(ch);
             let is_term = matches!(ch, '.' | '!' | '?' | '。' | '！' | '？');
-            let next_is_ws = chars.get(i + 1).map(|c| c.is_whitespace()).unwrap_or(false);
+            let next_is_ws = chars.peek().map(|c| c.is_whitespace()).unwrap_or(false);
             if is_term && next_is_ws {
-                let trimmed = cur.trim().to_string();
+                let trimmed = cur.trim();
                 if !trimmed.is_empty() {
-                    parts.push(trimmed);
+                    parts.push(trimmed.to_string());
                 }
                 cur.clear();
             }
         }
-        let rem = cur.trim().to_string();
+        let rem = cur.trim();
         if !rem.is_empty() {
-            parts.push(rem);
+            parts.push(rem.to_string());
         }
 
         for part in parts {
@@ -193,11 +191,11 @@ pub fn extract_reply_sentences(text: &str, max_sentences: usize, max_chars: usiz
 
     let mut result = Vec::new();
     for s in raw_sentences {
-        let cleaned = re.multi_space.replace_all(&s, " ").trim().to_string();
+        let cleaned = s.trim();
         if cleaned.chars().count() < 3 {
             continue;
         }
-        result.push(truncate_ellipsis(&cleaned, max_chars));
+        result.push(truncate_ellipsis(cleaned, max_chars));
         if result.len() >= max_sentences {
             break;
         }
@@ -249,10 +247,11 @@ fn walk_codex_rollouts(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
         return;
     };
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
         let p = entry.path();
-        if p.is_dir() {
+        if ft.is_dir() {
             walk_codex_rollouts(&p, depth + 1, out);
-        } else if p.is_file() {
+        } else if ft.is_file() {
             let is_jsonl = p
                 .extension()
                 .and_then(|e| e.to_str())
@@ -302,7 +301,7 @@ fn canonicalize_allowed_transcript(path: &Path) -> Option<(PathBuf, AgentKind)> 
     None
 }
 
-fn read_tail_utf8(path: &Path, max_bytes: u64) -> Option<String> {
+fn read_tail_utf8_with_len(path: &Path, max_bytes: u64) -> Option<(String, u64)> {
     let mut f = File::open(path).ok()?;
     let size = f.metadata().ok()?.len();
     let start = size.saturating_sub(max_bytes);
@@ -310,7 +309,12 @@ fn read_tail_utf8(path: &Path, max_bytes: u64) -> Option<String> {
     f.seek(SeekFrom::Start(start)).ok()?;
     let mut buf = Vec::with_capacity(expected);
     f.read_to_end(&mut buf).ok()?;
-    Some(String::from_utf8_lossy(&buf).into_owned())
+    Some((String::from_utf8_lossy(&buf).into_owned(), size))
+}
+
+#[cfg(test)]
+fn read_tail_utf8(path: &Path, max_bytes: u64) -> Option<String> {
+    read_tail_utf8_with_len(path, max_bytes).map(|(s, _)| s)
 }
 
 fn normalize_transcript_key_path(path: &Path) -> String {
@@ -352,9 +356,17 @@ fn extract_codex_content_text(content: Option<&Value>) -> String {
     parts.join("\n")
 }
 
-fn read_latest_reply_from_file(path: &Path, max_sentences: usize, max_chars: usize) -> Option<(String, Vec<String>)> {
-    let raw = read_tail_utf8(path, 524_288)?;
-    let norm_path = normalize_transcript_key_path(path);
+fn build_codex_reply_key(norm_path: &str, turn_id: &str, text: &str) -> String {
+    let head: String = text.trim().chars().take(28).collect();
+    format!("{norm_path}#codex:{turn_id}:{head}")
+}
+
+fn parse_latest_reply_from_raw(
+    raw: &str,
+    norm_path: &str,
+    max_sentences: usize,
+    max_chars: usize,
+) -> Option<(String, Vec<String>)> {
     for line in raw.lines().rev() {
         let ln = line.trim();
         if ln.is_empty() {
@@ -382,8 +394,7 @@ fn read_latest_reply_from_file(path: &Path, max_sentences: usize, max_chars: usi
                     let sents = extract_reply_sentences(msg, max_sentences, max_chars);
                     if !sents.is_empty() {
                         let turn_id = payload.get("turn_id").and_then(|v| v.as_str()).unwrap_or("");
-                        let head: String = sents[0].chars().take(28).collect();
-                        let key = format!("{norm_path}#codex:{turn_id}:{head}");
+                        let key = build_codex_reply_key(norm_path, turn_id, &sents[0]);
                         return Some((key, sents));
                     }
                 } else if ptype == "item_completed" {
@@ -395,8 +406,7 @@ fn read_latest_reply_from_file(path: &Path, max_sentences: usize, max_chars: usi
                             let sents = extract_reply_sentences(&msg, max_sentences, max_chars);
                             if !sents.is_empty() {
                                 let turn_id = payload.get("turn_id").and_then(|v| v.as_str()).unwrap_or("");
-                                let head: String = sents[0].chars().take(28).collect();
-                                let key = format!("{norm_path}#codex:{turn_id}:{head}");
+                                let key = build_codex_reply_key(norm_path, turn_id, &sents[0]);
                                 return Some((key, sents));
                             }
                         }
@@ -419,8 +429,7 @@ fn read_latest_reply_from_file(path: &Path, max_sentences: usize, max_chars: usi
                             .and_then(|m| m.get("turn_id"))
                             .and_then(|v| v.as_str())
                             .unwrap_or("");
-                        let head: String = sents[0].chars().take(28).collect();
-                        let key = format!("{norm_path}#codex:{turn_id}:{head}");
+                        let key = build_codex_reply_key(norm_path, turn_id, &sents[0]);
                         return Some((key, sents));
                     }
                 }
@@ -462,17 +471,31 @@ fn read_latest_reply_from_file(path: &Path, max_sentences: usize, max_chars: usi
     None
 }
 
+fn read_latest_reply_from_file(path: &Path, max_sentences: usize, max_chars: usize) -> Option<(String, Vec<String>)> {
+    const FAST_TAIL_BYTES: u64 = 16_384;
+    const FULL_TAIL_BYTES: u64 = 524_288;
+    let norm_path = normalize_transcript_key_path(path);
+    let (fast_raw, total_len) = read_tail_utf8_with_len(path, FAST_TAIL_BYTES)?;
+    if let Some(found) = parse_latest_reply_from_raw(&fast_raw, &norm_path, max_sentences, max_chars) {
+        return Some(found);
+    }
+    if total_len <= FAST_TAIL_BYTES {
+        return None;
+    }
+    let (full_raw, _) = read_tail_utf8_with_len(path, FULL_TAIL_BYTES)?;
+    parse_latest_reply_from_raw(&full_raw, &norm_path, max_sentences, max_chars)
+}
+
 fn extract_latest_reply_info(
     transcript_path: Option<&str>,
     max_sentences: usize,
     max_chars: usize,
     max_age_sec: f64,
 ) -> Option<(String, Vec<String>)> {
-    if let Some(tp) = transcript_path {
+    if let Some(tp) = transcript_path.filter(|s| !s.trim().is_empty()) {
         if let Some((canon_p, _)) = canonicalize_allowed_transcript(Path::new(tp)) {
-            if let Some(res) = read_latest_reply_from_file(&canon_p, max_sentences, max_chars) {
-                return Some(res);
-            }
+            // Never fall back to a global cross-conversation scan when an explicit allowed transcript exists
+            return read_latest_reply_from_file(&canon_p, max_sentences, max_chars);
         }
     }
     let now = now_secs();
@@ -825,10 +848,13 @@ impl StateHub {
     }
 
     pub fn trigger_skins_reload(&self, activate: Option<String>) {
-        if let Ok(guard) = self.on_skins_reload.lock() {
-            if let Some(cb) = guard.as_ref() {
-                cb(activate);
-            }
+        let cb = self
+            .on_skins_reload
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(Arc::clone));
+        if let Some(cb) = cb {
+            cb(activate);
         }
     }
 
@@ -883,8 +909,21 @@ impl StateHub {
         snap
     }
 
-    fn apply_and_broadcast(
+    fn emit_snapshot(&self, snap: &WidgetStateSnapshot) {
+        let _ = self.tx.send(snap.clone());
+        let cb = self
+            .on_emit
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(Arc::clone));
+        if let Some(cb) = cb {
+            cb(snap);
+        }
+    }
+
+    fn apply_locked(
         &self,
+        g: &mut InnerState,
         state: &str,
         source: &str,
         detail: &str,
@@ -906,60 +945,93 @@ impl StateHub {
             clean_bubble = clean_bubbles[0].clone();
         }
 
-        let snap = {
-            let mut g = self.lock_inner();
-            let now = now_secs();
-            Self::advance_work_clock(&mut g, now, Some(state));
-            let incoming = AgentKind::from_source(source);
-            match incoming {
-                AgentKind::Antigravity | AgentKind::Codex => {
-                    if is_active_agent_state(state) {
-                        g.active_agent = Some(incoming);
-                        g.last_agent = Some(incoming);
-                        g.active_agent_updated_at = now;
-                    } else if state == "idle" && g.active_agent == Some(incoming) {
-                        g.active_agent = None;
-                        g.last_agent = Some(incoming);
-                    } else if g.last_agent.is_none() {
-                        g.last_agent = Some(incoming);
-                    }
-                }
-                AgentKind::Manual => {
-                    if matches!(state, "idle" | "drowsy" | "sleeping") {
-                        g.active_agent = None;
-                    }
+        let now = now_secs();
+        Self::advance_work_clock(g, now, Some(state));
+        let incoming = AgentKind::from_source(source);
+        match incoming {
+            AgentKind::Antigravity | AgentKind::Codex => {
+                if is_active_agent_state(state) {
+                    g.active_agent = Some(incoming);
+                    g.last_agent = Some(incoming);
+                    g.active_agent_updated_at = now;
+                } else if state == "idle" && g.active_agent == Some(incoming) {
+                    g.active_agent = None;
+                    g.last_agent = Some(incoming);
+                } else if g.last_agent.is_none() {
+                    g.last_agent = Some(incoming);
                 }
             }
-            let reported_agent = g
-                .active_agent
-                .or(g.last_agent)
-                .and_then(|k| k.as_id())
-                .map(|s| s.to_string());
-            g.seq += 1;
-            let snap = WidgetStateSnapshot {
-                state: state.to_string(),
-                source: source.to_string(),
-                active_agent: reported_agent,
-                detail: detail.to_string(),
-                bubble: clean_bubble,
-                bubbles: clean_bubbles,
-                camera,
-                work_sec: (g.work_sec * 10.0).round() / 10.0,
-                seq: g.seq,
-                updated_at: now,
-            };
-            g.current = snap.clone();
-            self.state_code.store(encode_state_code(state), Ordering::Relaxed);
-            snap
-        };
-
-        let _ = self.tx.send(snap.clone());
-        if let Ok(cb_guard) = self.on_emit.lock() {
-            if let Some(cb) = cb_guard.as_ref() {
-                cb(&snap);
+            AgentKind::Manual => {
+                if matches!(state, "idle" | "drowsy" | "sleeping") {
+                    g.active_agent = None;
+                }
             }
         }
+        let reported_agent = g
+            .active_agent
+            .or(g.last_agent)
+            .and_then(|k| k.as_id())
+            .map(|s| s.to_string());
+        g.seq += 1;
+        let snap = WidgetStateSnapshot {
+            state: state.to_string(),
+            source: source.to_string(),
+            active_agent: reported_agent,
+            detail: detail.to_string(),
+            bubble: clean_bubble,
+            bubbles: clean_bubbles,
+            camera,
+            work_sec: (g.work_sec * 10.0).round() / 10.0,
+            seq: g.seq,
+            updated_at: now,
+        };
+        g.current = snap.clone();
+        self.state_code.store(encode_state_code(state), Ordering::Relaxed);
         snap
+    }
+
+    fn apply_and_broadcast(
+        &self,
+        state: &str,
+        source: &str,
+        detail: &str,
+        camera: Option<String>,
+        bubble: &str,
+        bubbles: Vec<String>,
+    ) -> WidgetStateSnapshot {
+        let snap = {
+            let mut g = self.lock_inner();
+            self.apply_locked(&mut g, state, source, detail, camera, bubble, bubbles)
+        };
+        self.emit_snapshot(&snap);
+        snap
+    }
+
+    fn apply_if_gen_and_broadcast(
+        &self,
+        expected_gen: u64,
+        required_current_state: Option<&str>,
+        state: &str,
+        source: &str,
+        detail: &str,
+        camera: Option<String>,
+        bubble: &str,
+        bubbles: Vec<String>,
+    ) -> Option<WidgetStateSnapshot> {
+        let snap = {
+            let mut g = self.lock_inner();
+            if g.timer_gen != expected_gen {
+                return None;
+            }
+            if let Some(req) = required_current_state {
+                if g.current.state != req {
+                    return None;
+                }
+            }
+            self.apply_locked(&mut g, state, source, detail, camera, bubble, bubbles)
+        };
+        self.emit_snapshot(&snap);
+        Some(snap)
     }
 
     pub fn set_state(
@@ -982,29 +1054,38 @@ impl StateHub {
             "idle".to_string()
         };
 
-        let gen = {
+        let (gen, payload, applied) = {
             let mut g = self.lock_inner();
             let now = now_secs();
             if Self::should_ignore_for_arbitration(&g, source, state, now) {
-                return Ok(g.current.clone());
+                (g.timer_gen, g.current.clone(), false)
+            } else {
+                g.timer_gen = g.timer_gen.wrapping_add(1);
+                let gen = g.timer_gen;
+                let snap = self.apply_locked(&mut g, state, source, detail, camera, bubble, bubbles);
+                (gen, snap, true)
             }
-            g.timer_gen = g.timer_gen.wrapping_add(1);
-            g.timer_gen
         };
 
-        let payload = self.apply_and_broadcast(state, source, detail, camera, bubble, bubbles);
+        if !applied {
+            return Ok(payload);
+        }
+        self.emit_snapshot(&payload);
 
         if let Some(ttl_sec) = sanitize_ttl(ttl) {
             let hub = Arc::clone(self);
             self.spawn_task(async move {
                 tokio::time::sleep(Duration::from_secs_f64(ttl_sec)).await;
-                let valid = {
-                    let g = hub.lock_inner();
-                    g.timer_gen == gen
-                };
-                if valid {
-                    hub.apply_and_broadcast(&next, "auto-decay", "", None, "", Vec::new());
-                }
+                let _ = hub.apply_if_gen_and_broadcast(
+                    gen,
+                    None,
+                    &next,
+                    "auto-decay",
+                    "",
+                    None,
+                    "",
+                    Vec::new(),
+                );
             });
         }
 
@@ -1029,6 +1110,22 @@ impl StateHub {
             .wait_while_dormant(|| !self.uia_watch_status().active);
     }
 
+    /// Interruptible sleep for the active UIA loop so turn transitions wake immediately.
+    pub fn sleep_uia(&self, dur: Duration) {
+        self.uia_wake.sleep_interruptible(dur);
+    }
+
+    /// Lightweight read of current state metadata without cloning full snapshot bubbles.
+    pub fn state_and_source(&self) -> (String, String, String, f64) {
+        let g = self.lock_inner();
+        (
+            g.current.state.clone(),
+            g.current.source.clone(),
+            g.current.detail.clone(),
+            g.current.updated_at,
+        )
+    }
+
     pub fn mark_turn_activity(&self, new_turn: bool, bump_baseline: bool) {
         {
             let mut g = self.lock_inner();
@@ -1049,8 +1146,11 @@ impl StateHub {
     }
 
     pub fn mark_turn_ended(&self) {
-        let mut g = self.lock_inner();
-        g.turn_active = false;
+        {
+            let mut g = self.lock_inner();
+            g.turn_active = false;
+        }
+        self.uia_wake.notify();
     }
 
     fn prune_and_filter_announced(g: &mut InnerState, bubbles: Vec<String>) -> Vec<String> {
@@ -1134,12 +1234,12 @@ impl StateHub {
         let hub = Arc::clone(self);
         self.spawn_task(async move {
             tokio::time::sleep(Duration::from_secs_f64(decay_sec)).await;
-            let valid = {
-                let g = hub.lock_inner();
-                g.timer_gen == gen && g.current.state == "responding"
-            };
-            if valid {
-                if next_st == "done" {
+            if next_st == "done" {
+                let valid = {
+                    let g = hub.lock_inner();
+                    g.timer_gen == gen && g.current.state == "responding"
+                };
+                if valid {
                     let _ = hub.set_sequence(
                         vec![
                             SeqStep {
@@ -1167,16 +1267,49 @@ impl StateHub {
                         "done",
                         None,
                     );
-                } else {
-                    hub.apply_and_broadcast(next_st, "auto-decay", "", None, "", Vec::new());
+                }
+            } else {
+                // Transition to `working` atomically on matching `gen`, then arm a 300s safety TTL to `idle`
+                let next_gen = {
+                    let mut g = hub.lock_inner();
+                    if g.timer_gen == gen && g.current.state == "responding" {
+                        g.timer_gen = g.timer_gen.wrapping_add(1);
+                        let ng = g.timer_gen;
+                        let snap = hub.apply_locked(
+                            &mut g,
+                            "working",
+                            "uia-stream",
+                            "",
+                            None,
+                            "",
+                            Vec::new(),
+                        );
+                        Some((ng, snap))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((ng, snap)) = next_gen {
+                    hub.emit_snapshot(&snap);
+                    tokio::time::sleep(Duration::from_secs(300)).await;
+                    let _ = hub.apply_if_gen_and_broadcast(
+                        ng,
+                        None,
+                        "idle",
+                        "auto-decay",
+                        "",
+                        None,
+                        "",
+                        Vec::new(),
+                    );
                 }
             }
         });
     }
 
     /// Transition cleanly into/out of `waiting` when Antigravity pauses for permission or choice input.
-    pub fn on_uia_waiting_state(&self, waiting: bool, detail: &str, bubble: &str) {
-        let action = {
+    pub fn on_uia_waiting_state(self: &Arc<Self>, waiting: bool, detail: &str, bubble: &str) {
+        let transition = {
             let mut g = self.lock_inner();
             if !g.turn_active {
                 return;
@@ -1189,18 +1322,36 @@ impl StateHub {
                     None
                 } else {
                     g.timer_gen = g.timer_gen.wrapping_add(1);
-                    Some(("waiting", detail.to_string(), bubble.to_string()))
+                    let list = if bubble.is_empty() { Vec::new() } else { vec![bubble.to_string()] };
+                    let snap = self.apply_locked(&mut g, "waiting", "uia-wait", detail, None, bubble, list);
+                    Some((g.timer_gen, snap, false))
                 }
             } else if g.current.state == "waiting" {
                 g.timer_gen = g.timer_gen.wrapping_add(1);
-                Some(("working", "resumed".to_string(), String::new()))
+                let snap = self.apply_locked(&mut g, "working", "uia-wait", "resumed", None, "", Vec::new());
+                Some((g.timer_gen, snap, true))
             } else {
                 None
             }
         };
-        if let Some((st, det, bub)) = action {
-            let list = if bub.is_empty() { Vec::new() } else { vec![bub.clone()] };
-            self.apply_and_broadcast(st, "uia-wait", &det, None, &bub, list);
+        if let Some((gen, snap, arm_working_ttl)) = transition {
+            self.emit_snapshot(&snap);
+            if arm_working_ttl {
+                let hub = Arc::clone(self);
+                self.spawn_task(async move {
+                    tokio::time::sleep(Duration::from_secs(300)).await;
+                    let _ = hub.apply_if_gen_and_broadcast(
+                        gen,
+                        None,
+                        "idle",
+                        "auto-decay",
+                        "",
+                        None,
+                        "",
+                        Vec::new(),
+                    );
+                });
+            }
         }
     }
 
@@ -1273,22 +1424,32 @@ impl StateHub {
         transcript_path: Option<String>,
     ) {
         let kind = AgentKind::from_source(watcher_source);
-        if kind == AgentKind::Antigravity {
-            self.mark_turn_ended();
-        } else if kind == AgentKind::Codex {
-            self.mark_codex_turn_activity(false);
-        }
-        self.record_announced_reply_key(reply_key);
-        let fresh_final = self.filter_new_bubbles(sentences);
+        let stop_src = if kind == AgentKind::Codex {
+            "codex:hook:Stop"
+        } else {
+            "hook:Stop"
+        };
 
-        let (already_finishing, blocked_by_other, cur_state, cur_source) = {
-            let g = self.lock_inner();
+        // Check arbitration atomically BEFORE mutating turn flags, last_reply_key, or announced_heads
+        let (already_finishing, cur_state, cur_source, fresh_final) = {
+            let mut g = self.lock_inner();
             let now = now_secs();
-            let stop_src = if kind == AgentKind::Codex {
-                "codex:hook:Stop"
+            let incoming_preview_state = if !sentences.is_empty() {
+                "responding"
             } else {
-                "hook:Stop"
+                "done"
             };
+            if Self::should_ignore_for_arbitration(&g, watcher_source, incoming_preview_state, now) {
+                return;
+            }
+            if kind == AgentKind::Antigravity {
+                g.turn_active = false;
+            } else if kind == AgentKind::Codex {
+                g.codex_turn_active_until = 0.0;
+            }
+            g.reply_cursor_seeded = true;
+            g.last_reply_key = Some(reply_key);
+            let fresh = Self::prune_and_filter_announced(&mut g, sentences);
             let fin = (g.current.state == "done" && AgentKind::from_source(&g.current.source) == kind)
                 || (g.current.state == "responding"
                     && (g.current.source == stop_src
@@ -1296,18 +1457,8 @@ impl StateHub {
                         || (kind == AgentKind::Antigravity
                             && g.current.source == "uia-stream"
                             && g.current.detail == "replying")));
-            let incoming_preview_state = if !fresh_final.is_empty() {
-                "responding"
-            } else {
-                "done"
-            };
-            let blocked = Self::should_ignore_for_arbitration(&g, watcher_source, incoming_preview_state, now);
-            (fin, blocked, g.current.state.clone(), g.current.source.clone())
+            (fin, g.current.state.clone(), g.current.source.clone(), fresh)
         };
-
-        if blocked_by_other {
-            return;
-        }
 
         if already_finishing {
             if !fresh_final.is_empty() {
@@ -1341,28 +1492,8 @@ impl StateHub {
             ]
         };
 
-        let stop_src = if kind == AgentKind::Codex {
-            "codex:hook:Stop"
-        } else {
-            "hook:Stop"
-        };
-
         if !fresh_final.is_empty() {
-            if self.enrich_active_responding(fresh_final.clone()) {
-                if cur_source != stop_src {
-                    let mut steps = vec![SeqStep {
-                        state: "responding".to_string(),
-                        duration: 2.0,
-                        min_duration: 1.4,
-                        detail: "replying".to_string(),
-                        camera: None,
-                        bubble: String::new(),
-                        bubbles: Vec::new(),
-                        extract_bubble: false,
-                    }];
-                    steps.extend(make_finish_tail());
-                    let _ = self.set_sequence(steps, watcher_source, "replying", transcript_path);
-                }
+            if cur_source == stop_src && self.enrich_active_responding(fresh_final.clone()) {
                 return;
             }
             let mut steps = vec![SeqStep {
@@ -1401,6 +1532,17 @@ impl StateHub {
     pub fn is_preserving_recent_tool_error(&self) -> bool {
         let g = self.lock_inner();
         g.current.state == "error"
+            && matches!(
+                g.current.source.as_str(),
+                "hook:PostToolUse" | "codex:hook:PostToolUse" | "codex:watcher"
+            )
+            && (now_secs() - g.current.updated_at) < 2.2
+    }
+
+    pub fn is_preserving_recent_tool_error_for(&self, kind: AgentKind) -> bool {
+        let g = self.lock_inner();
+        g.current.state == "error"
+            && AgentKind::from_source(&g.current.source) == kind
             && matches!(
                 g.current.source.as_str(),
                 "hook:PostToolUse" | "codex:hook:PostToolUse" | "codex:watcher"
@@ -1536,22 +1678,22 @@ impl StateHub {
                     };
 
                     if idx > 0 {
-                        let still_valid = {
-                            let g = hub.lock_inner();
-                            g.timer_gen == gen
-                        };
-                        if !still_valid {
+                        let b0 = step_bubbles.first().cloned().unwrap_or_default();
+                        if hub
+                            .apply_if_gen_and_broadcast(
+                                gen,
+                                None,
+                                &step.state,
+                                &src,
+                                &step.detail,
+                                step.camera.clone(),
+                                &b0,
+                                step_bubbles.clone(),
+                            )
+                            .is_none()
+                        {
                             return;
                         }
-                        let b0 = step_bubbles.first().cloned().unwrap_or_default();
-                        hub.apply_and_broadcast(
-                            &step.state,
-                            &src,
-                            &step.detail,
-                            step.camera.clone(),
-                            &b0,
-                            step_bubbles.clone(),
-                        );
                     }
 
                     if step.state == "responding" && dur > 0.0 {
@@ -1574,14 +1716,19 @@ impl StateHub {
                     }
 
                     if idx < steps.len() - 1 && dur > 0.0 {
-                        let start_t = now_secs();
-                        let mut end = start_t + dur;
-                        let retry_deadline = start_t + 1.4;
-                        let mut next_retry = start_t + 0.16;
+                        let start_t = tokio::time::Instant::now();
+                        let mut end = start_t + Duration::from_secs_f64(dur);
+                        let retry_deadline = start_t + Duration::from_millis(1400);
+                        let retry_fresh_cutoff = start_t + Duration::from_millis(1050);
+                        let mut next_retry = start_t + Duration::from_millis(160);
                         let mut waiting_for_bubble =
                             idx == 0 && first_need_extract && cur_first_bubbles.is_empty();
 
-                        while now_secs() < end {
+                        loop {
+                            let now_inst = tokio::time::Instant::now();
+                            if now_inst >= end {
+                                break;
+                            }
                             let still_valid = {
                                 let g = hub.lock_inner();
                                 g.timer_gen == gen
@@ -1589,24 +1736,41 @@ impl StateHub {
                             if !still_valid {
                                 return;
                             }
-                            let now_t = now_secs();
-                            if waiting_for_bubble && now_t >= next_retry {
-                                next_retry = now_t + 0.18;
-                                let fresh = hub.mark_reply_announced(
-                                    transcript_path.as_deref(),
-                                    now_t < retry_deadline - 0.35,
-                                );
+                            if !waiting_for_bubble {
+                                tokio::time::sleep_until(end).await;
+                                break;
+                            }
+                            let wake_at = next_retry.min(end);
+                            if wake_at > now_inst {
+                                tokio::time::sleep_until(wake_at).await;
+                            }
+                            let still_valid = {
+                                let g = hub.lock_inner();
+                                g.timer_gen == gen
+                            };
+                            if !still_valid {
+                                return;
+                            }
+                            let after_wake = tokio::time::Instant::now();
+                            if after_wake >= next_retry {
+                                next_retry = after_wake + Duration::from_millis(180);
+                                let require_fresh = after_wake < retry_fresh_cutoff;
+                                let hub_bg = Arc::clone(&hub);
+                                let tp_bg = transcript_path.clone();
+                                let fresh = tokio::task::spawn_blocking(move || {
+                                    hub_bg.mark_reply_announced(tp_bg.as_deref(), require_fresh)
+                                })
+                                .await
+                                .unwrap_or_default();
                                 if !fresh.is_empty() {
                                     cur_first_bubbles = fresh.clone();
                                     waiting_for_bubble = false;
-                                    hub.enrich_active_responding(fresh.clone());
-                                    end = end.max(now_t + 1.5);
-                                } else if now_t >= retry_deadline {
+                                    hub.enrich_active_responding(fresh);
+                                    end = end.max(tokio::time::Instant::now() + Duration::from_millis(1500));
+                                } else if after_wake >= retry_deadline {
                                     waiting_for_bubble = false;
                                 }
                             }
-                            let rem = (end - now_secs()).max(0.0).min(0.1);
-                            tokio::time::sleep(Duration::from_secs_f64(rem)).await;
                         }
                     }
                 }
@@ -1617,14 +1781,45 @@ impl StateHub {
     }
 
     pub fn handle_post_json(self: &Arc<Self>, data: &Value) -> Result<WidgetStateSnapshot, String> {
+        let has_sequence = data.get("sequence").and_then(|v| v.as_array()).is_some();
+        let has_state = data.get("state").and_then(|v| v.as_str()).is_some();
+        if !has_sequence && !has_state {
+            return Err("Missing 'state' or 'sequence'".to_string());
+        }
+
         let source = data.get("source").and_then(|v| v.as_str()).unwrap_or("api");
         let detail = data.get("detail").and_then(|v| v.as_str()).unwrap_or("");
+        let incoming_kind = AgentKind::from_source(source);
         let transcript_path = data
             .get("transcriptPath")
             .or_else(|| data.get("transcript_path"))
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
             .filter(|s| !s.is_empty());
+
+        // Guard out-of-order async Codex PreToolUse/PostToolUse hooks from clobbering `waiting`
+        // or a just-finished `Stop`/`FinalReply` turn.
+        if matches!(source, "codex:hook:PreToolUse" | "codex:hook:PostToolUse") {
+            let incoming_is_err = data
+                .get("state")
+                .and_then(|v| v.as_str())
+                .map(|s| s.eq_ignore_ascii_case("error"))
+                .unwrap_or(false);
+            if !incoming_is_err {
+                let g = self.lock_inner();
+                let cur_kind = AgentKind::from_source(&g.current.source);
+                let age = now_secs() - g.current.updated_at;
+                if cur_kind == AgentKind::Codex
+                    && (g.current.state == "waiting"
+                        || (matches!(g.current.state.as_str(), "responding" | "done" | "idle")
+                            && matches!(g.current.source.as_str(), "codex:hook:Stop" | "codex:watcher")
+                            && age < 2.0))
+                {
+                    return Ok(g.current.clone());
+                }
+            }
+        }
+
         if transcript_path.is_some() {
             self.set_active_transcript_hint(transcript_path.as_deref());
         }
@@ -1643,7 +1838,7 @@ impl StateHub {
             self.mark_turn_activity(sync_cursor, !sync_cursor);
             // Let a just-emitted `PostToolUse` error alert finish its brief 2.5s flash
             // (whose TTL decays cleanly into `thinking`) instead of erasing it after ~10ms.
-            if self.is_preserving_recent_tool_error() {
+            if self.is_preserving_recent_tool_error_for(incoming_kind) {
                 return Ok(self.snapshot());
             }
         } else if source == "hook:PostToolUse" {
@@ -1658,7 +1853,11 @@ impl StateHub {
                 | "codex:hook:PostToolUse"
         ) {
             self.mark_codex_turn_activity(true);
-            if source != "codex:hook:PostToolUse" && self.is_preserving_recent_tool_error() {
+            if !matches!(
+                source,
+                "codex:hook:PostToolUse" | "codex:hook:PermissionRequest" | "codex:hook:UserPromptSubmit"
+            ) && self.is_preserving_recent_tool_error_for(incoming_kind)
+            {
                 return Ok(self.snapshot());
             }
         } else if matches!(
@@ -1844,8 +2043,7 @@ impl TranscriptEvent {
     }
 }
 
-fn read_latest_transcript_event(path: &Path) -> Option<TranscriptEvent> {
-    let raw = read_tail_utf8(path, 262_144)?;
+fn parse_latest_transcript_event_from_raw(raw: &str) -> Option<TranscriptEvent> {
     let mut done_tool_results: usize = 0;
 
     for line in raw.lines().rev() {
@@ -1911,6 +2109,20 @@ fn read_latest_transcript_event(path: &Path) -> Option<TranscriptEvent> {
     None
 }
 
+fn read_latest_transcript_event(path: &Path) -> Option<TranscriptEvent> {
+    const FAST_TAIL_BYTES: u64 = 16_384;
+    const FULL_TAIL_BYTES: u64 = 262_144;
+    let (fast_raw, total_len) = read_tail_utf8_with_len(path, FAST_TAIL_BYTES)?;
+    if let Some(ev) = parse_latest_transcript_event_from_raw(&fast_raw) {
+        return Some(ev);
+    }
+    if total_len <= FAST_TAIL_BYTES {
+        return None;
+    }
+    let (full_raw, _) = read_tail_utf8_with_len(path, FULL_TAIL_BYTES)?;
+    parse_latest_transcript_event_from_raw(&full_raw)
+}
+
 #[cfg(test)]
 fn read_latest_planner_step(path: &Path) -> Option<Value> {
     match read_latest_transcript_event(path) {
@@ -1959,6 +2171,17 @@ fn poll_transcripts_tiered(
     const HOT_WINDOW_SEC: f64 = 600.0; // Keep recently active conversations (10 min) on fast cadence
     const SEED_PARSE_WINDOW_SEC: f64 = 180.0; // On launch, only parse recent files (skip 90+ stale logs)
 
+    if !root.is_dir() {
+        return TranscriptPollResult {
+            mtimes,
+            seen_keys,
+            hot_paths,
+            initial_seeded,
+            did_full_scan: do_full_scan || !initial_seeded,
+            events: Vec::new(),
+        };
+    }
+
     let now = now_secs();
     let active_hint = hint.filter(|h| h.is_file());
     if let Some(ref h) = active_hint {
@@ -1967,10 +2190,16 @@ fn poll_transcripts_tiered(
         }
     }
 
-    let scan_list: Vec<PathBuf> = if !initial_seeded || do_full_scan {
+    let is_full = !initial_seeded || do_full_scan;
+    let scan_list: Vec<PathBuf> = if is_full {
         find_transcript_files(root)
     } else {
         hot_paths.clone()
+    };
+    let live_set: Option<HashSet<PathBuf>> = if is_full {
+        Some(scan_list.iter().cloned().collect())
+    } else {
+        None
     };
 
     let mut events = Vec::new();
@@ -2024,6 +2253,11 @@ fn poll_transcripts_tiered(
         }
         seen_keys.insert(path.clone(), sig);
         events.push((path, ev));
+    }
+
+    if let Some(ref live) = live_set {
+        mtimes.retain(|p, _| live.contains(p));
+        seen_keys.retain(|p, _| live.contains(p));
     }
 
     if do_full_scan || !initial_seeded {
@@ -2116,18 +2350,28 @@ fn live_file_len(path: &Path) -> Option<u64> {
     File::open(path).ok()?.metadata().ok().map(|m| m.len())
 }
 
-/// Read newly appended complete newline-terminated UTF-8 text starting at `start_offset`.
-/// Returns `(chunk_text, next_offset)` where `next_offset` stops at the final `\n` so
-/// partially written lines are never truncated or skipped.
-fn read_appended_complete_lines(path: &Path, start_offset: u64, max_bytes: u64) -> Option<(String, u64)> {
+enum AppendRead {
+    Unchanged,
+    Appended(String, u64),
+}
+
+/// Open the file ONCE, inspect true live byte length via handle metadata (immune to cached NTFS `mtime`),
+/// and read newly appended complete newline-terminated UTF-8 lines if the file grew or truncated.
+fn read_appended_if_grown(path: &Path, prev_off: Option<u64>, max_bytes: u64) -> Option<AppendRead> {
     let mut f = File::open(path).ok()?;
     let size = f.metadata().ok()?.len();
-    if size == 0 {
-        return Some((String::new(), 0));
+    if let Some(po) = prev_off {
+        if size == po {
+            return Some(AppendRead::Unchanged);
+        }
     }
+    if size == 0 {
+        return Some(AppendRead::Appended(String::new(), 0));
+    }
+    let start_offset = prev_off.unwrap_or(0);
     let effective_start = if size < start_offset { 0 } else { start_offset };
     if size <= effective_start {
-        return Some((String::new(), effective_start));
+        return Some(AppendRead::Appended(String::new(), effective_start));
     }
     let read_from = if size - effective_start > max_bytes {
         size.saturating_sub(max_bytes)
@@ -2140,7 +2384,7 @@ fn read_appended_complete_lines(path: &Path, start_offset: u64, max_bytes: u64) 
 
     // Advance offset only through the last complete newline so torn trailing lines wait for the next poll
     let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else {
-        return Some((String::new(), effective_start));
+        return Some(AppendRead::Appended(String::new(), effective_start));
     };
     let complete_len = last_nl + 1;
     let next_offset = read_from + complete_len as u64;
@@ -2151,7 +2395,10 @@ fn read_appended_complete_lines(path: &Path, start_offset: u64, max_bytes: u64) 
             slice = &slice[first_nl + 1..];
         }
     }
-    Some((String::from_utf8_lossy(slice).into_owned(), next_offset))
+    Some(AppendRead::Appended(
+        String::from_utf8_lossy(slice).into_owned(),
+        next_offset,
+    ))
 }
 
 fn infer_codex_exec_tool(name: &str, input: Option<&Value>) -> String {
@@ -2488,13 +2735,16 @@ fn parse_codex_delta_event(path: &Path, chunk: &str) -> Option<CodexEvent> {
                     .trim()
                     .to_string();
                 let turn_id = payload.get("turn_id").and_then(|v| v.as_str()).unwrap_or("");
-                let head: String = text.chars().take(28).collect();
-                let reply_key = format!("{norm_path}#codex:{turn_id}:{head}");
-                final_reply = Some(CodexEvent::FinalReply {
-                    reply_key,
-                    text,
-                    sig: format!("codex|complete|{ord}|{turn_id}|{ts}"),
-                });
+                let keep_existing = text.is_empty()
+                    && matches!(final_reply, Some(CodexEvent::FinalReply { ref text, .. }) if !text.is_empty());
+                if !keep_existing {
+                    let reply_key = build_codex_reply_key(&norm_path, turn_id, &text);
+                    final_reply = Some(CodexEvent::FinalReply {
+                        reply_key,
+                        text,
+                        sig: format!("codex|complete|{ord}|{turn_id}|{ts}"),
+                    });
+                }
                 continue;
             }
             if matches!(ptype, "turn_aborted" | "task_aborted" | "error") {
@@ -2516,6 +2766,15 @@ fn parse_codex_delta_event(path: &Path, chunk: &str) -> Option<CodexEvent> {
             }
             if ptype == "task_started" || ptype == "user_message" {
                 let turn_id = payload.get("turn_id").and_then(|v| v.as_str()).unwrap_or("");
+                // New turn boundary inside the same poll chunk: clear stale prior-turn slots
+                final_reply = None;
+                aborted = None;
+                waiting = None;
+                waiting_call_id = None;
+                tool_error = None;
+                commentary = None;
+                tool_activity = None;
+                reasoning = None;
                 user_prompt = Some(CodexEvent::UserPrompt {
                     sig: format!("codex|start|{ord}|{turn_id}|{ts}"),
                 });
@@ -2528,6 +2787,14 @@ fn parse_codex_delta_event(path: &Path, chunk: &str) -> Option<CodexEvent> {
                 let item_id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 match itype {
                     "UserMessage" => {
+                        final_reply = None;
+                        aborted = None;
+                        waiting = None;
+                        waiting_call_id = None;
+                        tool_error = None;
+                        commentary = None;
+                        tool_activity = None;
+                        reasoning = None;
                         user_prompt = Some(CodexEvent::UserPrompt {
                             sig: format!("codex|user|{ord}|{item_id}|{ts}"),
                         });
@@ -2544,8 +2811,7 @@ fn parse_codex_delta_event(path: &Path, chunk: &str) -> Option<CodexEvent> {
                         if text.is_empty() {
                             continue;
                         }
-                        let head: String = text.chars().take(28).collect();
-                        let reply_key = format!("{norm_path}#codex:{turn_id}:{item_id}:{head}");
+                        let reply_key = build_codex_reply_key(&norm_path, turn_id, &text);
                         if phase == "commentary" {
                             commentary = Some(CodexEvent::Commentary {
                                 reply_key,
@@ -2675,8 +2941,12 @@ fn parse_codex_delta_event(path: &Path, chunk: &str) -> Option<CodexEvent> {
                         continue;
                     }
                     if role == "assistant" {
-                        let head: String = text.chars().take(28).collect();
-                        let reply_key = format!("{norm_path}#codex:{msg_id}:{head}");
+                        let turn_id = payload
+                            .get("internal_chat_message_metadata_passthrough")
+                            .and_then(|m| m.get("turn_id"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let reply_key = build_codex_reply_key(&norm_path, turn_id, &text);
                         if phase == "commentary" {
                             if commentary.is_none() {
                                 commentary = Some(CodexEvent::Commentary {
@@ -2695,6 +2965,14 @@ fn parse_codex_delta_event(path: &Path, chunk: &str) -> Option<CodexEvent> {
                             }
                         }
                     } else if role == "user" && !text.trim_start().starts_with("<environment_context>") {
+                        final_reply = None;
+                        aborted = None;
+                        waiting = None;
+                        waiting_call_id = None;
+                        tool_error = None;
+                        commentary = None;
+                        tool_activity = None;
+                        reasoning = None;
                         user_prompt = Some(CodexEvent::UserPrompt {
                             sig: format!("codex|msg_user|{ord}|{msg_id}|{ts}"),
                         });
@@ -2741,6 +3019,18 @@ fn poll_codex_rollouts_tiered(
     const ALWAYS_HOT_TOP_N: usize = 6;
     const FULL_SCAN_LIVE_CHECK_TOP_N: usize = 30;
 
+    if !root.is_dir() {
+        return CodexPollResult {
+            mtimes,
+            offsets,
+            seen_keys,
+            hot_paths,
+            initial_seeded,
+            did_full_scan: do_full_scan || !initial_seeded,
+            events: Vec::new(),
+        };
+    }
+
     let now = now_secs();
     let active_hint = hint.filter(|h| h.is_file());
     if let Some(ref h) = active_hint {
@@ -2751,10 +3041,16 @@ fn poll_codex_rollouts_tiered(
 
     // `find_codex_rollout_files` returns files sorted newest-first by timestamped filename,
     // independent of Windows NTFS `mtime` caching on long-lived open handles.
-    let scan_list: Vec<PathBuf> = if !initial_seeded || do_full_scan {
+    let is_full = !initial_seeded || do_full_scan;
+    let scan_list: Vec<PathBuf> = if is_full {
         find_codex_rollout_files(root)
     } else {
         hot_paths.clone()
+    };
+    let live_set: Option<HashSet<PathBuf>> = if is_full {
+        Some(scan_list.iter().cloned().collect())
+    } else {
+        None
     };
 
     let mut events = Vec::new();
@@ -2796,8 +3092,7 @@ fn poll_codex_rollouts_tiered(
             continue;
         }
 
-        // Always check true live handle byte length for hot files, top-N newest threads,
-        // newly created files, or any file whose NTFS metadata mtime/len moved.
+        // Single open-handle check + incremental read (immune to cached NTFS `mtime`)
         let need_live_check = prev_off.is_none()
             || is_already_hot
             || is_top_live
@@ -2807,16 +3102,9 @@ fn poll_codex_rollouts_tiered(
         if !need_live_check {
             continue;
         }
-        let Some(cur_len) = live_file_len(&path) else {
-            continue;
-        };
-        let start_off = prev_off.unwrap_or(0);
-        if prev_off.is_some() && cur_len == start_off {
-            continue;
-        }
-
-        let Some((chunk, next_off)) = read_appended_complete_lines(&path, start_off, 262_144) else {
-            continue;
+        let (chunk, next_off) = match read_appended_if_grown(&path, prev_off, 262_144) {
+            Some(AppendRead::Appended(c, o)) => (c, o),
+            _ => continue,
         };
         offsets.insert(path.clone(), next_off);
         mtimes.insert(path.clone(), now.max(mt));
@@ -2839,6 +3127,12 @@ fn poll_codex_rollouts_tiered(
         }
         seen_keys.insert(path.clone(), sig);
         events.push((path, ev));
+    }
+
+    if let Some(ref live) = live_set {
+        mtimes.retain(|p, _| live.contains(p));
+        offsets.retain(|p, _| live.contains(p));
+        seen_keys.retain(|p, _| live.contains(p));
     }
 
     if do_full_scan || !initial_seeded {
@@ -2870,8 +3164,8 @@ fn dispatch_codex_watcher_event(hub: &Arc<StateHub>, path: &Path, ev: CodexEvent
         CodexEvent::UserPrompt { .. } => {
             hub.mark_codex_turn_activity(true);
             if !hub.is_preserving_recent_tool_error() {
-                let cur = hub.snapshot();
-                if cur.state != "thinking" || AgentKind::from_source(&cur.source) != AgentKind::Codex {
+                let (cur_state, cur_source, _, _) = hub.state_and_source();
+                if cur_state != "thinking" || AgentKind::from_source(&cur_source) != AgentKind::Codex {
                     let _ = hub.set_state(
                         "thinking",
                         "codex:watcher",
@@ -2887,9 +3181,9 @@ fn dispatch_codex_watcher_event(hub: &Arc<StateHub>, path: &Path, ev: CodexEvent
         }
         CodexEvent::Thinking { detail, .. } => {
             hub.mark_codex_turn_activity(true);
-            if !hub.is_preserving_recent_tool_error() {
-                let cur = hub.snapshot();
-                if cur.state != "thinking" || AgentKind::from_source(&cur.source) != AgentKind::Codex {
+            if !hub.is_preserving_recent_tool_error_for(AgentKind::Codex) {
+                let (cur_state, cur_source, _, _) = hub.state_and_source();
+                if cur_state != "thinking" || AgentKind::from_source(&cur_source) != AgentKind::Codex {
                     let _ = hub.set_state(
                         "thinking",
                         "codex:watcher",
@@ -2905,7 +3199,7 @@ fn dispatch_codex_watcher_event(hub: &Arc<StateHub>, path: &Path, ev: CodexEvent
         }
         CodexEvent::Commentary { reply_key, text, .. } => {
             hub.mark_codex_turn_activity(true);
-            if hub.is_preserving_recent_tool_error() {
+            if hub.is_preserving_recent_tool_error_for(AgentKind::Codex) {
                 return;
             }
             let sentences = extract_reply_sentences(&text, 3, 96);
@@ -2927,11 +3221,21 @@ fn dispatch_codex_watcher_event(hub: &Arc<StateHub>, path: &Path, ev: CodexEvent
                         },
                         SeqStep {
                             state: "working".to_string(),
-                            duration: 0.0,
+                            duration: 300.0,
                             min_duration: 0.0,
                             detail: "codex working".to_string(),
                             camera: None,
                             bubble: "작업 진행 중...".to_string(),
+                            bubbles: Vec::new(),
+                            extract_bubble: false,
+                        },
+                        SeqStep {
+                            state: "idle".to_string(),
+                            duration: 0.0,
+                            min_duration: 0.0,
+                            detail: String::new(),
+                            camera: None,
+                            bubble: String::new(),
                             bubbles: Vec::new(),
                             extract_bubble: false,
                         },
@@ -2944,16 +3248,16 @@ fn dispatch_codex_watcher_event(hub: &Arc<StateHub>, path: &Path, ev: CodexEvent
         }
         CodexEvent::ToolRunning { tool_name, .. } => {
             hub.mark_codex_turn_activity(true);
-            if hub.is_preserving_recent_tool_error() {
+            if hub.is_preserving_recent_tool_error_for(AgentKind::Codex) {
                 return;
             }
             // Let a just-emitted Codex commentary bubble play briefly (~1.3s) before switching to working
             {
-                let cur = hub.snapshot();
-                if cur.state == "responding"
-                    && cur.source == "codex:watcher"
-                    && cur.detail == "commentary"
-                    && (now_secs() - cur.updated_at) < 1.3
+                let (cur_state, cur_source, cur_detail, cur_updated) = hub.state_and_source();
+                if cur_state == "responding"
+                    && cur_source == "codex:watcher"
+                    && cur_detail == "commentary"
+                    && (now_secs() - cur_updated) < 1.3
                 {
                     return;
                 }
@@ -3000,8 +3304,8 @@ fn dispatch_codex_watcher_event(hub: &Arc<StateHub>, path: &Path, ev: CodexEvent
         CodexEvent::AnalyzingResults { tool_name, .. } => {
             hub.mark_codex_turn_activity(true);
             if !hub.is_preserving_recent_tool_error() {
-                let cur = hub.snapshot();
-                if cur.state != "thinking" && cur.state != "responding" && cur.state != "done" {
+                let (cur_state, _, _, _) = hub.state_and_source();
+                if cur_state != "thinking" && cur_state != "responding" && cur_state != "done" {
                     let _ = hub.set_state(
                         "thinking",
                         "codex:watcher",
@@ -3089,227 +3393,235 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
             let is_resting = st_code == STATE_DROWSY || st_code == STATE_SLEEPING;
 
             if let Some(root) = brain_root_dir() {
-                if root.is_dir() {
-                    let hint = hub.active_transcript_hint();
-                    let full_interval = if is_resting {
-                        RESTING_FULL_SCAN_INTERVAL
-                    } else if hot_paths.is_empty() {
-                        EMPTY_HOT_SCAN_INTERVAL
-                    } else {
-                        FULL_SCAN_INTERVAL
-                    };
-                    let do_full_scan = !initial_seeded || last_full_scan.elapsed() >= full_interval;
+                let hint = hub.active_transcript_hint();
+                let full_interval = if is_resting {
+                    RESTING_FULL_SCAN_INTERVAL
+                } else if hot_paths.is_empty() {
+                    EMPTY_HOT_SCAN_INTERVAL
+                } else {
+                    FULL_SCAN_INTERVAL
+                };
+                let do_full_scan = !initial_seeded || last_full_scan.elapsed() >= full_interval;
 
-                    // Skip spawning a blocking task when there are no hot files/hints and full scan is not due
-                    if do_full_scan || !hot_paths.is_empty() || hint.is_some() {
-                        let cur_mtimes = std::mem::take(&mut mtimes);
-                        let cur_seen = std::mem::take(&mut seen_keys);
-                        let cur_hot = std::mem::take(&mut hot_paths);
+                // Skip spawning a blocking task when there are no hot files/hints and full scan is not due
+                if do_full_scan || !hot_paths.is_empty() || hint.is_some() {
+                    let cur_mtimes = std::mem::take(&mut mtimes);
+                    let cur_seen = std::mem::take(&mut seen_keys);
+                    let cur_hot = std::mem::take(&mut hot_paths);
 
-                        let res = tokio::task::spawn_blocking(move || {
-                            poll_transcripts_tiered(
-                                &root,
-                                cur_mtimes,
-                                cur_seen,
-                                cur_hot,
-                                hint,
-                                initial_seeded,
-                                do_full_scan,
-                            )
-                        })
-                        .await;
+                    let res = tokio::task::spawn_blocking(move || {
+                        poll_transcripts_tiered(
+                            &root,
+                            cur_mtimes,
+                            cur_seen,
+                            cur_hot,
+                            hint,
+                            initial_seeded,
+                            do_full_scan,
+                        )
+                    })
+                    .await;
 
-                        if let Ok(poll) = res {
-                            mtimes = poll.mtimes;
-                            seen_keys = poll.seen_keys;
-                            hot_paths = poll.hot_paths;
-                            initial_seeded = poll.initial_seeded;
-                            if poll.did_full_scan {
-                                last_full_scan = Instant::now();
-                            }
+                    if let Ok(poll) = res {
+                        mtimes = poll.mtimes;
+                        seen_keys = poll.seen_keys;
+                        hot_paths = poll.hot_paths;
+                        initial_seeded = poll.initial_seeded;
+                        if poll.did_full_scan {
+                            last_full_scan = Instant::now();
+                        }
 
-                            for (path, ev) in poll.events {
-                                let path_str = path.to_string_lossy().to_string();
-                                match ev {
-                                    TranscriptEvent::UserPrompt { .. } => {
-                                        hub.mark_turn_activity(true, false);
-                                        if !hub.is_preserving_recent_tool_error() {
-                                            let cur = hub.snapshot();
-                                            if cur.state != "thinking" {
-                                                let _ = hub.set_state(
-                                                    "thinking",
-                                                    "watcher",
-                                                    "user prompt",
-                                                    None,
-                                                    Some(300.0),
-                                                    "idle",
-                                                    "",
-                                                    Vec::new(),
-                                                );
-                                            }
+                        for (path, ev) in poll.events {
+                            let path_str = path.to_string_lossy().to_string();
+                            match ev {
+                                TranscriptEvent::UserPrompt { .. } => {
+                                    hub.mark_turn_activity(true, false);
+                                    if !hub.is_preserving_recent_tool_error() {
+                                        let (cur_state, _, _, _) = hub.state_and_source();
+                                        if cur_state != "thinking" {
+                                            let _ = hub.set_state(
+                                                "thinking",
+                                                "watcher",
+                                                "user prompt",
+                                                None,
+                                                Some(300.0),
+                                                "idle",
+                                                "",
+                                                Vec::new(),
+                                            );
                                         }
                                     }
-                                    TranscriptEvent::SystemWake { .. } => {
+                                }
+                                TranscriptEvent::SystemWake { .. } => {
+                                    hub.mark_turn_activity(false, true);
+                                    if !hub.is_preserving_recent_tool_error() {
+                                        let (cur_state, _, _, _) = hub.state_and_source();
+                                        if cur_state != "thinking" && cur_state != "responding" && cur_state != "done" {
+                                            let _ = hub.set_state(
+                                                "thinking",
+                                                "watcher",
+                                                "processing update",
+                                                None,
+                                                Some(300.0),
+                                                "idle",
+                                                "",
+                                                Vec::new(),
+                                            );
+                                        }
+                                    }
+                                }
+                                TranscriptEvent::PlannerStep {
+                                    obj: latest,
+                                    all_tools_done,
+                                    ..
+                                } => {
+                                    let tool_calls = latest.get("tool_calls").and_then(|v| v.as_array());
+                                    let has_tools = tool_calls.map(|a| !a.is_empty()).unwrap_or(false);
+                                    let raw_content = latest
+                                        .get("content")
+                                        .or_else(|| latest.get("response"))
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    let sentences = if !raw_content.trim().is_empty()
+                                        && !raw_content.trim_start().starts_with("Created At:")
+                                    {
+                                        extract_reply_sentences(raw_content, 3, 96)
+                                    } else {
+                                        Vec::new()
+                                    };
+
+                                    if has_tools {
+                                        if all_tools_done {
+                                            // All tool calls in this step have already finished (`status: "DONE"`):
+                                            // the model is now thinking for the next invocation, so NEVER overwrite
+                                            // `thinking` with `working`.
+                                            hub.mark_turn_activity(false, true);
+                                            if !sentences.is_empty() {
+                                                hub.record_announced_reply_key(build_reply_key(&path, &latest, &sentences[0]));
+                                            }
+                                            if !hub.is_preserving_recent_tool_error() {
+                                                let (cur_state, _, _, _) = hub.state_and_source();
+                                                if cur_state != "thinking" && cur_state != "responding" && cur_state != "done" {
+                                                    let _ = hub.set_state(
+                                                        "thinking",
+                                                        "watcher",
+                                                        "analyzing results",
+                                                        None,
+                                                        Some(300.0),
+                                                        "idle",
+                                                        "",
+                                                        Vec::new(),
+                                                    );
+                                                }
+                                            }
+                                            continue;
+                                        }
+
                                         hub.mark_turn_activity(false, true);
-                                        if !hub.is_preserving_recent_tool_error() {
-                                            let cur = hub.snapshot();
-                                            if cur.state != "thinking" && cur.state != "responding" && cur.state != "done" {
-                                                let _ = hub.set_state(
-                                                    "thinking",
-                                                    "watcher",
-                                                    "processing update",
-                                                    None,
-                                                    Some(300.0),
-                                                    "idle",
-                                                    "",
-                                                    Vec::new(),
-                                                );
+                                        let tool_name = pick_tool_name(tool_calls.unwrap());
+                                        if tool_name == "ask_question" || tool_name == "request_review" {
+                                            let mut q_bubble = "어떻게 진행할까요? 선택을 기다리고 있어요!".to_string();
+                                            if let Some(tcs) = tool_calls {
+                                                for tc in tcs {
+                                                    if tc.get("name").and_then(|v| v.as_str()) == Some("ask_question") {
+                                                        let args_val = tc.get("arguments").or_else(|| tc.get("args"));
+                                                        let parsed_args = match args_val {
+                                                            Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
+                                                            Some(v) => Some(v.clone()),
+                                                            None => None,
+                                                        };
+                                                        if let Some(q) = parsed_args
+                                                            .as_ref()
+                                                            .and_then(|a| a.get("questions"))
+                                                            .and_then(|qs| qs.as_array())
+                                                            .and_then(|arr| arr.first())
+                                                            .and_then(|item| item.get("question"))
+                                                            .and_then(|v| v.as_str())
+                                                        {
+                                                            if let Some(first) = extract_reply_sentences(q, 1, 90).into_iter().next() {
+                                                                q_bubble = first;
+                                                            }
+                                                        }
+                                                        break;
+                                                    }
+                                                }
                                             }
+                                            let _ = hub.set_state(
+                                                "waiting",
+                                                "watcher",
+                                                &tool_name,
+                                                None,
+                                                Some(300.0),
+                                                "idle",
+                                                &q_bubble,
+                                                Vec::new(),
+                                            );
+                                            continue;
                                         }
-                                    }
-                                    TranscriptEvent::PlannerStep {
-                                        obj: latest,
-                                        all_tools_done,
-                                        ..
-                                    } => {
-                                        let tool_calls = latest.get("tool_calls").and_then(|v| v.as_array());
-                                        let has_tools = tool_calls.map(|a| !a.is_empty()).unwrap_or(false);
-                                        let raw_content = latest
-                                            .get("content")
-                                            .or_else(|| latest.get("response"))
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("");
-                                        let sentences = if !raw_content.trim().is_empty()
-                                            && !raw_content.trim_start().starts_with("Created At:")
-                                        {
-                                            extract_reply_sentences(raw_content, 3, 96)
+                                        if hub.is_preserving_recent_tool_error_for(AgentKind::Antigravity) {
+                                            continue;
+                                        }
+                                        let tool_bub = tool_bubble(&tool_name);
+                                        let fresh_mid = if !sentences.is_empty() {
+                                            hub.record_announced_reply_key(build_reply_key(&path, &latest, &sentences[0]));
+                                            hub.filter_new_bubbles(sentences)
                                         } else {
                                             Vec::new()
                                         };
-
-                                        if has_tools {
-                                            if all_tools_done {
-                                                // All tool calls in this step have already finished (`status: "DONE"`):
-                                                // the model is now thinking for the next invocation, so NEVER overwrite
-                                                // `thinking` with `working`.
-                                                hub.mark_turn_activity(false, true);
-                                                if !sentences.is_empty() {
-                                                    hub.record_announced_reply_key(build_reply_key(&path, &latest, &sentences[0]));
-                                                }
-                                                if !hub.is_preserving_recent_tool_error() {
-                                                    let cur = hub.snapshot();
-                                                    if cur.state != "thinking" && cur.state != "responding" && cur.state != "done" {
-                                                        let _ = hub.set_state(
-                                                            "thinking",
-                                                            "watcher",
-                                                            "analyzing results",
-                                                            None,
-                                                            Some(300.0),
-                                                            "idle",
-                                                            "",
-                                                            Vec::new(),
-                                                        );
-                                                    }
-                                                }
-                                                continue;
-                                            }
-
-                                            hub.mark_turn_activity(false, true);
-                                            let tool_name = pick_tool_name(tool_calls.unwrap());
-                                            if tool_name == "ask_question" || tool_name == "request_review" {
-                                                let mut q_bubble = "어떻게 진행할까요? 선택을 기다리고 있어요!".to_string();
-                                                if let Some(tcs) = tool_calls {
-                                                    for tc in tcs {
-                                                        if tc.get("name").and_then(|v| v.as_str()) == Some("ask_question") {
-                                                            let args_val = tc.get("arguments").or_else(|| tc.get("args"));
-                                                            let parsed_args = match args_val {
-                                                                Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
-                                                                Some(v) => Some(v.clone()),
-                                                                None => None,
-                                                            };
-                                                            if let Some(q) = parsed_args
-                                                                .as_ref()
-                                                                .and_then(|a| a.get("questions"))
-                                                                .and_then(|qs| qs.as_array())
-                                                                .and_then(|arr| arr.first())
-                                                                .and_then(|item| item.get("question"))
-                                                                .and_then(|v| v.as_str())
-                                                            {
-                                                                if let Some(first) = extract_reply_sentences(q, 1, 90).into_iter().next() {
-                                                                    q_bubble = first;
-                                                                }
-                                                            }
-                                                            break;
-                                                        }
-                                                    }
-                                                }
-                                                let _ = hub.set_state(
-                                                    "waiting",
-                                                    "watcher",
-                                                    &tool_name,
-                                                    None,
-                                                    Some(300.0),
-                                                    "idle",
-                                                    &q_bubble,
-                                                    Vec::new(),
-                                                );
-                                                continue;
-                                            }
-                                            if hub.is_preserving_recent_tool_error() {
-                                                continue;
-                                            }
-                                            let tool_bub = tool_bubble(&tool_name);
-                                            let fresh_mid = if !sentences.is_empty() {
-                                                hub.record_announced_reply_key(build_reply_key(&path, &latest, &sentences[0]));
-                                                hub.filter_new_bubbles(sentences)
-                                            } else {
-                                                Vec::new()
-                                            };
-                                            if !fresh_mid.is_empty() {
-                                                let mid_dur = (1.1 + 0.3 * fresh_mid.len() as f64).max(1.4);
-                                                let _ = hub.set_sequence(
-                                                    vec![
-                                                        SeqStep {
-                                                            state: "responding".to_string(),
-                                                            duration: mid_dur,
-                                                            min_duration: 1.4,
-                                                            detail: "summary".to_string(),
-                                                            camera: None,
-                                                            bubble: String::new(),
-                                                            bubbles: fresh_mid,
-                                                            extract_bubble: false,
-                                                        },
-                                                        SeqStep {
-                                                            state: "working".to_string(),
-                                                            duration: 0.0,
-                                                            min_duration: 0.0,
-                                                            detail: tool_name.clone(),
-                                                            camera: None,
-                                                            bubble: tool_bub,
-                                                            bubbles: Vec::new(),
-                                                            extract_bubble: false,
-                                                        },
-                                                    ],
-                                                    "watcher",
-                                                    &tool_name,
-                                                    Some(path_str),
-                                                );
-                                            } else {
-                                                let _ = hub.set_state(
-                                                    "working",
-                                                    "watcher",
-                                                    &tool_name,
-                                                    None,
-                                                    Some(300.0),
-                                                    "idle",
-                                                    &tool_bub,
-                                                    Vec::new(),
-                                                );
-                                            }
-                                        } else if !sentences.is_empty() {
-                                            let reply_key = build_reply_key(&path, &latest, &sentences[0]);
-                                            hub.on_watcher_final_reply(reply_key, sentences, Some(path_str));
+                                        if !fresh_mid.is_empty() {
+                                            let mid_dur = (1.1 + 0.3 * fresh_mid.len() as f64).max(1.4);
+                                            let _ = hub.set_sequence(
+                                                vec![
+                                                    SeqStep {
+                                                        state: "responding".to_string(),
+                                                        duration: mid_dur,
+                                                        min_duration: 1.4,
+                                                        detail: "summary".to_string(),
+                                                        camera: None,
+                                                        bubble: String::new(),
+                                                        bubbles: fresh_mid,
+                                                        extract_bubble: false,
+                                                    },
+                                                    SeqStep {
+                                                        state: "working".to_string(),
+                                                        duration: 300.0,
+                                                        min_duration: 0.0,
+                                                        detail: tool_name.clone(),
+                                                        camera: None,
+                                                        bubble: tool_bub,
+                                                        bubbles: Vec::new(),
+                                                        extract_bubble: false,
+                                                    },
+                                                    SeqStep {
+                                                        state: "idle".to_string(),
+                                                        duration: 0.0,
+                                                        min_duration: 0.0,
+                                                        detail: String::new(),
+                                                        camera: None,
+                                                        bubble: String::new(),
+                                                        bubbles: Vec::new(),
+                                                        extract_bubble: false,
+                                                    },
+                                                ],
+                                                "watcher",
+                                                &tool_name,
+                                                Some(path_str),
+                                            );
+                                        } else {
+                                            let _ = hub.set_state(
+                                                "working",
+                                                "watcher",
+                                                &tool_name,
+                                                None,
+                                                Some(300.0),
+                                                "idle",
+                                                &tool_bub,
+                                                Vec::new(),
+                                            );
                                         }
+                                    } else if !sentences.is_empty() {
+                                        let reply_key = build_reply_key(&path, &latest, &sentences[0]);
+                                        hub.on_watcher_final_reply(reply_key, sentences, Some(path_str));
                                     }
                                 }
                             }
@@ -3318,50 +3630,48 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                 }
             }
             if let Some(codex_root) = codex_sessions_root_dir() {
-                if codex_root.is_dir() {
-                    let codex_hint = hub.active_codex_transcript_hint();
-                    // Discover new Codex threads quickly (2.5s active/idle, 10s resting)
-                    // because Windows NTFS freezes `mtime` on long-lived rollout handles.
-                    let full_interval = if is_resting {
-                        RESTING_FULL_SCAN_INTERVAL
-                    } else {
-                        Duration::from_millis(2500)
-                    };
-                    let do_full_scan =
-                        !codex_initial_seeded || codex_last_full_scan.elapsed() >= full_interval;
+                let codex_hint = hub.active_codex_transcript_hint();
+                // Discover new Codex threads quickly (2.5s active/idle, 10s resting)
+                // because Windows NTFS freezes `mtime` on long-lived rollout handles.
+                let full_interval = if is_resting {
+                    RESTING_FULL_SCAN_INTERVAL
+                } else {
+                    Duration::from_millis(2500)
+                };
+                let do_full_scan =
+                    !codex_initial_seeded || codex_last_full_scan.elapsed() >= full_interval;
 
-                    if do_full_scan || !codex_hot_paths.is_empty() || codex_hint.is_some() {
-                        let cur_mtimes = std::mem::take(&mut codex_mtimes);
-                        let cur_offsets = std::mem::take(&mut codex_offsets);
-                        let cur_seen = std::mem::take(&mut codex_seen_keys);
-                        let cur_hot = std::mem::take(&mut codex_hot_paths);
+                if do_full_scan || !codex_hot_paths.is_empty() || codex_hint.is_some() {
+                    let cur_mtimes = std::mem::take(&mut codex_mtimes);
+                    let cur_offsets = std::mem::take(&mut codex_offsets);
+                    let cur_seen = std::mem::take(&mut codex_seen_keys);
+                    let cur_hot = std::mem::take(&mut codex_hot_paths);
 
-                        let res = tokio::task::spawn_blocking(move || {
-                            poll_codex_rollouts_tiered(
-                                &codex_root,
-                                cur_mtimes,
-                                cur_offsets,
-                                cur_seen,
-                                cur_hot,
-                                codex_hint,
-                                codex_initial_seeded,
-                                do_full_scan,
-                            )
-                        })
-                        .await;
+                    let res = tokio::task::spawn_blocking(move || {
+                        poll_codex_rollouts_tiered(
+                            &codex_root,
+                            cur_mtimes,
+                            cur_offsets,
+                            cur_seen,
+                            cur_hot,
+                            codex_hint,
+                            codex_initial_seeded,
+                            do_full_scan,
+                        )
+                    })
+                    .await;
 
-                        if let Ok(poll) = res {
-                            codex_mtimes = poll.mtimes;
-                            codex_offsets = poll.offsets;
-                            codex_seen_keys = poll.seen_keys;
-                            codex_hot_paths = poll.hot_paths;
-                            codex_initial_seeded = poll.initial_seeded;
-                            if poll.did_full_scan {
-                                codex_last_full_scan = Instant::now();
-                            }
-                            for (path, ev) in poll.events {
-                                dispatch_codex_watcher_event(&hub, &path, ev);
-                            }
+                    if let Ok(poll) = res {
+                        codex_mtimes = poll.mtimes;
+                        codex_offsets = poll.offsets;
+                        codex_seen_keys = poll.seen_keys;
+                        codex_hot_paths = poll.hot_paths;
+                        codex_initial_seeded = poll.initial_seeded;
+                        if poll.did_full_scan {
+                            codex_last_full_scan = Instant::now();
+                        }
+                        for (path, ev) in poll.events {
+                            dispatch_codex_watcher_event(&hub, &path, ev);
                         }
                     }
                 }
@@ -3460,17 +3770,32 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<StateHub>) {
     let path = raw_path.split('?').next().unwrap_or("/");
 
     let mut content_len: usize = 0;
+    let mut bad_content_len = false;
     let mut req_origin: Option<String> = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse().unwrap_or(0);
+                match v.trim().parse::<usize>() {
+                    Ok(n) => content_len = n,
+                    Err(_) => bad_content_len = true,
+                }
             } else if k.eq_ignore_ascii_case("origin") {
                 req_origin = Some(v.trim().to_string());
             }
         }
     }
     let origin_ref = req_origin.as_deref();
+
+    if bad_content_len {
+        write_json_response(
+            &mut stream,
+            "400 Bad Request",
+            &json!({"ok": false, "error": "Invalid Content-Length"}),
+            origin_ref,
+        )
+        .await;
+        return;
+    }
 
     // Block cross-origin requests from external websites
     if origin_ref.is_some() && allowed_cors_origin(origin_ref).is_none() {
@@ -3536,24 +3861,45 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<StateHub>) {
             let _ = stream.flush().await;
         }
 
+        let mut eof_buf = [0u8; 64];
         loop {
-            match tokio::time::timeout(Duration::from_secs(15), rx.recv()).await {
-                Ok(Ok(snap)) => {
-                    if let Ok(s) = serde_json::to_string(&snap) {
-                        let chunk = format!("event: state\ndata: {s}\n\n");
-                        if stream.write_all(chunk.as_bytes()).await.is_err() {
-                            break;
+            tokio::select! {
+                recv_res = tokio::time::timeout(Duration::from_secs(15), rx.recv()) => {
+                    match recv_res {
+                        Ok(Ok(snap)) => {
+                            if let Ok(s) = serde_json::to_string(&snap) {
+                                let chunk = format!("event: state\ndata: {s}\n\n");
+                                if stream.write_all(chunk.as_bytes()).await.is_err() {
+                                    break;
+                                }
+                                let _ = stream.flush().await;
+                            }
                         }
-                        let _ = stream.flush().await;
+                        Ok(Err(broadcast::error::RecvError::Lagged(_))) => {
+                            // Immediately resync lagged SSE clients with latest snapshot
+                            let snap = hub.snapshot();
+                            if let Ok(s) = serde_json::to_string(&snap) {
+                                let chunk = format!("event: state\ndata: {s}\n\n");
+                                if stream.write_all(chunk.as_bytes()).await.is_err() {
+                                    break;
+                                }
+                                let _ = stream.flush().await;
+                            }
+                        }
+                        Ok(Err(broadcast::error::RecvError::Closed)) => break,
+                        Err(_) => {
+                            if stream.write_all(b": keepalive\n\n").await.is_err() {
+                                break;
+                            }
+                            let _ = stream.flush().await;
+                        }
                     }
                 }
-                Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
-                Ok(Err(broadcast::error::RecvError::Closed)) => break,
-                Err(_) => {
-                    if stream.write_all(b": keepalive\n\n").await.is_err() {
-                        break;
+                read_res = stream.read(&mut eof_buf) => {
+                    match read_res {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
                     }
-                    let _ = stream.flush().await;
                 }
             }
         }
@@ -3561,8 +3907,14 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<StateHub>) {
     }
 
     if method == "GET" && path == "/api/skins" {
-        let list = skins::discover_skins("http://127.0.0.1:8765");
-        let active = skins::read_active_skin();
+        let (list, active) = tokio::task::spawn_blocking(|| {
+            (
+                skins::discover_skins("http://127.0.0.1:8765"),
+                skins::read_active_skin(),
+            )
+        })
+        .await
+        .unwrap_or_default();
         write_json_response(
             &mut stream,
             "200 OK",
@@ -3576,18 +3928,24 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<StateHub>) {
     if method == "GET" && path.starts_with("/api/skins/") {
         let rest = &path["/api/skins/".len()..];
         if let Some((skin_id, filename)) = rest.split_once('/') {
-            if let Some(png_path) = skins::resolve_skin_png(skin_id, filename) {
-                if let Ok(bytes) = fs::read(&png_path) {
-                    let cors = cors_header_block(origin_ref);
-                    let header = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{cors}Connection: close\r\n\r\n",
-                        bytes.len()
-                    );
-                    let _ = stream.write_all(header.as_bytes()).await;
-                    let _ = stream.write_all(&bytes).await;
-                    let _ = stream.flush().await;
-                    return;
-                }
+            let sid = skin_id.to_string();
+            let fname = filename.to_string();
+            let png_bytes = tokio::task::spawn_blocking(move || {
+                skins::resolve_skin_png(&sid, &fname).and_then(|p| fs::read(&p).ok())
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(bytes) = png_bytes {
+                let cors = cors_header_block(origin_ref);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{cors}Connection: close\r\n\r\n",
+                    bytes.len()
+                );
+                let _ = stream.write_all(header.as_bytes()).await;
+                let _ = stream.write_all(&bytes).await;
+                let _ = stream.flush().await;
+                return;
             }
         }
         write_json_response(
@@ -3601,25 +3959,51 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<StateHub>) {
     }
 
     if method == "POST" && path == "/api/skins/reload" {
+        if content_len > 16_384 {
+            write_json_response(
+                &mut stream,
+                "413 Payload Too Large",
+                &json!({"ok": false, "error": "Payload too large"}),
+                origin_ref,
+            )
+            .await;
+            return;
+        }
         let mut body = buf[hdr_end..].to_vec();
-        let capped = content_len.min(16_384);
-        while body.len() < capped {
+        while body.len() < content_len {
             let n = match tokio::time::timeout(Duration::from_secs(1), stream.read(&mut tmp)).await {
                 Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break,
                 Ok(Ok(n)) => n,
             };
             body.extend_from_slice(&tmp[..n]);
         }
-        body.truncate(capped);
+        if body.len() < content_len {
+            write_json_response(
+                &mut stream,
+                "400 Bad Request",
+                &json!({"ok": false, "error": "Incomplete request body"}),
+                origin_ref,
+            )
+            .await;
+            return;
+        }
+        body.truncate(content_len);
         let activate = serde_json::from_slice::<Value>(&body)
             .ok()
             .and_then(|v| v.get("activate").and_then(|a| a.as_str()).map(|s| s.to_string()));
-        if let Some(ref act) = activate {
-            skins::write_active_skin(act);
-        }
-        hub.trigger_skins_reload(activate);
-        let list = skins::discover_skins("http://127.0.0.1:8765");
-        let active = skins::read_active_skin();
+        let hub_bg = Arc::clone(&hub);
+        let (list, active) = tokio::task::spawn_blocking(move || {
+            if let Some(ref act) = activate {
+                skins::write_active_skin(act);
+            }
+            hub_bg.trigger_skins_reload(activate);
+            (
+                skins::discover_skins("http://127.0.0.1:8765"),
+                skins::read_active_skin(),
+            )
+        })
+        .await
+        .unwrap_or_default();
         write_json_response(
             &mut stream,
             "200 OK",
@@ -3650,6 +4034,16 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<StateHub>) {
             };
             body.extend_from_slice(&tmp[..n]);
         }
+        if body.len() < capped {
+            write_json_response(
+                &mut stream,
+                "400 Bad Request",
+                &json!({"ok": false, "error": "Incomplete request body"}),
+                origin_ref,
+            )
+            .await;
+            return;
+        }
         body.truncate(capped);
 
         let parsed: Value = match serde_json::from_slice(&body) {
@@ -3666,7 +4060,11 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<StateHub>) {
             }
         };
 
-        match hub.handle_post_json(&parsed) {
+        let hub_bg = Arc::clone(&hub);
+        let post_res = tokio::task::spawn_blocking(move || hub_bg.handle_post_json(&parsed))
+            .await
+            .unwrap_or_else(|e| Err(format!("Internal task error: {e}")));
+        match post_res {
             Ok(snap) => {
                 let mut obj = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
                 if let Some(map) = obj.as_object_mut() {
@@ -3707,12 +4105,18 @@ pub fn spawn_http_bridge(hub: Arc<StateHub>, port: u16) {
             eprintln!("[bridge] Port {port} already in use; relying on existing local bridge / Tauri events.");
             return;
         };
+        let conn_limit = Arc::new(tokio::sync::Semaphore::new(32));
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 continue;
             };
+            let Ok(permit) = Arc::clone(&conn_limit).try_acquire_owned() else {
+                drop(stream);
+                continue;
+            };
             let h = Arc::clone(&hub);
             tokio::spawn(async move {
+                let _permit = permit;
                 handle_http_connection(stream, h).await;
             });
         }

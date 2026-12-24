@@ -267,6 +267,7 @@ class StateHub:
         self._uia_stream_started_at = 0.0
         self._uia_stream_bubbles: list[str] = []
         self._announced_heads: list[tuple[float, str]] = []
+        self._active_timer: threading.Timer | None = None
         self._current = {
             "state": "idle",
             "source": "init",
@@ -317,14 +318,79 @@ class StateHub:
     def subscribe(self) -> queue.Queue:
         q: queue.Queue = queue.Queue(maxsize=32)
         with self._lock:
-            self._clients.add(q)
             initial = dict(self._current)
-        q.put_nowait(initial)
+            q.put_nowait(initial)
+            self._clients.add(q)
         return q
 
     def unsubscribe(self, q: queue.Queue):
         with self._lock:
             self._clients.discard(q)
+
+    def _cancel_timer_locked(self):
+        t = self._active_timer
+        self._active_timer = None
+        if t is not None:
+            t.cancel()
+
+    def _arm_timer_locked(self, delay_sec: float, fn):
+        self._cancel_timer_locked()
+        t = threading.Timer(delay_sec, fn)
+        t.daemon = True
+        self._active_timer = t
+        t.start()
+
+    def _apply_and_broadcast_locked(
+        self,
+        state: str,
+        source: str,
+        detail: str,
+        camera: str | None,
+        bubble: str = "",
+        bubbles: list[str] | None = None,
+        expected_gen: int | None = None,
+        required_current_state: str | None = None,
+    ) -> dict | None:
+        if expected_gen is not None and self._timer_gen != expected_gen:
+            return None
+        if required_current_state is not None and self._current.get("state") != required_current_state:
+            return None
+
+        clean_bubbles = [str(b).strip()[:140] for b in (bubbles or []) if str(b).strip()][:3]
+        clean_bubble = str(bubble or "").strip()[:140]
+        if not clean_bubbles and clean_bubble:
+            clean_bubbles = [clean_bubble]
+        if clean_bubbles and not clean_bubble:
+            clean_bubble = clean_bubbles[0]
+
+        now = time.time()
+        self._advance_work_clock_locked(now, next_state=state)
+        self._seq += 1
+        self._current = {
+            "state": state,
+            "source": source,
+            "detail": detail,
+            "bubble": clean_bubble,
+            "bubbles": clean_bubbles,
+            "camera": camera,
+            "workSec": round(self._work_sec, 1),
+            "seq": self._seq,
+            "updatedAt": now,
+        }
+        payload = dict(self._current)
+        dead = []
+        for q in self._clients:
+            try:
+                q.put_nowait(payload)
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                    q.put_nowait(payload)
+                except Exception:
+                    dead.append(q)
+        for q in dead:
+            self._clients.discard(q)
+        return payload
 
     def _apply_and_broadcast(
         self,
@@ -335,42 +401,10 @@ class StateHub:
         bubble: str = "",
         bubbles: list[str] | None = None,
     ):
-        clean_bubbles = [str(b).strip()[:140] for b in (bubbles or []) if str(b).strip()][:3]
-        clean_bubble = str(bubble or "").strip()[:140]
-        if not clean_bubbles and clean_bubble:
-            clean_bubbles = [clean_bubble]
-        if clean_bubbles and not clean_bubble:
-            clean_bubble = clean_bubbles[0]
-
         with self._lock:
-            now = time.time()
-            self._advance_work_clock_locked(now, next_state=state)
-            self._seq += 1
-            self._current = {
-                "state": state,
-                "source": source,
-                "detail": detail,
-                "bubble": clean_bubble,
-                "bubbles": clean_bubbles,
-                "camera": camera,
-                "workSec": round(self._work_sec, 1),
-                "seq": self._seq,
-                "updatedAt": now,
-            }
-            payload = dict(self._current)
-            dead = []
-            for q in self._clients:
-                try:
-                    q.put_nowait(payload)
-                except queue.Full:
-                    try:
-                        q.get_nowait()
-                        q.put_nowait(payload)
-                    except Exception:
-                        dead.append(q)
-            for q in dead:
-                self._clients.discard(q)
-        return payload
+            return self._apply_and_broadcast_locked(
+                state, source, detail, camera, bubble=bubble, bubbles=bubbles
+            )
 
     def set_state(
         self,
@@ -388,25 +422,27 @@ class StateHub:
         if next_state not in VALID_STATES:
             next_state = "idle"
 
+        safe_ttl = _sanitize_duration(ttl) if ttl is not None else 0.0
         with self._lock:
             self._timer_gen += 1
             gen = self._timer_gen
-
-        payload = self._apply_and_broadcast(
-            state, source, detail, camera, bubble=bubble, bubbles=bubbles
-        )
-
-        safe_ttl = _sanitize_duration(ttl) if ttl is not None else 0.0
-        if safe_ttl > 0.0:
-            def _decay():
-                with self._lock:
-                    if self._timer_gen != gen:
-                        return
-                self._apply_and_broadcast(next_state, "auto-decay", "", None, bubble="", bubbles=[])
-
-            t = threading.Timer(safe_ttl, _decay)
-            t.daemon = True
-            t.start()
+            self._cancel_timer_locked()
+            payload = self._apply_and_broadcast_locked(
+                state, source, detail, camera, bubble=bubble, bubbles=bubbles
+            )
+            if safe_ttl > 0.0:
+                def _decay():
+                    with self._lock:
+                        self._apply_and_broadcast_locked(
+                            next_state,
+                            "auto-decay",
+                            "",
+                            None,
+                            bubble="",
+                            bubbles=[],
+                            expected_gen=gen,
+                        )
+                self._arm_timer_locked(safe_ttl, _decay)
 
         return payload
 
@@ -469,50 +505,76 @@ class StateHub:
             if already_resp and (clean == cur_b or not clean) and not is_final:
                 return
             newly = self._filter_announced_locked(clean)
-            if already_resp and not newly and not is_final:
-                return
-            if not self._uia_stream_active:
-                self._uia_stream_active = True
-                self._uia_stream_started_at = now
-            if clean:
-                self._uia_stream_bubbles = list(clean)
-            self._timer_gen += 1
-            gen = self._timer_gen
-        emit_list = newly if newly else clean
-        detail = "replying" if is_final else "streaming"
-        self._apply_and_broadcast(
-            "responding",
-            "uia-stream",
-            detail,
-            None,
-            bubble=emit_list[0] if emit_list else "",
-            bubbles=emit_list,
-        )
-
-        decay_sec = 1.4 if is_final else 4.8
-
-        def _uia_decay():
-            with self._lock:
-                if self._timer_gen != gen or self._current.get("state") != "responding":
+            if clean and not newly:
+                if is_final and (already_resp or self._uia_stream_active):
+                    self._timer_gen += 1
+                    gen = self._timer_gen
+                    if already_resp:
+                        self._current["detail"] = "replying"
+                    else:
+                        self._apply_and_broadcast_locked(
+                            "responding", "uia-stream", "replying", None, bubble="", bubbles=[]
+                        )
+                else:
                     return
-            if is_final:
-                self.set_sequence(
-                    [
-                        {"state": "done", "duration": 3.8, "detail": "done"},
-                        {"state": "idle", "detail": ""},
-                    ],
-                    source="uia-finish",
-                    detail="done",
-                )
             else:
-                self._apply_and_broadcast("working", "auto-decay", "", None, bubble="", bubbles=[])
+                if not self._uia_stream_active:
+                    self._uia_stream_active = True
+                    self._uia_stream_started_at = now
+                if clean:
+                    self._uia_stream_bubbles = list(clean)
+                self._timer_gen += 1
+                gen = self._timer_gen
+                detail = "replying" if is_final else "streaming"
+                self._apply_and_broadcast_locked(
+                    "responding",
+                    "uia-stream",
+                    detail,
+                    None,
+                    bubble=newly[0] if newly else "",
+                    bubbles=newly,
+                )
 
-        t = threading.Timer(decay_sec, _uia_decay)
-        t.daemon = True
-        t.start()
+            decay_sec = 1.4 if is_final else 4.8
+
+            def _uia_decay():
+                if is_final:
+                    with self._lock:
+                        if self._timer_gen != gen or self._current.get("state") != "responding":
+                            return
+                    self.set_sequence(
+                        [
+                            {"state": "done", "duration": 3.8, "detail": "done"},
+                            {"state": "idle", "detail": ""},
+                        ],
+                        source="uia-finish",
+                        detail="done",
+                    )
+                else:
+                    with self._lock:
+                        res = self._apply_and_broadcast_locked(
+                            "working",
+                            "uia-stream",
+                            "",
+                            None,
+                            bubble="",
+                            bubbles=[],
+                            expected_gen=gen,
+                            required_current_state="responding",
+                        )
+                        if res is not None:
+                            self._timer_gen += 1
+                            ng = self._timer_gen
+                            def _work_safety():
+                                with self._lock:
+                                    self._apply_and_broadcast_locked(
+                                        "idle", "auto-decay", "", None, bubble="", bubbles=[], expected_gen=ng
+                                    )
+                            self._arm_timer_locked(300.0, _work_safety)
+
+            self._arm_timer_locked(decay_sec, _uia_decay)
 
     def on_uia_waiting_state(self, waiting: bool, detail: str = "", bubble: str = ""):
-        action = None
         with self._lock:
             if not self._turn_active:
                 return
@@ -523,20 +585,32 @@ class StateHub:
                 ):
                     return
                 self._timer_gen += 1
-                action = ("waiting", detail, bubble)
+                self._cancel_timer_locked()
+                self._apply_and_broadcast_locked(
+                    "waiting",
+                    "uia-wait",
+                    detail,
+                    None,
+                    bubble=bubble,
+                    bubbles=[bubble] if bubble else [],
+                )
             elif self._current.get("state") == "waiting":
                 self._timer_gen += 1
-                action = ("working", "resumed", "")
-        if action:
-            st, det, bub = action
-            self._apply_and_broadcast(
-                st,
-                "uia-wait",
-                det,
-                None,
-                bubble=bub,
-                bubbles=[bub] if bub else [],
-            )
+                gen = self._timer_gen
+                self._apply_and_broadcast_locked(
+                    "working",
+                    "uia-wait",
+                    "resumed",
+                    None,
+                    bubble="",
+                    bubbles=[],
+                )
+                def _work_safety():
+                    with self._lock:
+                        self._apply_and_broadcast_locked(
+                            "idle", "auto-decay", "", None, bubble="", bubbles=[], expected_gen=gen
+                        )
+                self._arm_timer_locked(300.0, _work_safety)
 
     def sync_turn_cursor(self, transcript_path: str | None = None):
         """Record the last reply key at turn start so we recognize brand-new replies cleanly."""
@@ -597,8 +671,10 @@ class StateHub:
             src = self._current.get("source", "watcher")
             detail = self._current.get("detail", "replying")
             camera = self._current.get("camera")
-        self._apply_and_broadcast("responding", src, detail, camera, bubble=clean[0], bubbles=clean)
-        return True
+            self._apply_and_broadcast_locked(
+                "responding", src, detail, camera, bubble=clean[0], bubbles=clean
+            )
+            return True
 
     def set_sequence(
         self, steps: list[dict], source: str = "api", detail: str = "", transcript_path: str | None = None
@@ -611,19 +687,10 @@ class StateHub:
         if not steps:
             raise ValueError("Sequence must contain at least one step")
         for st in steps:
+            if not isinstance(st, dict):
+                raise ValueError("Each sequence step must be a JSON object")
             if st.get("state") not in VALID_STATES:
                 raise ValueError(f"Invalid state in sequence: {st.get('state')}")
-
-        with self._lock:
-            self._timer_gen += 1
-            gen = self._timer_gen
-            uia_was_streamed = self._uia_stream_active
-            uia_elapsed = max(0.0, time.time() - self._uia_stream_started_at) if uia_was_streamed else 0.0
-            uia_cached_bubbles = list(self._uia_stream_bubbles)
-            if source == "hook:Stop":
-                self._uia_stream_active = False
-                self._uia_stream_started_at = 0.0
-                self._uia_stream_bubbles = []
 
         def _resolve_bubbles(step_dict: dict, require_fresh: bool = False) -> list[str]:
             raw_list = step_dict.get("bubbles")
@@ -642,16 +709,28 @@ class StateHub:
         first = steps[0]
         first_need_extract = bool(first.get("extractBubble")) and not first.get("bubble") and not first.get("bubbles")
         first_bubbles = _resolve_bubbles(first, require_fresh=True) if first_need_extract else _resolve_bubbles(first)
-        if not first_bubbles and first_need_extract and uia_cached_bubbles:
-            first_bubbles = list(uia_cached_bubbles)
-        first_payload = self._apply_and_broadcast(
-            first["state"],
-            source,
-            first.get("detail", detail),
-            first.get("camera"),
-            bubble=first_bubbles[0] if first_bubbles else "",
-            bubbles=first_bubbles,
-        )
+
+        with self._lock:
+            self._timer_gen += 1
+            gen = self._timer_gen
+            self._cancel_timer_locked()
+            uia_was_streamed = self._uia_stream_active
+            uia_elapsed = max(0.0, time.time() - self._uia_stream_started_at) if uia_was_streamed else 0.0
+            uia_cached_bubbles = list(self._uia_stream_bubbles)
+            if source == "hook:Stop":
+                self._uia_stream_active = False
+                self._uia_stream_started_at = 0.0
+                self._uia_stream_bubbles = []
+            if not first_bubbles and first_need_extract and uia_cached_bubbles:
+                first_bubbles = list(uia_cached_bubbles)
+            first_payload = self._apply_and_broadcast_locked(
+                first["state"],
+                source,
+                first.get("detail", detail),
+                first.get("camera"),
+                bubble=first_bubbles[0] if first_bubbles else "",
+                bubbles=first_bubbles,
+            )
 
         stop_fast_finish = source == "hook:Stop" and uia_was_streamed and uia_elapsed >= 0.4
 
@@ -663,16 +742,17 @@ class StateHub:
                     step_bubbles = first_bubbles if idx == 0 else _resolve_bubbles(step)
                     if idx > 0:
                         with self._lock:
-                            if self._timer_gen != gen:
+                            applied = self._apply_and_broadcast_locked(
+                                step["state"],
+                                source,
+                                step.get("detail", ""),
+                                step.get("camera"),
+                                bubble=step_bubbles[0] if step_bubbles else "",
+                                bubbles=step_bubbles,
+                                expected_gen=gen,
+                            )
+                            if applied is None:
                                 return
-                        self._apply_and_broadcast(
-                            step["state"],
-                            source,
-                            step.get("detail", ""),
-                            step.get("camera"),
-                            bubble=step_bubbles[0] if step_bubbles else "",
-                            bubbles=step_bubbles,
-                        )
 
                     # Keep post-stream responding hold short (bubbles stay readable independently)
                     if step["state"] == "responding" and dur > 0:
@@ -758,6 +838,8 @@ class TranscriptWatcher(threading.Thread):
             self.brain_root = os.path.join(home, ".gemini", "antigravity", "brain")
         self._mtimes: dict[str, float] = {}
         self._seen_keys: dict[str, str] = {}
+        self._hot_paths: list[str] = []
+        self._last_full_scan = 0.0
         self._initial_seeded = False
 
     def stop(self):
@@ -783,16 +865,8 @@ class TranscriptWatcher(threading.Thread):
         tc_count = len(tcs) if isinstance(tcs, list) else 0
         return f"{step_idx}|{created_at}|{tc_count}|{raw_content}"
 
-    def _read_latest_planner_step(self, path: str) -> dict | None:
-        try:
-            with open(path, "rb") as f:
-                f.seek(0, os.SEEK_END)
-                size = f.tell()
-                f.seek(max(0, size - 262144))
-                raw = f.read().decode("utf-8", errors="ignore")
-        except OSError:
-            return None
-
+    @staticmethod
+    def _parse_latest_step_from_raw(raw: str) -> dict | None:
         done_tool_results = 0
         for ln in reversed(raw.splitlines()):
             ln = ln.strip()
@@ -825,14 +899,48 @@ class TranscriptWatcher(threading.Thread):
                 return out
         return None
 
+    def _read_latest_planner_step(self, path: str) -> dict | None:
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                fast_bytes = 16384
+                f.seek(max(0, size - fast_bytes))
+                fast_raw = f.read().decode("utf-8", errors="ignore")
+                parsed = self._parse_latest_step_from_raw(fast_raw)
+                if parsed is not None or size <= fast_bytes:
+                    return parsed
+                f.seek(max(0, size - 262144))
+                full_raw = f.read().decode("utf-8", errors="ignore")
+                return self._parse_latest_step_from_raw(full_raw)
+        except OSError:
+            return None
+
     def _scan_transcripts(self):
         now = time.time()
-        pattern = os.path.join(self.brain_root, "*", ".system_generated", "logs", "transcript.jsonl")
-        for path in glob.glob(pattern):
+        hot_window_sec = 600.0
+        full_interval = 4.0 if not self._hot_paths else 12.0
+        do_full_scan = (not self._initial_seeded) or ((now - self._last_full_scan) >= full_interval)
+        if do_full_scan:
+            pattern = os.path.join(self.brain_root, "*", ".system_generated", "logs", "transcript.jsonl")
+            scan_paths = glob.glob(pattern)
+            self._last_full_scan = now
+            live_set = set(scan_paths)
+            for stale in list(self._mtimes.keys()):
+                if stale not in live_set:
+                    self._mtimes.pop(stale, None)
+                    self._seen_keys.pop(stale, None)
+        else:
+            scan_paths = list(self._hot_paths)
+
+        refreshed_hot: list[str] = []
+        for path in scan_paths:
             try:
                 mt = os.path.getmtime(path)
             except OSError:
                 continue
+            if (now - mt) <= hot_window_sec:
+                refreshed_hot.append(path)
             prev = self._mtimes.get(path)
             if prev is None and not self._initial_seeded:
                 # Seed baseline on initial server startup; skip parsing stale logs (>180s)
@@ -847,6 +955,8 @@ class TranscriptWatcher(threading.Thread):
             if prev is not None and mt <= prev + 0.005:
                 continue
             self._mtimes[path] = mt
+            if path not in refreshed_hot:
+                refreshed_hot.append(path)
 
             latest = self._read_latest_planner_step(path)
             if latest is None:
@@ -946,9 +1056,11 @@ class TranscriptWatcher(threading.Thread):
                             },
                             {
                                 "state": "working",
+                                "duration": 300.0,
                                 "detail": tool_name,
                                 "bubble": tool_bubble,
                             },
+                            {"state": "idle", "detail": ""},
                         ],
                         source="watcher",
                         detail=tool_name,
@@ -983,8 +1095,7 @@ class TranscriptWatcher(threading.Thread):
                     if fresh_final:
                         self.hub.enrich_active_responding(fresh_final)
                 elif fresh_final:
-                    enriched = self.hub.enrich_active_responding(fresh_final)
-                    if not enriched or cur_src != "hook:Stop":
+                    if not (cur_src == "hook:Stop" and self.hub.enrich_active_responding(fresh_final)):
                         self.hub.set_sequence(
                             [
                                 {
@@ -992,7 +1103,7 @@ class TranscriptWatcher(threading.Thread):
                                     "duration": 2.0,
                                     "minDuration": 1.4,
                                     "detail": "replying",
-                                    "bubbles": [] if enriched else fresh_final,
+                                    "bubbles": fresh_final,
                                 },
                                 {"state": "done", "duration": 3.8, "detail": "done"},
                                 {"state": "idle", "detail": ""},
@@ -1008,6 +1119,7 @@ class TranscriptWatcher(threading.Thread):
                     steps.append({"state": "done", "duration": 3.8, "detail": "done"})
                     steps.append({"state": "idle", "detail": ""})
                     self.hub.set_sequence(steps, source="watcher", detail="done", transcript_path=path)
+        self._hot_paths = refreshed_hot
         self._initial_seeded = True
 
     def run(self):
@@ -1284,10 +1396,21 @@ class UiaStreamWatcher(threading.Thread):
                     proc.stdin.flush()
             except Exception:
                 pass
+            for pipe in (proc.stdin, proc.stdout):
+                try:
+                    if pipe:
+                        pipe.close()
+                except Exception:
+                    pass
             try:
                 proc.terminate()
+                proc.wait(timeout=1.5)
             except Exception:
-                pass
+                try:
+                    proc.kill()
+                    proc.wait(timeout=0.5)
+                except Exception:
+                    pass
 
     def _ensure_worker(self) -> subprocess.Popen | None:
         if os.name != "nt":
@@ -1316,10 +1439,23 @@ class UiaStreamWatcher(threading.Thread):
         proc = self._ensure_worker()
         if proc is None or proc.stdin is None or proc.stdout is None:
             return ""
+        out_q: queue.Queue = queue.Queue(maxsize=1)
+
+        def _read_line():
+            try:
+                out_q.put(proc.stdout.readline())
+            except Exception:
+                out_q.put(None)
+
         try:
             proc.stdin.write(cmd + "\n")
             proc.stdin.flush()
-            line = proc.stdout.readline().strip()
+            reader = threading.Thread(target=_read_line, daemon=True)
+            reader.start()
+            raw_line = out_q.get(timeout=2.5)
+            if not raw_line:
+                return ""
+            line = raw_line.strip()
             if not line:
                 return ""
             return base64.b64decode(line).decode("utf-8", errors="ignore")
@@ -1530,7 +1666,7 @@ def _skin_roots() -> list[str]:
 
 
 def _is_safe_skin_id(s: str) -> bool:
-    return bool(s) and len(s) <= 64 and all(c.isalnum() or c in "_-" for c in s) and s != "standard"
+    return bool(s) and len(s) <= 64 and all((c.isascii() and c.isalnum()) or c in "_-" for c in s) and s != "standard"
 
 
 def _read_active_skin() -> str | None:
@@ -1705,6 +1841,10 @@ def make_handler(hub: StateHub, directory: str):
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.end_headers()
 
+        def list_directory(self, path):
+            self.send_error(HTTPStatus.FORBIDDEN, "Directory listing disabled")
+            return None
+
         def do_GET(self):
             if self._reject_foreign_origin():
                 return
@@ -1759,6 +1899,11 @@ def make_handler(hub: StateHub, directory: str):
                         return
                 self._send_json({"error": "Skin file not found"}, HTTPStatus.NOT_FOUND)
                 return
+            # Restrict static file serving strictly to /viewer/ and /assets/ (never expose .git/, AGENTS.md, img/, etc.)
+            norm_path = os.path.normpath(parsed.path.replace("\\", "/")).replace("\\", "/")
+            if not (norm_path == "/viewer" or norm_path.startswith("/viewer/") or norm_path.startswith("/assets/")):
+                self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+                return
             super().do_GET()
 
         def do_POST(self):
@@ -1791,6 +1936,9 @@ def make_handler(hub: StateHub, directory: str):
                 body = json.loads(raw)
             except Exception as exc:
                 self._send_json({"error": f"Invalid JSON: {exc}"}, HTTPStatus.BAD_REQUEST)
+                return
+            if not isinstance(body, dict):
+                self._send_json({"error": "JSON payload must be an object"}, HTTPStatus.BAD_REQUEST)
                 return
 
             source = str(body.get("source", "api"))[:48]

@@ -178,7 +178,7 @@ python -X utf8 bridge/server.py --port 8765
 <details>
 <summary><b>License &amp; Credits</b></summary>
 
-- **Source Code** (`viewer/`, `src-tauri/src/`, `native/`, `bridge/`, `scripts/`): [MIT](LICENSE)
+- **Source Code** (`viewer/`, `src-tauri/src/`, `bridge/`, `scripts/`): [MIT](LICENSE)
 - **Artwork &amp; Icons** (`assets/`, `src-tauri/icons/`): [CC BY-NC-SA 4.0](LICENSE-ASSETS) (non-commercial)
 
 See [CREDITS.md](CREDITS.md) for details.

@@ -1,5 +1,5 @@
 {
-  "version": "1.4.2",
+  "version": "1.5.0",
   "character": "Quasar",
   "characterId": "quasar",
   "defaultVariant": "standard",
@@ -699,8 +699,8 @@
         236
       ],
       "mesh": {
-        "cols": 2,
-        "rows": 2,
+        "cols": 1,
+        "rows": 1,
         "mode": "rigid"
       },
       "physics": {
@@ -767,8 +767,8 @@
         283
       ],
       "mesh": {
-        "cols": 2,
-        "rows": 2,
+        "cols": 1,
+        "rows": 1,
         "mode": "rigid"
       }
     },
@@ -788,8 +788,8 @@
         298
       ],
       "mesh": {
-        "cols": 2,
-        "rows": 2,
+        "cols": 1,
+        "rows": 1,
         "mode": "rigid"
       }
     },
@@ -811,8 +811,8 @@
         283
       ],
       "mesh": {
-        "cols": 2,
-        "rows": 2,
+        "cols": 1,
+        "rows": 1,
         "mode": "rigid"
       }
     },
@@ -834,8 +834,8 @@
         293
       ],
       "mesh": {
-        "cols": 2,
-        "rows": 2,
+        "cols": 1,
+        "rows": 1,
         "mode": "rigid"
       }
     },
@@ -899,8 +899,8 @@
         397
       ],
       "mesh": {
-        "cols": 4,
-        "rows": 4,
+        "cols": 1,
+        "rows": 1,
         "mode": "rigid"
       }
     },
@@ -920,8 +920,8 @@
         250
       ],
       "mesh": {
-        "cols": 2,
-        "rows": 2,
+        "cols": 1,
+        "rows": 1,
         "mode": "rigid"
       }
     },
@@ -941,8 +941,8 @@
         248
       ],
       "mesh": {
-        "cols": 2,
-        "rows": 2,
+        "cols": 1,
+        "rows": 1,
         "mode": "rigid"
       }
     }

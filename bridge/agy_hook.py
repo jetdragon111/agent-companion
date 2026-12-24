@@ -25,6 +25,9 @@ BRIDGE_URL = os.environ.get("MECHA_SHARK_BRIDGE_URL", "http://127.0.0.1:8765/api
 HTTP_TIMEOUT = 0.35
 
 
+_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def post_payload(payload: dict):
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
@@ -34,7 +37,7 @@ def post_payload(payload: dict):
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT):
+        with _DIRECT_OPENER.open(req, timeout=HTTP_TIMEOUT):
             pass
     except (urllib.error.URLError, TimeoutError, OSError):
         # Fail silently if widget bridge server is not currently running
@@ -82,10 +85,31 @@ def _resolve_transcript_path(event: dict) -> str:
 
 
 def _extract_inline_reply(event: dict) -> str:
-    for key in ("response", "assistantMessage", "outputText", "message", "text", "content"):
+    for key in (
+        "last_assistant_message",
+        "last_agent_message",
+        "lastAssistantMessage",
+        "response",
+        "assistantMessage",
+        "outputText",
+        "message",
+        "text",
+        "content",
+    ):
         val = event.get(key)
         if isinstance(val, str) and val.strip():
             return val.strip()[:1200]
+        if isinstance(val, list):
+            parts = []
+            for item in val:
+                if isinstance(item, str) and item.strip():
+                    parts.append(item.strip())
+                elif isinstance(item, dict):
+                    nested = item.get("text") or item.get("content")
+                    if isinstance(nested, str) and nested.strip():
+                        parts.append(nested.strip())
+            if parts:
+                return "\n".join(parts)[:1200]
         if isinstance(val, dict):
             nested = val.get("text") or val.get("content")
             if isinstance(nested, str) and nested.strip():
@@ -133,7 +157,11 @@ def map_event(event: dict) -> tuple[dict | None, dict]:
         )
 
     if hook_name == "PreInvocation":
-        inv = event.get("invocationNum", event.get("invocation_num", 0))
+        inv = event.get("invocationNum")
+        if inv is None:
+            inv = event.get("invocation_num")
+        if inv is None:
+            inv = 0
         return (
             {
                 "state": "thinking",
@@ -257,11 +285,24 @@ def map_event(event: dict) -> tuple[dict | None, dict]:
 
 
 def main():
+    if hasattr(sys.stdin, "reconfigure"):
+        try:
+            sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
+
     raw = sys.stdin.read().strip()
     event = {}
     if raw:
         try:
-            event = json.loads(raw)
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                event = parsed
         except json.JSONDecodeError:
             event = {}
 

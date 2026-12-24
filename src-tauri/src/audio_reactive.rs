@@ -48,6 +48,7 @@ impl Default for AudioEnergyPayload {
 /// Lightweight 3-band IIR crossover + adaptive AGC + bass onset beat detector +
 /// 160-sample onset autocorrelation for music-vs-speech periodicity & tempo tracking (zero FFT/ML deps).
 pub struct ThreeBandAnalyzer {
+    sample_rate_f: f32,
     a_bass: f32,
     a_mid: f32,
     lp_bass: f32,
@@ -87,6 +88,7 @@ impl ThreeBandAnalyzer {
         };
         let hop_samples = ((sr / ENV_HZ).round() as usize).max(320);
         Self {
+            sample_rate_f: sr,
             a_bass: alpha(180.0),
             a_mid: alpha(2200.0),
             lp_bass: 0.0,
@@ -119,6 +121,7 @@ impl ThreeBandAnalyzer {
     pub fn reset(&mut self) {
         self.lp_bass = 0.0;
         self.lp_mid = 0.0;
+        self.agc_peak = 0.08;
         self.bass_env_fast = 0.0;
         self.bass_env_slow = 0.0;
         self.smooth_bass = 0.0;
@@ -188,7 +191,8 @@ impl ThreeBandAnalyzer {
             self.onset_count += 1;
         }
 
-        if self.onset_count < 48 {
+        // Require MAX_LAG + 18 (54) hops so every lag in 7..=37 has >= 17 overlap pairs (no zero-lag bias)
+        if self.onset_count < MAX_LAG + 18 {
             self.smooth_rhythm *= 0.90;
             return;
         }
@@ -216,10 +220,13 @@ impl ThreeBandAnalyzer {
             sum += s;
         }
         let mean = sum / (n as f32);
+        let mut sq_prefix = [0.0f32; ONSET_RING_LEN + 1];
         let mut energy = 0.0f32;
-        for v in &mut buf[..n] {
-            *v -= mean;
-            energy += *v * *v;
+        for i in 0..n {
+            let v = buf[i] - mean;
+            buf[i] = v;
+            energy += v * v;
+            sq_prefix[i + 1] = energy;
         }
 
         let variance = energy / (n as f32);
@@ -233,21 +240,18 @@ impl ThreeBandAnalyzer {
         }
 
         // Normalized Pearson autocorrelation over lags 7..=37 (core beat search: 8..=36 = 41.7..187.5 BPM)
+        // Prefix-sum energies give O(1) `ea`/`eb` per lag (~65% fewer inner-loop FLOPs).
         let mut corrs = [0.0f32; CORR_LEN];
         for (idx, lag) in (CORR_BASE_LAG..=(MAX_LAG + 1)).enumerate() {
             if lag + 16 >= n {
                 continue;
             }
             let mut dot = 0.0f32;
-            let mut ea = 0.0f32;
-            let mut eb = 0.0f32;
             for i in lag..n {
-                let a = buf[i];
-                let b = buf[i - lag];
-                dot += a * b;
-                ea += a * a;
-                eb += b * b;
+                dot += buf[i] * buf[i - lag];
             }
+            let ea = (sq_prefix[n] - sq_prefix[lag]).max(0.0);
+            let eb = sq_prefix[n - lag].max(0.0);
             let denom = (ea * eb).sqrt();
             corrs[idx] = if denom > 1e-6 { dot / denom } else { 0.0 };
         }
@@ -309,7 +313,7 @@ impl ThreeBandAnalyzer {
             let r_curr = corrs[bi];
             let r_next = corrs[bi + 1];
             let denom = r_prev - 2.0 * r_curr + r_next;
-            let delta = if denom.abs() > 1e-5 {
+            let delta = if denom < -1e-5 && r_curr >= r_prev && r_curr >= r_next {
                 (0.5 * (r_prev - r_next) / denom).clamp(-0.5, 0.5)
             } else {
                 0.0
@@ -369,12 +373,19 @@ impl ThreeBandAnalyzer {
         let rms_m = (sum_m * inv_n).sqrt() as f32;
         let rms_h = (sum_h * inv_n).sqrt() as f32;
 
+        // Chunk-size-independent exponential smoothing coefficients (calibrated to 25ms reference step)
+        let dt = (samples.len() as f32 / self.sample_rate_f).clamp(0.002, 0.25);
+        let rate = |ref_k: f32| -> f32 {
+            // Convert per-25ms coefficient into continuous-time exponential step for actual chunk dt
+            1.0 - (1.0 - ref_k).powf(dt / 0.025)
+        };
+
         // Adaptive gain control: fast upward attack + moderate floor so quiet speech isn't over-amplified
         let target_peak = rms_all.max(0.025);
         if target_peak > self.agc_peak {
-            self.agc_peak += (target_peak - self.agc_peak) * 0.65;
+            self.agc_peak += (target_peak - self.agc_peak) * rate(0.65);
         } else {
-            self.agc_peak += (target_peak - self.agc_peak) * 0.022;
+            self.agc_peak += (target_peak - self.agc_peak) * rate(0.022);
         }
         let norm = 0.88 / self.agc_peak.max(0.025);
 
@@ -383,8 +394,10 @@ impl ThreeBandAnalyzer {
         let nh = (rms_h * norm * 1.42).clamp(0.0, 1.0);
 
         // Smooth envelopes (snappy attack, musical decay)
+        let k_up = rate(0.60);
+        let k_down = rate(0.22);
         let smooth = |cur: f32, tgt: f32| -> f32 {
-            let k = if tgt > cur { 0.60 } else { 0.22 };
+            let k = if tgt > cur { k_up } else { k_down };
             cur + (tgt - cur) * k
         };
         self.smooth_bass = smooth(self.smooth_bass, nb);
@@ -392,13 +405,13 @@ impl ThreeBandAnalyzer {
         self.smooth_high = smooth(self.smooth_high, nh);
 
         // Musical bass onset beat detector
-        self.bass_env_fast += (nb - self.bass_env_fast) * 0.65;
-        self.bass_env_slow += (nb - self.bass_env_slow) * 0.08;
+        self.bass_env_fast += (nb - self.bass_env_fast) * rate(0.65);
+        self.bass_env_slow += (nb - self.bass_env_slow) * rate(0.08);
         let onset = ((self.bass_env_fast - self.bass_env_slow * 1.08) * 3.2).clamp(0.0, 1.0);
         if onset > self.beat_pulse {
             self.beat_pulse = onset;
         } else {
-            self.beat_pulse *= 0.82;
+            self.beat_pulse *= 0.82f32.powf(dt / 0.025);
         }
 
         (self.current_payload(), rms_all)
@@ -465,6 +478,15 @@ mod win_loopback {
     enum SampleFormat {
         Float32,
         Pcm16,
+        Pcm24,
+        Pcm32,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum DrainStatus {
+        Audio,
+        SilentPacket,
+        NoPacket,
     }
 
     struct CoInitGuard(bool);
@@ -485,9 +507,20 @@ mod win_loopback {
         }
     }
 
+    fn default_endpoint_id(enumerator: &IMMDeviceEnumerator) -> Option<String> {
+        unsafe {
+            let dev = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+            let id_pwstr = dev.GetId().ok()?;
+            let s = id_pwstr.to_string().ok();
+            CoTaskMemFree(Some(id_pwstr.0 as *const _));
+            s
+        }
+    }
+
     struct LoopbackSession {
         audio_client: IAudioClient,
         capture: IAudioCaptureClient,
+        device_id: Option<String>,
         sample_rate: u32,
         channels: usize,
         format: SampleFormat,
@@ -502,11 +535,14 @@ mod win_loopback {
     }
 
     impl LoopbackSession {
-        fn open() -> Option<Self> {
+        fn open(enumerator: &IMMDeviceEnumerator) -> Option<Self> {
             unsafe {
-                let enumerator: IMMDeviceEnumerator =
-                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
                 let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+                let device_id = device.GetId().ok().and_then(|pw| {
+                    let s = pw.to_string().ok();
+                    CoTaskMemFree(Some(pw.0 as *const _));
+                    s
+                });
                 let audio_client: IAudioClient = device.Activate(CLSCTX_ALL, None).ok()?;
                 let fmt_ptr = audio_client.GetMixFormat().ok()?;
                 let _fmt_guard = MixFormatGuard(fmt_ptr);
@@ -519,13 +555,21 @@ mod win_loopback {
                     SampleFormat::Float32
                 } else if fmt.wFormatTag == WAVE_FORMAT_PCM as u16 && bits == 16 {
                     SampleFormat::Pcm16
-                } else if fmt.wFormatTag == WAVE_FORMAT_EXTENSIBLE_TAG {
+                } else if fmt.wFormatTag == WAVE_FORMAT_PCM as u16 && bits == 24 {
+                    SampleFormat::Pcm24
+                } else if fmt.wFormatTag == WAVE_FORMAT_PCM as u16 && bits == 32 {
+                    SampleFormat::Pcm32
+                } else if fmt.wFormatTag == WAVE_FORMAT_EXTENSIBLE_TAG && fmt.cbSize >= 22 {
                     let ext = &*(fmt_ptr as *const WAVEFORMATEXTENSIBLE);
                     let sub = ext.SubFormat;
                     if sub == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT && bits == 32 {
                         SampleFormat::Float32
                     } else if sub == KSDATAFORMAT_SUBTYPE_PCM && bits == 16 {
                         SampleFormat::Pcm16
+                    } else if sub == KSDATAFORMAT_SUBTYPE_PCM && bits == 24 {
+                        SampleFormat::Pcm24
+                    } else if sub == KSDATAFORMAT_SUBTYPE_PCM && bits == 32 {
+                        SampleFormat::Pcm32
                     } else {
                         return None;
                     }
@@ -550,6 +594,7 @@ mod win_loopback {
                 Some(Self {
                     audio_client,
                     capture,
+                    device_id,
                     sample_rate,
                     channels,
                     format: sample_format,
@@ -558,15 +603,17 @@ mod win_loopback {
         }
 
         /// Drain all pending audio packets into `mono_out`. Returns `Err(())` if device invalidated.
-        fn drain_mono(&self, mono_out: &mut Vec<f32>) -> Result<bool, ()> {
+        fn drain_mono(&self, mono_out: &mut Vec<f32>) -> Result<DrainStatus, ()> {
             mono_out.clear();
             let mut got_non_silent = false;
+            let mut got_any_packet = false;
             unsafe {
                 loop {
                     let packet_frames = self.capture.GetNextPacketSize().map_err(|_| ())?;
                     if packet_frames == 0 {
                         break;
                     }
+                    got_any_packet = true;
                     let mut data_ptr: *mut u8 = std::ptr::null_mut();
                     let mut num_frames: u32 = 0;
                     let mut flags: u32 = 0;
@@ -606,13 +653,47 @@ mod win_loopback {
                                     mono_out.push(acc * scale);
                                 }
                             }
+                            SampleFormat::Pcm24 => {
+                                let slice = std::slice::from_raw_parts(data_ptr, frames * ch * 3);
+                                let scale = inv_ch / 8_388_608.0f32;
+                                for frame in slice.chunks_exact(ch * 3) {
+                                    let mut acc = 0.0f32;
+                                    for sample in frame.chunks_exact(3) {
+                                        let raw = ((sample[0] as i32)
+                                            | ((sample[1] as i32) << 8)
+                                            | ((sample[2] as i32) << 16))
+                                            << 8
+                                            >> 8;
+                                        acc += raw as f32;
+                                    }
+                                    mono_out.push(acc * scale);
+                                }
+                            }
+                            SampleFormat::Pcm32 => {
+                                let slice =
+                                    std::slice::from_raw_parts(data_ptr as *const i32, frames * ch);
+                                let scale = inv_ch / 2_147_483_648.0f32;
+                                for frame in slice.chunks_exact(ch) {
+                                    let mut acc = 0.0f32;
+                                    for &s in frame {
+                                        acc += s as f32;
+                                    }
+                                    mono_out.push(acc * scale);
+                                }
+                            }
                         }
                     }
 
                     self.capture.ReleaseBuffer(num_frames).map_err(|_| ())?;
                 }
             }
-            Ok(got_non_silent)
+            if got_non_silent {
+                Ok(DrainStatus::Audio)
+            } else if got_any_packet {
+                Ok(DrainStatus::SilentPacket)
+            } else {
+                Ok(DrainStatus::NoPacket)
+            }
         }
     }
 
@@ -642,27 +723,49 @@ mod win_loopback {
                 continue;
             }
 
-            let Some(session) = LoopbackSession::open() else {
+            let Ok(enumerator): windows::core::Result<IMMDeviceEnumerator> =
+                (unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) })
+            else {
+                wake.sleep_interruptible(Duration::from_millis(1200));
+                continue;
+            };
+
+            let Some(session) = LoopbackSession::open(&enumerator) else {
                 wake.sleep_interruptible(Duration::from_millis(1200));
                 continue;
             };
 
             let mut analyzer = ThreeBandAnalyzer::new(session.sample_rate);
             let mut last_sound_at = Instant::now();
+            let mut last_packet_at = Instant::now();
+            let mut last_device_check_at = Instant::now();
             let mut last_emit_at = Instant::now() - Duration::from_millis(EMIT_INTERVAL_MS);
             let mut sleeping_silence = false;
 
             while enabled.load(Ordering::Acquire) && window_visible.load(Ordering::Acquire) {
-                let Ok(non_silent_packet) = session.drain_mono(&mut mono_buf) else {
+                let Ok(status) = session.drain_mono(&mut mono_buf) else {
                     // Audio output device changed or disconnected; drop & reconnect cleanly
                     break;
                 };
 
                 let now = Instant::now();
-                let (payload, rms) = if non_silent_packet && !mono_buf.is_empty() {
-                    analyzer.process_mono(&mono_buf)
-                } else {
-                    (analyzer.decay_silence(), 0.0)
+                let (payload, rms) = match status {
+                    DrainStatus::Audio if !mono_buf.is_empty() => {
+                        last_packet_at = now;
+                        analyzer.process_mono(&mono_buf)
+                    }
+                    DrainStatus::SilentPacket => {
+                        last_packet_at = now;
+                        (analyzer.decay_silence(), 0.0)
+                    }
+                    _ => {
+                        // Do not chop active music envelopes on a single early wakeup with 0 queued packets
+                        if now.saturating_duration_since(last_packet_at) >= Duration::from_millis(45) {
+                            (analyzer.decay_silence(), 0.0)
+                        } else {
+                            (analyzer.current_payload(), 0.0)
+                        }
+                    }
                 };
 
                 if rms >= SILENCE_RMS_THRESHOLD {
@@ -679,6 +782,19 @@ mod win_loopback {
                             emitted_zero = true;
                             if let Some(win) = app.get_webview_window("main") {
                                 let _ = win.emit("audio:energy", AudioEnergyPayload::default());
+                            }
+                        }
+                    }
+                    // Detect Windows default playback device switch (e.g. Speakers -> USB/BT headphones)
+                    if now.saturating_duration_since(last_device_check_at)
+                        >= Duration::from_millis(1500)
+                    {
+                        last_device_check_at = now;
+                        if let (Some(cur_id), Some(def_id)) =
+                            (session.device_id.as_deref(), default_endpoint_id(&enumerator))
+                        {
+                            if cur_id != def_id {
+                                break;
                             }
                         }
                     }

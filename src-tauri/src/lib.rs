@@ -144,7 +144,8 @@ struct AppState {
     ambient_rim_rgba: Arc<Mutex<[f32; 4]>>,
     audio_reactive_enabled: Arc<AtomicBool>,
     window_visible: Arc<AtomicBool>,
-    worker_wake: Arc<WakeSignal>,
+    rim_wake: Arc<WakeSignal>,
+    audio_wake: Arc<WakeSignal>,
     allow_exit: Arc<AtomicBool>,
     last_skins_fp: Arc<Mutex<String>>,
     latest_update: Arc<Mutex<Option<updater::UpdateCheckResult>>>,
@@ -252,15 +253,27 @@ fn save_persisted_settings(settings: &PersistedSettings) {
     if let Some(dir) = app_data_dir() {
         let _ = std::fs::create_dir_all(&dir);
         if let Ok(body) = serde_json::to_string_pretty(settings) {
-            let _ = std::fs::write(dir.join("settings.json"), body + "\n");
+            let final_path = dir.join("settings.json");
+            let tmp_path = dir.join("settings.json.tmp");
+            if std::fs::write(&tmp_path, body + "\n").is_ok() {
+                if std::fs::rename(&tmp_path, &final_path).is_err() {
+                    let _ = std::fs::copy(&tmp_path, &final_path);
+                    let _ = std::fs::remove_file(&tmp_path);
+                }
+            }
         }
     }
 }
 
 fn update_persisted_settings(state: &AppState, f: impl FnOnce(&mut PersistedSettings)) {
-    if let Ok(mut g) = state.settings.lock() {
+    let snapshot = if let Ok(mut g) = state.settings.lock() {
         f(&mut g);
-        save_persisted_settings(&g);
+        Some(g.clone())
+    } else {
+        None
+    };
+    if let Some(s) = snapshot {
+        save_persisted_settings(&s);
     }
 }
 
@@ -302,7 +315,7 @@ fn get_settings(state: State<'_, AppState>) -> FrontendSettingsPayload {
 fn set_ambient_rim(state: State<'_, AppState>, enabled: bool) -> ambient_rim::AmbientRimPayload {
     let prev = state.ambient_rim_enabled.swap(enabled, Ordering::AcqRel);
     if prev != enabled {
-        state.worker_wake.notify();
+        state.rim_wake.notify();
         update_persisted_settings(&state, |s| s.ambient_rim = enabled);
         if let Ok(g) = state.ambient_rim_item.lock() {
             if let Some(item) = g.as_ref() {
@@ -327,7 +340,7 @@ fn set_ambient_rim(state: State<'_, AppState>, enabled: bool) -> ambient_rim::Am
 fn set_audio_reactive(state: State<'_, AppState>, enabled: bool) -> bool {
     let prev = state.audio_reactive_enabled.swap(enabled, Ordering::AcqRel);
     if prev != enabled {
-        state.worker_wake.notify();
+        state.audio_wake.notify();
         update_persisted_settings(&state, |s| s.audio_reactive = enabled);
         if let Ok(g) = state.audio_reactive_item.lock() {
             if let Some(item) = g.as_ref() {
@@ -657,23 +670,24 @@ fn sync_tray_variant_submenu(app: &AppHandle, all_skins: &[ExternalSkin]) {
                     let _ = sub.remove(&item);
                 }
             }
+            let mut insert_pos = 1 + items_guard.len();
             for skin in scoped {
                 let menu_id = format!("var:{}", skin.id);
-                if !items_guard.contains_key(&menu_id) {
-                    if let Ok(item) =
-                        MenuItem::with_id(app, &menu_id, &skin.label, true, None::<&str>)
-                    {
-                        let _ = sub.insert(&item, 1);
-                        items_guard.insert(menu_id, item);
-                    }
+                if let Some(existing) = items_guard.get(&menu_id) {
+                    let _ = existing.set_text(&skin.label);
+                } else if let Ok(item) =
+                    MenuItem::with_id(app, &menu_id, &skin.label, true, None::<&str>)
+                {
+                    let _ = sub.insert(&item, insert_pos);
+                    insert_pos += 1;
+                    items_guard.insert(menu_id, item);
                 }
             }
         }
     };
 }
 
-fn refresh_external_skins(app: &AppHandle, activate: Option<String>) -> Vec<ExternalSkin> {
-    let found = skins::discover_skins("skin://");
+fn apply_discovered_skins(app: &AppHandle, found: Vec<ExternalSkin>, activate: Option<String>) -> Vec<ExternalSkin> {
     sync_tray_variant_submenu(app, &found);
 
     if let Some(win) = app.get_webview_window("main") {
@@ -686,6 +700,11 @@ fn refresh_external_skins(app: &AppHandle, activate: Option<String>) -> Vec<Exte
         );
     }
     found
+}
+
+fn refresh_external_skins(app: &AppHandle, activate: Option<String>) -> Vec<ExternalSkin> {
+    let found = skins::discover_skins("skin://");
+    apply_discovered_skins(app, found, activate)
 }
 
 /// Event-driven background skins watcher using OS-native directory change notifications
@@ -702,7 +721,7 @@ fn spawn_skins_watcher(app: AppHandle, last_skins_fp: Arc<Mutex<String>>) {
         }
 
         let check_and_refresh = || {
-            let fp = skins::skins_fingerprint();
+            let (found, active, fp) = skins::discover_skins_with_fingerprint("skin://");
             let changed = {
                 let mut guard = last_skins_fp.lock().unwrap_or_else(|e| e.into_inner());
                 if *guard != fp {
@@ -713,15 +732,14 @@ fn spawn_skins_watcher(app: AppHandle, last_skins_fp: Arc<Mutex<String>>) {
                 }
             };
             if changed {
-                let active = skins::read_active_skin();
-                let _ = refresh_external_skins(&app, active);
+                let _ = apply_discovered_skins(&app, found, active);
             }
         };
 
         #[cfg(windows)]
         {
             use windows::core::HSTRING;
-            use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+            use windows::Win32::Foundation::{HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
             use windows::Win32::Storage::FileSystem::{
                 FindCloseChangeNotification, FindFirstChangeNotificationW,
                 FindNextChangeNotification, FILE_NOTIFY_CHANGE_DIR_NAME,
@@ -764,7 +782,7 @@ fn spawn_skins_watcher(app: AppHandle, last_skins_fp: Arc<Mutex<String>>) {
                         if !rearm_ok {
                             break;
                         }
-                    } else {
+                    } else if wait == WAIT_TIMEOUT {
                         // Only rescan when a candidate root directory was created or removed;
                         // existing roots are already monitored event-driven by FindFirstChangeNotificationW.
                         let cur_dirs = skins::candidate_skin_roots()
@@ -775,6 +793,10 @@ fn spawn_skins_watcher(app: AppHandle, last_skins_fp: Arc<Mutex<String>>) {
                             check_and_refresh();
                             break;
                         }
+                    } else if wait == WAIT_FAILED || idx >= watch_handles.len() {
+                        // Avoid 100% CPU tight spin if a watch handle became invalid
+                        std::thread::sleep(Duration::from_secs(1));
+                        break;
                     }
                 }
 
@@ -840,32 +862,77 @@ fn get_global_cursor_pos() -> Option<(i32, i32)> {
 }
 
 #[cfg(windows)]
+struct RegKeyGuard(windows::Win32::System::Registry::HKEY);
+
+#[cfg(windows)]
+impl Drop for RegKeyGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::System::Registry::RegCloseKey(self.0);
+        }
+    }
+}
+
+#[cfg(windows)]
 fn is_autostart_enabled() -> bool {
-    use winreg::enums::HKEY_CURRENT_USER;
-    use winreg::RegKey;
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let Ok(run) = hkcu.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run") else {
-        return false;
+    use windows::core::w;
+    use windows::Win32::System::Registry::{
+        RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
     };
-    run.get_value::<String, _>("AgentCompanion").is_ok()
+    let mut hkey = HKEY::default();
+    let open = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if open.is_err() {
+        return false;
+    }
+    let _guard = RegKeyGuard(hkey);
+    unsafe { RegQueryValueExW(hkey, w!("AgentCompanion"), None, None, None, None).is_ok() }
 }
 
 #[cfg(windows)]
 fn set_autostart_enabled(enable: bool) -> Result<String, String> {
-    use winreg::enums::{HKEY_CURRENT_USER, KEY_WRITE};
-    use winreg::RegKey;
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let run = hkcu
-        .open_subkey_with_flags("Software\\Microsoft\\Windows\\CurrentVersion\\Run", KEY_WRITE)
-        .map_err(|e| e.to_string())?;
+    use windows::core::w;
+    use windows::Win32::System::Registry::{
+        RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
+        REG_SZ,
+    };
+    let mut hkey = HKEY::default();
+    let open = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+            Some(0),
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+    };
+    if open.is_err() {
+        return Err(format!("RegOpenKeyExW failed: {:?}", open));
+    }
+    let _guard = RegKeyGuard(hkey);
     if enable {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let val = format!("\"{}\"", exe.to_string_lossy());
-        run.set_value("AgentCompanion", &val)
-            .map_err(|e| e.to_string())?;
+        let wide: Vec<u16> = val.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = unsafe {
+            std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2)
+        };
+        let res = unsafe {
+            RegSetValueExW(hkey, w!("AgentCompanion"), Some(0), REG_SZ, Some(bytes))
+        };
+        if res.is_err() {
+            return Err(format!("RegSetValueExW failed: {:?}", res));
+        }
         Ok("enabled".to_string())
     } else {
-        let _ = run.delete_value("AgentCompanion");
+        let _ = unsafe { RegDeleteValueW(hkey, w!("AgentCompanion")) };
         Ok("disabled".to_string())
     }
 }
@@ -884,30 +951,48 @@ fn set_autostart_enabled(_enable: bool) -> Result<String, String> {
 struct VirtualDesktopProbe {
     vdm: Option<windows::Win32::UI::Shell::IVirtualDesktopManager>,
     com_inited: bool,
+    last_recreate: Option<std::time::Instant>,
 }
 
 #[cfg(windows)]
 impl VirtualDesktopProbe {
-    fn new() -> Self {
-        use windows::Win32::System::Com::{
-            CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-        };
+    fn create_vdm() -> Option<windows::Win32::UI::Shell::IVirtualDesktopManager> {
+        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
         use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
-
-        let com_inited = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-        let vdm = unsafe {
+        unsafe {
             CoCreateInstance::<_, IVirtualDesktopManager>(
                 &VirtualDesktopManager,
                 None,
                 CLSCTX_INPROC_SERVER,
             )
         }
-        .ok();
-        Self { vdm, com_inited }
+        .ok()
     }
 
-    fn is_on_current_desktop(&self, win: &WebviewWindow) -> bool {
+    fn new() -> Self {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+        let com_inited = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+        let vdm = Self::create_vdm();
+        Self {
+            vdm,
+            com_inited,
+            last_recreate: None,
+        }
+    }
+
+    fn is_on_current_desktop(&mut self, win: &WebviewWindow) -> bool {
         use windows::Win32::Foundation::HWND;
+        if self.vdm.is_none() {
+            let should_retry = self
+                .last_recreate
+                .map(|t| t.elapsed() >= Duration::from_secs(3))
+                .unwrap_or(true);
+            if should_retry {
+                self.last_recreate = Some(std::time::Instant::now());
+                self.vdm = Self::create_vdm();
+            }
+        }
         let Some(ref vdm) = self.vdm else {
             return true;
         };
@@ -915,9 +1000,15 @@ impl VirtualDesktopProbe {
             return true;
         };
         let hwnd = HWND(raw_hwnd.0 as *mut core::ffi::c_void);
-        unsafe { vdm.IsWindowOnCurrentVirtualDesktop(hwnd) }
-            .map(|b| b.as_bool())
-            .unwrap_or(true)
+        match unsafe { vdm.IsWindowOnCurrentVirtualDesktop(hwnd) } {
+            Ok(b) => b.as_bool(),
+            Err(_) => {
+                // Recover from explorer.exe restart (RPC_E_DISCONNECTED) on next backoff tick
+                self.vdm = None;
+                self.last_recreate = Some(std::time::Instant::now());
+                true
+            }
+        }
     }
 }
 
@@ -938,17 +1029,19 @@ fn spawn_global_cursor_poller(
     hub: Arc<StateHub>,
     all_desktops: Arc<AtomicBool>,
     window_visible: Arc<AtomicBool>,
-    worker_wake: Arc<WakeSignal>,
+    rim_wake: Arc<WakeSignal>,
+    audio_wake: Arc<WakeSignal>,
 ) {
     let _ = std::thread::Builder::new()
         .name("cursor-poller".to_string())
         .stack_size(512 * 1024)
         .spawn(move || {
             #[cfg(windows)]
-            let desktop_probe = VirtualDesktopProbe::new();
+            let mut desktop_probe = VirtualDesktopProbe::new();
 
             let mut last_pt: Option<(i32, i32)> = None;
             let mut last_win_rect: Option<(i32, i32, u32, u32)> = None;
+            let mut last_scale: f64 = 0.0;
             let mut last_inside_window = false;
             let mut idle_ticks: u32 = 0;
             let mut desktop_check_ticks: u32 = 0;
@@ -990,7 +1083,8 @@ fn spawn_global_cursor_poller(
                 if effective_visible != last_visible_state {
                     last_visible_state = effective_visible;
                     window_visible.store(effective_visible, Ordering::Release);
-                    worker_wake.notify();
+                    rim_wake.notify();
+                    audio_wake.notify();
                     let _ = win.emit("window:visibility", json!({ "visible": effective_visible }));
                     if effective_visible {
                         // Force one fresh cursor hit-test on re-appearing
@@ -1028,10 +1122,13 @@ fn spawn_global_cursor_poller(
                 if !moved && !rect_changed {
                     continue;
                 }
-                if rect_changed {
-                    worker_wake.notify();
+                if rect_changed || last_scale <= 0.0 {
+                    last_scale = win.scale_factor().unwrap_or(1.0).max(0.5);
                 }
-                let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+                if rect_changed {
+                    rim_wake.notify();
+                }
+                let scale = last_scale;
 
                 let rel_x_phys = (gx - pos.x) as f64;
                 let rel_y_phys = (gy - pos.y) as f64;
@@ -1042,10 +1139,12 @@ fn spawn_global_cursor_poller(
                     && rel_x_phys <= w_phys
                     && rel_y_phys >= 0.0
                     && rel_y_phys <= h_phys;
+                let was_inside = last_inside_window;
                 last_inside_window = inside;
 
-                // While sleeping with cursor outside the widget, skip redundant IPC updates
-                if state_code == STATE_SLEEPING && !inside && !rect_changed {
+                // While sleeping with cursor already outside the widget, skip redundant IPC updates
+                // (still emit once on inside -> outside exit so click-through re-engages cleanly)
+                if state_code == STATE_SLEEPING && !inside && !was_inside && !rect_changed {
                     continue;
                 }
 
@@ -1096,21 +1195,23 @@ pub fn run() {
     let audio_reactive_enabled = Arc::new(AtomicBool::new(init_settings.audio_reactive));
     let init_active_char = init_settings.character.clone();
     let window_visible = Arc::new(AtomicBool::new(true));
-    let worker_wake = Arc::new(WakeSignal::new());
+    let rim_wake = Arc::new(WakeSignal::new());
+    let audio_wake = Arc::new(WakeSignal::new());
     let setup_all_desktops = Arc::clone(&all_desktops);
     let setup_ambient_rim = Arc::clone(&ambient_rim_enabled);
     let setup_audio_reactive = Arc::clone(&audio_reactive_enabled);
     let poller_all_desktops = Arc::clone(&all_desktops);
     let poller_visible = Arc::clone(&window_visible);
-    let poller_wake = Arc::clone(&worker_wake);
+    let poller_rim_wake = Arc::clone(&rim_wake);
+    let poller_audio_wake = Arc::clone(&audio_wake);
     let rim_hub = Arc::clone(&hub);
     let rim_enabled_worker = Arc::clone(&ambient_rim_enabled);
     let rim_visible_worker = Arc::clone(&window_visible);
-    let rim_wake_worker = Arc::clone(&worker_wake);
+    let rim_wake_worker = Arc::clone(&rim_wake);
     let rim_rgba_worker = Arc::clone(&ambient_rim_rgba);
     let audio_enabled_worker = Arc::clone(&audio_reactive_enabled);
     let audio_visible_worker = Arc::clone(&window_visible);
-    let audio_wake_worker = Arc::clone(&worker_wake);
+    let audio_wake_worker = Arc::clone(&audio_wake);
     let poller_hub = Arc::clone(&hub);
     let allow_exit = Arc::new(AtomicBool::new(false));
     let win_allow_exit = Arc::clone(&allow_exit);
@@ -1129,7 +1230,8 @@ pub fn run() {
             ambient_rim_rgba: Arc::clone(&ambient_rim_rgba),
             audio_reactive_enabled: Arc::clone(&audio_reactive_enabled),
             window_visible: Arc::clone(&window_visible),
-            worker_wake: Arc::clone(&worker_wake),
+            rim_wake: Arc::clone(&rim_wake),
+            audio_wake: Arc::clone(&audio_wake),
             allow_exit: Arc::clone(&allow_exit),
             last_skins_fp,
             latest_update: Arc::new(Mutex::new(None)),
@@ -1448,7 +1550,8 @@ pub fn run() {
                             let _ = win.set_focus();
                             let st = app.state::<AppState>();
                             st.window_visible.store(true, Ordering::Release);
-                            st.worker_wake.notify();
+                            st.rim_wake.notify();
+                            st.audio_wake.notify();
                         }
                     }
                 })
@@ -1530,7 +1633,8 @@ pub fn run() {
                                 apply_all_desktops_setting(&win, next);
                                 if next {
                                     st.window_visible.store(true, Ordering::Release);
-                                    st.worker_wake.notify();
+                                    st.rim_wake.notify();
+                                    st.audio_wake.notify();
                                     let _ = win.emit("window:visibility", json!({ "visible": true }));
                                 }
                             }
@@ -1547,7 +1651,7 @@ pub fn run() {
                             let st = app.state::<AppState>();
                             let next = !st.ambient_rim_enabled.load(Ordering::Acquire);
                             st.ambient_rim_enabled.store(next, Ordering::Release);
-                            st.worker_wake.notify();
+                            st.rim_wake.notify();
                             update_persisted_settings(&st, |s| s.ambient_rim = next);
                             if let Ok(g) = st.ambient_rim_item.lock() {
                                 if let Some(item) = g.as_ref() {
@@ -1560,7 +1664,7 @@ pub fn run() {
                             let st = app.state::<AppState>();
                             let next = !st.audio_reactive_enabled.load(Ordering::Acquire);
                             st.audio_reactive_enabled.store(next, Ordering::Release);
-                            st.worker_wake.notify();
+                            st.audio_wake.notify();
                             update_persisted_settings(&st, |s| s.audio_reactive = next);
                             if let Ok(g) = st.audio_reactive_item.lock() {
                                 if let Some(item) = g.as_ref() {
@@ -1571,8 +1675,13 @@ pub fn run() {
                         }
                         "reset_pos" => {
                             if let Some(win) = app.get_webview_window("main") {
+                                let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
                                 let _ = win.set_size(Size::Logical(LogicalSize::new(420.0, 540.0)));
-                                position_bottom_right(&win);
+                                position_bottom_right_for_size(
+                                    &win,
+                                    (420.0 * scale).round() as i32,
+                                    (540.0 * scale).round() as i32,
+                                );
                                 emit_tray_cmd(app, json!({"type": "reset_window_size"}));
                             }
                         }
@@ -1734,7 +1843,8 @@ pub fn run() {
                 poller_hub,
                 poller_all_desktops,
                 poller_visible,
-                poller_wake,
+                poller_rim_wake,
+                poller_audio_wake,
             );
             ambient_rim::spawn_ambient_rim_sampler(
                 app_handle.clone(),

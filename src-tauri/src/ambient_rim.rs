@@ -128,79 +128,87 @@ fn compute_sample_strips(
     strips
 }
 
-/// Extract soft chroma-weighted ambient rim color + strength (0..1) from a BGRA buffer.
-/// - Vivid colored screens yield a rich, smooth tinted rim (`strength` up to 1.0).
-/// - Pure white / bright gray screens are heavily attenuated (`strength` ~ 0.14) so they never create a chalky white halo.
-/// - Pure black / very dark screens stay calm with a subtle cool-slate silhouette sheen (`strength` ~ 0.24).
-fn extract_ambient_rim(bgra: &[u8]) -> Option<[f32; 4]> {
-    let pixel_count = bgra.len() / 4;
-    if pixel_count == 0 {
-        return None;
+#[derive(Default)]
+struct RimAccum {
+    sum_r: f64,
+    sum_g: f64,
+    sum_b: f64,
+    sum_w: f64,
+    sum_lum: f64,
+    pixel_count: usize,
+}
+
+impl RimAccum {
+    fn push_bgra(&mut self, bgra: &[u8]) {
+        for chunk in bgra.chunks_exact(4) {
+            let b = chunk[0] as f64 / 255.0;
+            let g = chunk[1] as f64 / 255.0;
+            let r = chunk[2] as f64 / 255.0;
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            let chroma = max_c - min_c;
+            let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            // Favor colorful pixels strongly over achromatic white/gray backgrounds
+            let w = 0.18 + chroma * 3.2 + (1.0 - (lum - 0.5).abs() * 2.0).max(0.0) * 0.25;
+            self.sum_r += r * w;
+            self.sum_g += g * w;
+            self.sum_b += b * w;
+            self.sum_w += w;
+            self.sum_lum += lum;
+            self.pixel_count += 1;
+        }
     }
 
-    let mut sum_r = 0.0f64;
-    let mut sum_g = 0.0f64;
-    let mut sum_b = 0.0f64;
-    let mut sum_w = 0.0f64;
-    let mut sum_lum = 0.0f64;
+    fn finalize(&self) -> Option<[f32; 4]> {
+        if self.pixel_count == 0 || self.sum_w <= 1e-6 {
+            return None;
+        }
 
-    for chunk in bgra.chunks_exact(4) {
-        let b = chunk[0] as f64 / 255.0;
-        let g = chunk[1] as f64 / 255.0;
-        let r = chunk[2] as f64 / 255.0;
+        let mut r = (self.sum_r / self.sum_w) as f32;
+        let mut g = (self.sum_g / self.sum_w) as f32;
+        let mut b = (self.sum_b / self.sum_w) as f32;
+        let avg_lum = (self.sum_lum / self.pixel_count as f64) as f32;
+
         let max_c = r.max(g).max(b);
         let min_c = r.min(g).min(b);
         let chroma = max_c - min_c;
+        let color_factor = smoothstep(0.05, 0.28, chroma);
+
+        // Gently boost chroma on colored scenes, while keeping white/gray backgrounds from blowing out
         let lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        // Favor colorful pixels strongly over achromatic white/gray backgrounds
-        let w = 0.18 + chroma * 3.2 + (1.0 - (lum - 0.5).abs() * 2.0).max(0.0) * 0.25;
-        sum_r += r * w;
-        sum_g += g * w;
-        sum_b += b * w;
-        sum_w += w;
-        sum_lum += lum;
+        let sat_boost = 1.0 + color_factor * 0.42;
+        r = (lum + (r - lum) * sat_boost).clamp(0.0, 1.0);
+        g = (lum + (g - lum) * sat_boost).clamp(0.0, 1.0);
+        b = (lum + (b - lum) * sat_boost).clamp(0.0, 1.0);
+
+        // Normalize overly bright neutral white down to a soft steel-tint, and lift pure black to calm studio slate
+        let dark_slate = [0.44f32, 0.53f32, 0.66f32];
+        let bright_neutral = [0.68f32, 0.74f32, 0.82f32];
+        let neutral_col = [
+            dark_slate[0] + (bright_neutral[0] - dark_slate[0]) * avg_lum,
+            dark_slate[1] + (bright_neutral[1] - dark_slate[1]) * avg_lum,
+            dark_slate[2] + (bright_neutral[2] - dark_slate[2]) * avg_lum,
+        ];
+
+        r = neutral_col[0] + (r - neutral_col[0]) * color_factor;
+        g = neutral_col[1] + (g - neutral_col[1]) * color_factor;
+        b = neutral_col[2] + (b - neutral_col[2]) * color_factor;
+
+        // Suppress strength on pure white pages (~0.12) while keeping dark (~0.26) & vivid (~0.95) natural
+        let white_suppress = 1.0 - smoothstep(0.72, 0.94, avg_lum) * (1.0 - color_factor) * 0.55;
+        let base_strength = 0.24 * white_suppress;
+        let strength = (base_strength + color_factor * 0.76).clamp(0.10, 1.0);
+
+        Some([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), strength])
     }
+}
 
-    if sum_w <= 1e-6 {
-        return None;
-    }
-
-    let mut r = (sum_r / sum_w) as f32;
-    let mut g = (sum_g / sum_w) as f32;
-    let mut b = (sum_b / sum_w) as f32;
-    let avg_lum = (sum_lum / pixel_count as f64) as f32;
-
-    let max_c = r.max(g).max(b);
-    let min_c = r.min(g).min(b);
-    let chroma = max_c - min_c;
-    let color_factor = smoothstep(0.05, 0.28, chroma);
-
-    // Gently boost chroma on colored scenes, while keeping white/gray backgrounds from blowing out
-    let lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    let sat_boost = 1.0 + color_factor * 0.42;
-    r = (lum + (r - lum) * sat_boost).clamp(0.0, 1.0);
-    g = (lum + (g - lum) * sat_boost).clamp(0.0, 1.0);
-    b = (lum + (b - lum) * sat_boost).clamp(0.0, 1.0);
-
-    // Normalize overly bright neutral white down to a soft steel-tint, and lift pure black to calm studio slate
-    let dark_slate = [0.44f32, 0.53f32, 0.66f32];
-    let bright_neutral = [0.68f32, 0.74f32, 0.82f32];
-    let neutral_col = [
-        dark_slate[0] + (bright_neutral[0] - dark_slate[0]) * avg_lum,
-        dark_slate[1] + (bright_neutral[1] - dark_slate[1]) * avg_lum,
-        dark_slate[2] + (bright_neutral[2] - dark_slate[2]) * avg_lum,
-    ];
-
-    r = neutral_col[0] + (r - neutral_col[0]) * color_factor;
-    g = neutral_col[1] + (g - neutral_col[1]) * color_factor;
-    b = neutral_col[2] + (b - neutral_col[2]) * color_factor;
-
-    // Suppress strength on pure white pages (~0.12) while keeping dark (~0.26) & vivid (~0.95) natural
-    let white_suppress = 1.0 - smoothstep(0.72, 0.94, avg_lum) * (1.0 - color_factor) * 0.55;
-    let base_strength = 0.24 * white_suppress;
-    let strength = (base_strength + color_factor * 0.76).clamp(0.10, 1.0);
-
-    Some([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), strength])
+/// Extract soft chroma-weighted ambient rim color + strength (0..1) from a BGRA buffer.
+#[cfg_attr(not(test), allow(dead_code))]
+fn extract_ambient_rim(bgra: &[u8]) -> Option<[f32; 4]> {
+    let mut acc = RimAccum::default();
+    acc.push_bgra(bgra);
+    acc.finalize()
 }
 
 fn ema_blend4(prev: [f32; 4], target: [f32; 4], alpha: f32) -> [f32; 4] {
@@ -227,8 +235,9 @@ impl Win32RimCapture {
     fn new() -> Option<Self> {
         use std::ffi::c_void;
         use windows::Win32::Graphics::Gdi::{
-            CreateCompatibleDC, CreateDIBSection, DeleteDC, GetDC, ReleaseDC, SelectObject,
-            SetStretchBltMode, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, COLORONCOLOR, DIB_RGB_COLORS,
+            CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
+            SelectObject, SetBrushOrgEx, SetStretchBltMode, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+            DIB_RGB_COLORS, HALFTONE,
         };
 
         unsafe {
@@ -241,7 +250,8 @@ impl Win32RimCapture {
             if mem_dc.is_invalid() {
                 return None;
             }
-            let _ = SetStretchBltMode(mem_dc, COLORONCOLOR);
+            let _ = SetStretchBltMode(mem_dc, HALFTONE);
+            let _ = SetBrushOrgEx(mem_dc, 0, 0, None);
 
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -267,6 +277,9 @@ impl Win32RimCapture {
                 return None;
             };
             if dib.is_invalid() || bits.is_null() {
+                if !dib.is_invalid() {
+                    let _ = DeleteObject(dib.into());
+                }
                 let _ = DeleteDC(mem_dc);
                 return None;
             }
@@ -282,7 +295,7 @@ impl Win32RimCapture {
     }
 
     fn sample_strips(&self, strips: &[RectPx]) -> Option<[f32; 4]> {
-        use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC, StretchBlt, SRCCOPY};
+        use windows::Win32::Graphics::Gdi::{GdiFlush, GetDC, ReleaseDC, StretchBlt, SRCCOPY};
 
         if strips.is_empty() {
             return None;
@@ -292,8 +305,7 @@ impl Win32RimCapture {
             if screen_dc.is_invalid() {
                 return None;
             }
-            let mut accum = [0.0f32; 4];
-            let mut count = 0u32;
+            let mut acc = RimAccum::default();
             for r in strips {
                 let ok = StretchBlt(
                     self.mem_dc,
@@ -310,27 +322,13 @@ impl Win32RimCapture {
                 )
                 .as_bool();
                 if ok {
+                    let _ = GdiFlush();
                     let slice = std::slice::from_raw_parts(self.bits_ptr, self.byte_len);
-                    if let Some(rgba) = extract_ambient_rim(slice) {
-                        accum[0] += rgba[0];
-                        accum[1] += rgba[1];
-                        accum[2] += rgba[2];
-                        accum[3] += rgba[3];
-                        count += 1;
-                    }
+                    acc.push_bgra(slice);
                 }
             }
             let _ = ReleaseDC(None, screen_dc);
-            if count == 0 {
-                return None;
-            }
-            let inv = 1.0 / count as f32;
-            Some([
-                accum[0] * inv,
-                accum[1] * inv,
-                accum[2] * inv,
-                accum[3] * inv,
-            ])
+            acc.finalize()
         }
     }
 }
@@ -389,6 +387,7 @@ pub fn spawn_ambient_rim_sampler(
             let mut last_emitted = [-1.0f32; 4];
             let mut initialized = false;
             let mut static_streak: u32 = 0;
+            let mut last_capture_at = std::time::Instant::now() - Duration::from_secs(1);
 
             loop {
                 if !enabled.load(Ordering::Acquire) || !window_visible.load(Ordering::Acquire) {
@@ -398,6 +397,16 @@ pub fn spawn_ambient_rim_sampler(
                     });
                     continue;
                 }
+
+                // Enforce minimum capture cooldown (150ms) so window drags never trigger 30 Hz GDI storms
+                let elapsed_ms = last_capture_at.elapsed().as_millis() as u64;
+                if elapsed_ms < 150 {
+                    std::thread::sleep(Duration::from_millis(150 - elapsed_ms));
+                    if !enabled.load(Ordering::Acquire) || !window_visible.load(Ordering::Acquire) {
+                        continue;
+                    }
+                }
+                last_capture_at = std::time::Instant::now();
 
                 let mut changed = false;
                 if let Some(win) = app.get_webview_window("main") {

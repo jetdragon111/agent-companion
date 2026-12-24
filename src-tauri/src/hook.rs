@@ -93,19 +93,49 @@ fn strip_codex_companion_from_event_list(list: &mut Vec<Value>) {
     });
 }
 
+fn format_exe_command_path(exe: &std::path::Path) -> String {
+    let raw = exe.to_string_lossy();
+    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.into_owned()
+    };
+    stripped.replace('\\', "/")
+}
+
+fn write_json_atomic(path: &std::path::Path, rendered: &str, label: &str) -> Result<(), String> {
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    let tmp_path = PathBuf::from(tmp);
+    fs::write(&tmp_path, rendered).map_err(|e| format!("Failed to write temp {label}: {e}"))?;
+    if fs::rename(&tmp_path, path).is_err() {
+        fs::copy(&tmp_path, path).map_err(|e| format!("Failed to write {label}: {e}"))?;
+        let _ = fs::remove_file(&tmp_path);
+    }
+    Ok(())
+}
+
+fn parse_json_object_file(
+    raw: &str,
+    label: &str,
+) -> Result<serde_json::Map<String, Value>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(serde_json::Map::new());
+    }
+    let val = serde_json::from_str::<Value>(trimmed)
+        .map_err(|e| format!("Invalid JSON in {label}: {e}"))?;
+    val.as_object()
+        .cloned()
+        .ok_or_else(|| format!("Expected top-level JSON object in {label}"))
+}
+
 fn install_codex_hook_at(path: &std::path::Path, cmd: &str) -> Result<String, String> {
     let mut root = if path.exists() {
         let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read Codex hooks.json: {e}"))?;
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            serde_json::Map::new()
-        } else {
-            serde_json::from_str::<Value>(trimmed)
-                .map_err(|e| format!("Invalid JSON in Codex hooks.json: {e}"))?
-                .as_object()
-                .cloned()
-                .unwrap_or_default()
-        }
+        parse_json_object_file(&raw, "Codex hooks.json")?
     } else {
         serde_json::Map::new()
     };
@@ -163,9 +193,30 @@ fn install_codex_hook_at(path: &std::path::Path, cmd: &str) -> Result<String, St
     let rendered = serde_json::to_string_pretty(&Value::Object(root))
         .map_err(|e| format!("Failed to serialize Codex hooks.json: {e}"))?
         + "\n";
-    fs::write(path, rendered).map_err(|e| format!("Failed to write Codex hooks.json: {e}"))?;
+    write_json_atomic(path, &rendered, "Codex hooks.json")?;
 
     Ok("Codex 전역 훅 설치 완료 (~/.codex/hooks.json)".to_string())
+}
+
+fn strip_codex_from_map(map: &mut serde_json::Map<String, Value>) -> bool {
+    let mut removed_any = false;
+    let mut empty_events = Vec::new();
+    for (ev, val) in map.iter_mut() {
+        if let Some(arr) = val.as_array_mut() {
+            let before = arr.len();
+            strip_codex_companion_from_event_list(arr);
+            if arr.len() != before {
+                removed_any = true;
+            }
+            if arr.is_empty() {
+                empty_events.push(ev.clone());
+            }
+        }
+    }
+    for ev in empty_events {
+        map.remove(&ev);
+    }
+    removed_any
 }
 
 fn uninstall_codex_hook_at(path: &std::path::Path) -> Result<String, String> {
@@ -173,34 +224,19 @@ fn uninstall_codex_hook_at(path: &std::path::Path) -> Result<String, String> {
         return Ok("설치된 Codex 전역 훅이 없습니다.".to_string());
     }
     let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read Codex hooks.json: {e}"))?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if raw.trim().is_empty() {
         return Ok("설치된 Codex 전역 훅이 없습니다.".to_string());
     }
-    let mut root = serde_json::from_str::<Value>(trimmed)
-        .map_err(|e| format!("Invalid JSON in Codex hooks.json: {e}"))?
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
+    let mut root = parse_json_object_file(&raw, "Codex hooks.json")?;
 
     let mut removed_any = false;
     if let Some(hooks_obj) = root.get_mut("hooks").and_then(|v| v.as_object_mut()) {
-        let mut empty_events = Vec::new();
-        for (ev, val) in hooks_obj.iter_mut() {
-            if let Some(arr) = val.as_array_mut() {
-                let before = arr.len();
-                strip_codex_companion_from_event_list(arr);
-                if arr.len() != before {
-                    removed_any = true;
-                }
-                if arr.is_empty() {
-                    empty_events.push(ev.clone());
-                }
-            }
+        if strip_codex_from_map(hooks_obj) {
+            removed_any = true;
         }
-        for ev in empty_events {
-            hooks_obj.remove(&ev);
-        }
+    }
+    if strip_codex_from_map(&mut root) {
+        removed_any = true;
     }
 
     if !removed_any {
@@ -214,7 +250,7 @@ fn uninstall_codex_hook_at(path: &std::path::Path) -> Result<String, String> {
     let rendered = serde_json::to_string_pretty(&Value::Object(root))
         .map_err(|e| format!("Failed to serialize Codex hooks.json: {e}"))?
         + "\n";
-    fs::write(path, rendered).map_err(|e| format!("Failed to write Codex hooks.json: {e}"))?;
+    write_json_atomic(path, &rendered, "Codex hooks.json")?;
 
     Ok("Codex 전역 훅을 제거했습니다.".to_string())
 }
@@ -222,7 +258,7 @@ fn uninstall_codex_hook_at(path: &std::path::Path) -> Result<String, String> {
 pub fn install_codex_hook() -> Result<String, String> {
     let path = codex_hooks_path().ok_or_else(|| "Could not locate user home directory".to_string())?;
     let exe = std::env::current_exe().map_err(|e| format!("Failed to locate executable: {e}"))?;
-    let exe_str = exe.to_string_lossy().replace('\\', "/");
+    let exe_str = format_exe_command_path(&exe);
     let cmd = format!("\"{}\" {}", exe_str, CODEX_HOOK_ARG);
     install_codex_hook_at(&path, &cmd)
 }
@@ -250,21 +286,12 @@ pub fn is_global_hook_installed() -> bool {
 pub fn install_global_hook() -> Result<String, String> {
     let path = global_hooks_path().ok_or_else(|| "Could not locate user home directory".to_string())?;
     let exe = std::env::current_exe().map_err(|e| format!("Failed to locate executable: {e}"))?;
-    let exe_str = exe.to_string_lossy().replace('\\', "/");
+    let exe_str = format_exe_command_path(&exe);
     let cmd = format!("\"{}\" --hook", exe_str);
 
     let mut root = if path.exists() {
         let raw = fs::read_to_string(&path).map_err(|e| format!("Failed to read hooks.json: {e}"))?;
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            serde_json::Map::new()
-        } else {
-            serde_json::from_str::<Value>(trimmed)
-                .map_err(|e| format!("Invalid JSON in hooks.json: {e}"))?
-                .as_object()
-                .cloned()
-                .unwrap_or_default()
-        }
+        parse_json_object_file(&raw, "hooks.json")?
     } else {
         serde_json::Map::new()
     };
@@ -300,7 +327,7 @@ pub fn install_global_hook() -> Result<String, String> {
     let rendered = serde_json::to_string_pretty(&Value::Object(root))
         .map_err(|e| format!("Failed to serialize hooks.json: {e}"))?
         + "\n";
-    fs::write(&path, rendered).map_err(|e| format!("Failed to write hooks.json: {e}"))?;
+    write_json_atomic(&path, &rendered, "hooks.json")?;
 
     Ok(format!("Antigravity 전역 훅 설치 완료 (~/.gemini/config/hooks.json)"))
 }
@@ -311,15 +338,10 @@ pub fn uninstall_global_hook() -> Result<String, String> {
         return Ok("설치된 전역 훅이 없습니다.".to_string());
     }
     let raw = fs::read_to_string(&path).map_err(|e| format!("Failed to read hooks.json: {e}"))?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if raw.trim().is_empty() {
         return Ok("설치된 전역 훅이 없습니다.".to_string());
     }
-    let mut root = serde_json::from_str::<Value>(trimmed)
-        .map_err(|e| format!("Invalid JSON in hooks.json: {e}"))?
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
+    let mut root = parse_json_object_file(&raw, "hooks.json")?;
 
     let removed_new = root.remove(HOOK_KEY).is_some();
     let removed_legacy = root.remove(LEGACY_HOOK_KEY).is_some();
@@ -334,7 +356,7 @@ pub fn uninstall_global_hook() -> Result<String, String> {
     let rendered = serde_json::to_string_pretty(&Value::Object(root))
         .map_err(|e| format!("Failed to serialize hooks.json: {e}"))?
         + "\n";
-    fs::write(&path, rendered).map_err(|e| format!("Failed to write hooks.json: {e}"))?;
+    write_json_atomic(&path, &rendered, "hooks.json")?;
 
     Ok("Antigravity 전역 훅을 제거했습니다.".to_string())
 }
@@ -415,6 +437,28 @@ fn extract_inline_reply(event: &Value) -> String {
                 let t = s.trim();
                 if !t.is_empty() {
                     return t.chars().take(1200).collect();
+                }
+            } else if let Some(arr) = val.as_array() {
+                let mut parts = Vec::new();
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        let t = s.trim();
+                        if !t.is_empty() {
+                            parts.push(t.to_string());
+                        }
+                    } else if let Some(nested) = item
+                        .get("text")
+                        .or_else(|| item.get("content"))
+                        .and_then(|v| v.as_str())
+                    {
+                        let t = nested.trim();
+                        if !t.is_empty() {
+                            parts.push(t.to_string());
+                        }
+                    }
+                }
+                if !parts.is_empty() {
+                    return parts.join("\n").chars().take(1200).collect();
                 }
             } else if let Some(obj) = val.as_object() {
                 if let Some(nested) = obj

@@ -38,15 +38,41 @@ export class MechaSharkSFX {
 
     this.mode = savedMode;
     this.volume = savedVol;
+    this._unlocked = false;
+    this._suspendTimer = null;
+    this._lastEndTime = 0;
   }
 
-  _ensureContext() {
+  _cancelIdleSuspend() {
+    if (this._suspendTimer) {
+      clearTimeout(this._suspendTimer);
+      this._suspendTimer = null;
+    }
+  }
+
+  _scheduleIdleSuspend(delayMs = 2600) {
+    this._cancelIdleSuspend();
+    if (!this.ctx) return;
+    this._suspendTimer = setTimeout(() => {
+      this._suspendTimer = null;
+      if (!this.ctx || this.ctx.state !== "running") return;
+      if (this.mode === "mute" || this.volume <= 0.005 || this.ctx.currentTime >= this._lastEndTime - 0.05) {
+        this.ctx.suspend().catch(() => {});
+      } else {
+        const remMs = Math.max(250, Math.ceil((this._lastEndTime - this.ctx.currentTime) * 1000) + 200);
+        this._scheduleIdleSuspend(remMs);
+      }
+    }, Math.max(80, delayMs));
+  }
+
+  _ensureContext(allowCreate = true) {
     if (this.ctx) {
       if (this.ctx.state === "suspended") {
         this.ctx.resume().catch(() => {});
       }
       return true;
     }
+    if (!allowCreate) return false;
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return false;
     try {
@@ -63,12 +89,19 @@ export class MechaSharkSFX {
 
   /** Call on first user pointer/key gesture to unlock AudioContext cleanly. */
   unlock() {
-    this._ensureContext();
+    this._unlocked = true;
+    if (this.mode !== "mute" && this.volume > 0.005) {
+      this._ensureContext(true);
+      this._scheduleIdleSuspend(3000);
+    }
   }
 
   setMode(mode) {
     if (mode !== "mute" && mode !== "alerts" && mode !== "all") return;
     this.mode = mode;
+    if (mode === "mute" && this.ctx && this.ctx.state === "running") {
+      this._scheduleIdleSuspend(100);
+    }
     try {
       localStorage.setItem("mechaShark.sfxMode", mode);
     } catch (_) {}
@@ -78,6 +111,9 @@ export class MechaSharkSFX {
     this.volume = Math.max(0, Math.min(1, Number(vol) || 0));
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.02);
+      if (this.volume <= 0.005 && this.ctx.state === "running") {
+        this._scheduleIdleSuspend(120);
+      }
     }
     try {
       localStorage.setItem("mechaShark.sfxVolume", String(this.volume));
@@ -109,15 +145,43 @@ export class MechaSharkSFX {
   play(eventName, meta = {}) {
     if (this.mode === "mute" || this.volume <= 0.005) return;
     if (this.mode === "alerts" && !ALERT_EVENTS.has(eventName)) return;
-    if (!this._ensureContext()) return;
-    if (this.ctx.state !== "running") return;
+    if (!this._ensureContext(this._unlocked)) return;
+    if (this.ctx.state === "running") {
+      this._playNow(eventName, meta);
+      return;
+    }
+    if (this.ctx.state === "suspended") {
+      const queuedAt = performance.now();
+      this.ctx
+        .resume()
+        .then(() => {
+          if (
+            this.ctx &&
+            this.ctx.state === "running" &&
+            performance.now() - queuedAt < 250 &&
+            this.mode !== "mute" &&
+            this.volume > 0.005 &&
+            (this.mode !== "alerts" || ALERT_EVENTS.has(eventName))
+          ) {
+            this._playNow(eventName, meta);
+          }
+        })
+        .catch(() => {});
+    }
+  }
 
+  _playNow(eventName, meta = {}) {
+    this._cancelIdleSuspend();
     // Play custom CC0 buffer if registered
     if (this.customBuffers.has(eventName)) {
+      const buf = this.customBuffers.get(eventName);
       const src = this.ctx.createBufferSource();
-      src.buffer = this.customBuffers.get(eventName);
+      src.buffer = buf;
       src.connect(this.masterGain);
       src.start();
+      const endAt = this.ctx.currentTime + (buf?.duration || 0.5);
+      if (endAt > this._lastEndTime) this._lastEndTime = endAt;
+      this._scheduleIdleSuspend(Math.ceil((endAt - this.ctx.currentTime) * 1000) + 2200);
       return;
     }
 
@@ -130,9 +194,6 @@ export class MechaSharkSFX {
         break;
       case "state_working":
         this._playWorking(now, 0.13);
-        break;
-      case "work_tick":
-        this._playWorking(now, 0.06);
         break;
       case "state_responding":
         this._playResponding(now);
@@ -164,6 +225,8 @@ export class MechaSharkSFX {
       default:
         break;
     }
+    const remMs = Math.max(0, Math.ceil((this._lastEndTime - this.ctx.currentTime) * 1000));
+    this._scheduleIdleSuspend(remMs + 2200);
   }
 
   _tone(t0, dur, freqStart, freqEnd, type, peakGain, attack = 0.01) {
@@ -180,7 +243,9 @@ export class MechaSharkSFX {
     osc.connect(g);
     g.connect(this.masterGain);
     osc.start(t0);
-    osc.stop(t0 + dur + 0.02);
+    const stopAt = t0 + dur + 0.02;
+    osc.stop(stopAt);
+    if (stopAt > this._lastEndTime) this._lastEndTime = stopAt;
   }
 
   _noise(t0, dur, filterType, freqStart, freqEnd, q, peakGain, attack = 0.008) {
@@ -201,8 +266,12 @@ export class MechaSharkSFX {
     src.connect(filt);
     filt.connect(g);
     g.connect(this.masterGain);
-    src.start(t0);
-    src.stop(t0 + dur + 0.02);
+    const maxOffset = Math.max(0, this.noiseBuffer.duration - dur - 0.05);
+    const startOffset = maxOffset > 0 ? Math.random() * maxOffset : 0;
+    src.start(t0, startOffset);
+    const stopAt = t0 + dur + 0.02;
+    src.stop(stopAt);
+    if (stopAt > this._lastEndTime) this._lastEndTime = stopAt;
   }
 
   _playThinking(now) {

@@ -42,13 +42,13 @@ function crc32(buf) {
 }
 
 function makePngChunk(type, data) {
-  const typeBuf = Buffer.from(type, "ascii");
-  const lenBuf = Buffer.alloc(4);
-  lenBuf.writeUInt32BE(data.length, 0);
-  const crcInput = Buffer.concat([typeBuf, data]);
-  const crcBuf = Buffer.alloc(4);
-  crcBuf.writeUInt32BE(crc32(crcInput), 0);
-  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+  const len = data.length;
+  const out = Buffer.allocUnsafe(12 + len);
+  out.writeUInt32BE(len, 0);
+  out.write(type, 4, 4, "ascii");
+  if (len > 0) data.copy(out, 8);
+  out.writeUInt32BE(crc32(out.subarray(4, 8 + len)), 8 + len);
+  return out;
 }
 
 function paeth(a, b, c) {
@@ -141,54 +141,119 @@ function decodeRgbaPng(buf) {
   return { width, height, rgba };
 }
 
-function encodeRgbaPng(rgba, width, height) {
+function encodeRgbaPng(rgba, width, height, fast = false) {
   const bpp = 4;
   const stride = width * bpp;
-  const filtered = Buffer.alloc((stride + 1) * height);
-  const candidates = [
-    Buffer.alloc(stride),
-    Buffer.alloc(stride),
-    Buffer.alloc(stride),
-    Buffer.alloc(stride),
-    Buffer.alloc(stride),
-  ];
+  const filtered = Buffer.allocUnsafe((stride + 1) * height);
 
-  // Adaptive per-row PNG filtering (None/Sub/Up/Avg/Paeth minimum sum-of-abs heuristic)
-  for (let y = 0; y < height; y++) {
-    const srcOff = y * stride;
-    const prevOff = (y - 1) * stride;
-    const dstOff = y * (stride + 1);
-    let bestFilter = 0;
-    let bestScore = Infinity;
-
-    for (let f = 0; f < 5; f++) {
-      const row = candidates[f];
-      let score = 0;
-      for (let i = 0; i < stride; i++) {
-        const x = rgba[srcOff + i];
-        const a = i >= bpp ? rgba[srcOff + i - bpp] : 0;
-        const b = y > 0 ? rgba[prevOff + i] : 0;
-        const c = y > 0 && i >= bpp ? rgba[prevOff + i - bpp] : 0;
-        let d;
-        if (f === 0) d = x;
-        else if (f === 1) d = (x - a) & 0xff;
-        else if (f === 2) d = (x - b) & 0xff;
-        else if (f === 3) d = (x - ((a + b) >>> 1)) & 0xff;
-        else d = (x - paeth(a, b, c)) & 0xff;
-        row[i] = d;
-        score += d < 128 ? d : 256 - d;
-      }
-      if (score < bestScore) {
-        bestScore = score;
-        bestFilter = f;
-      }
+  if (fast) {
+    // Fast path when oxipng will re-filter & recompress immediately afterward
+    for (let y = 0; y < height; y++) {
+      const srcOff = y * stride;
+      const dstOff = y * (stride + 1);
+      filtered[dstOff] = 0;
+      filtered.set(rgba.subarray(srcOff, srcOff + stride), dstOff + 1);
     }
+  } else {
+    const c0 = Buffer.allocUnsafe(stride);
+    const c1 = Buffer.allocUnsafe(stride);
+    const c2 = Buffer.allocUnsafe(stride);
+    const c3 = Buffer.allocUnsafe(stride);
+    const c4 = Buffer.allocUnsafe(stride);
+    const candidates = [c0, c1, c2, c3, c4];
 
-    filtered[dstOff] = bestFilter;
-    candidates[bestFilter].copy(filtered, dstOff + 1);
+    // Adaptive per-row PNG filtering (None/Sub/Up/Avg/Paeth minimum sum-of-abs heuristic)
+    // Hoisted per-filter loops avoid per-byte branches on y > 0, i >= 4, and filter mode.
+    for (let y = 0; y < height; y++) {
+      const srcOff = y * stride;
+      const prevOff = (y - 1) * stride;
+      const dstOff = y * (stride + 1);
+      const hasPrev = y > 0;
+
+      // Filter 0: None
+      let s0 = 0;
+      for (let i = 0; i < stride; i++) {
+        const d = rgba[srcOff + i];
+        c0[i] = d;
+        s0 += d < 128 ? d : 256 - d;
+      }
+      let bestFilter = 0;
+      let bestScore = s0;
+
+      // Filter 1: Sub
+      let s1 = 0;
+      for (let i = 0; i < bpp && i < stride; i++) {
+        const d = rgba[srcOff + i];
+        c1[i] = d;
+        s1 += d < 128 ? d : 256 - d;
+      }
+      for (let i = bpp; i < stride; i++) {
+        const d = (rgba[srcOff + i] - rgba[srcOff + i - bpp]) & 0xff;
+        c1[i] = d;
+        s1 += d < 128 ? d : 256 - d;
+      }
+      if (s1 < bestScore) {
+        bestScore = s1;
+        bestFilter = 1;
+      }
+
+      if (hasPrev) {
+        // Filter 2: Up
+        let s2 = 0;
+        for (let i = 0; i < stride; i++) {
+          const d = (rgba[srcOff + i] - rgba[prevOff + i]) & 0xff;
+          c2[i] = d;
+          s2 += d < 128 ? d : 256 - d;
+        }
+        if (s2 < bestScore) {
+          bestScore = s2;
+          bestFilter = 2;
+        }
+
+        // Filter 3: Average
+        let s3 = 0;
+        for (let i = 0; i < bpp && i < stride; i++) {
+          const d = (rgba[srcOff + i] - (rgba[prevOff + i] >>> 1)) & 0xff;
+          c3[i] = d;
+          s3 += d < 128 ? d : 256 - d;
+        }
+        for (let i = bpp; i < stride; i++) {
+          const d = (rgba[srcOff + i] - ((rgba[srcOff + i - bpp] + rgba[prevOff + i]) >>> 1)) & 0xff;
+          c3[i] = d;
+          s3 += d < 128 ? d : 256 - d;
+        }
+        if (s3 < bestScore) {
+          bestScore = s3;
+          bestFilter = 3;
+        }
+
+        // Filter 4: Paeth
+        let s4 = 0;
+        for (let i = 0; i < bpp && i < stride; i++) {
+          const d = (rgba[srcOff + i] - rgba[prevOff + i]) & 0xff;
+          c4[i] = d;
+          s4 += d < 128 ? d : 256 - d;
+        }
+        for (let i = bpp; i < stride; i++) {
+          const a = rgba[srcOff + i - bpp];
+          const b = rgba[prevOff + i];
+          const c = rgba[prevOff + i - bpp];
+          const d = (rgba[srcOff + i] - paeth(a, b, c)) & 0xff;
+          c4[i] = d;
+          s4 += d < 128 ? d : 256 - d;
+        }
+        if (s4 < bestScore) {
+          bestScore = s4;
+          bestFilter = 4;
+        }
+      }
+
+      filtered[dstOff] = bestFilter;
+      candidates[bestFilter].copy(filtered, dstOff + 1);
+    }
   }
 
-  const ihdr = Buffer.alloc(13);
+  const ihdr = Buffer.allocUnsafe(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8; // bit depth
@@ -197,7 +262,7 @@ function encodeRgbaPng(rgba, width, height) {
   ihdr[11] = 0;
   ihdr[12] = 0;
 
-  const idat = zlib.deflateSync(filtered, { level: 9 });
+  const idat = zlib.deflateSync(filtered, { level: fast ? 1 : 9 });
   return Buffer.concat([
     PNG_SIG,
     makePngChunk("IHDR", ihdr),
@@ -250,10 +315,29 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
   const layersDst = path.join(dstDir, "layers");
   fs.mkdirSync(layersDst, { recursive: true });
 
-  const layerDefByFile = new Map();
+  const layerDefById = new Map();
+  const stageTargets = [];
+  const seenFiles = new Set();
+
   for (const layer of manifest.layers || []) {
-    if (layer.file) {
-      layerDefByFile.set(path.basename(layer.file).toLowerCase(), layer);
+    if (!layer.file) continue;
+    layerDefById.set(layer.id, layer);
+    const name = path.basename(layer.file);
+    const key = name.toLowerCase();
+    if (!seenFiles.has(key)) {
+      seenFiles.add(key);
+      stageTargets.push({ name, def: layer, isVariant: false });
+    }
+  }
+  for (const spec of Object.values(manifest.variants || {})) {
+    for (const [layerId, relFile] of Object.entries(spec?.layers || {})) {
+      if (typeof relFile !== "string" || !relFile.toLowerCase().endsWith(".png")) continue;
+      const name = path.basename(relFile);
+      const key = name.toLowerCase();
+      if (!seenFiles.has(key)) {
+        seenFiles.add(key);
+        stageTargets.push({ name, def: layerDefById.get(layerId) || null, isVariant: true });
+      }
     }
   }
 
@@ -263,56 +347,68 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
   let fullBytes = 0;
   let croppedBytes = 0;
 
-  for (const name of fs.readdirSync(layersSrc).sort()) {
-    if (!name.toLowerCase().endsWith(".png")) continue;
+  for (const { name, def, isVariant } of stageTargets) {
     const srcPath = path.join(layersSrc, name);
+    if (!fs.existsSync(srcPath)) {
+      if (!isVariant) {
+        throw new Error(`Missing manifest layer PNG: ${srcPath}`);
+      }
+      continue;
+    }
     const dstPath = path.join(layersDst, name);
     const srcBuf = fs.readFileSync(srcPath);
     fullBytes += srcBuf.length;
 
-    const def = layerDefByFile.get(name.toLowerCase());
     const decoded = def ? decodeRgbaPng(srcBuf) : null;
 
     if (decoded && decoded.width === manifest.canvas.width && decoded.height === manifest.canvas.height) {
       const { width, height, rgba } = decoded;
       fullPixels += width * height;
 
-      let minX = width;
-      let minY = height;
-      let maxX = -1;
-      let maxY = -1;
-      for (let y = 0; y < height; y++) {
-        const rowOff = y * width * 4;
-        for (let x = 0; x < width; x++) {
-          if (rgba[rowOff + x * 4 + 3] > 0) {
-            if (x < minX) minX = x;
-            if (x > maxX) maxX = x;
-            if (y < minY) minY = y;
-            if (y > maxY) maxY = y;
+      let cropBox = null;
+      if (isVariant && Array.isArray(def.cropRect) && def.cropRect.length === 4) {
+        cropBox = def.cropRect;
+      } else {
+        let minX = width;
+        let minY = height;
+        let maxX = -1;
+        let maxY = -1;
+        for (let y = 0; y < height; y++) {
+          const rowOff = y * width * 4;
+          for (let x = 0; x < width; x++) {
+            if (rgba[rowOff + x * 4 + 3] > 0) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+            }
           }
+        }
+        if (maxX >= minX && maxY >= minY) {
+          if (Array.isArray(def.bbox) && def.bbox.length === 4) {
+            minX = Math.min(minX, Math.floor(def.bbox[0]));
+            minY = Math.min(minY, Math.floor(def.bbox[1]));
+            maxX = Math.max(maxX, Math.ceil(def.bbox[2]));
+            maxY = Math.max(maxY, Math.ceil(def.bbox[3]));
+          }
+          // Per-layer padding covers mesh pad (16px) + per-layer Ambient Rim radius (0px / 14px face / 34px body)
+          const pad = computeLayerCropPad(def);
+          const rx0 = Math.max(0, minX - pad);
+          const ry0 = Math.max(0, minY - pad);
+          const rx1 = Math.min(width, maxX + 1 + pad);
+          const ry1 = Math.min(height, maxY + 1 + pad);
+          cropBox = [rx0, ry0, Math.max(1, rx1 - rx0), Math.max(1, ry1 - ry0)];
         }
       }
 
-      if (maxX >= minX && maxY >= minY) {
-        if (Array.isArray(def.bbox) && def.bbox.length === 4) {
-          minX = Math.min(minX, Math.floor(def.bbox[0]));
-          minY = Math.min(minY, Math.floor(def.bbox[1]));
-          maxX = Math.max(maxX, Math.ceil(def.bbox[2]));
-          maxY = Math.max(maxY, Math.ceil(def.bbox[3]));
-        }
-        // Per-layer padding covers mesh pad (16px) + per-layer Ambient Rim radius (0px / 14px face / 34px body)
-        const pad = computeLayerCropPad(def);
-        const rx0 = Math.max(0, minX - pad);
-        const ry0 = Math.max(0, minY - pad);
-        const rx1 = Math.min(width, maxX + 1 + pad);
-        const ry1 = Math.min(height, maxY + 1 + pad);
-        const rw = Math.max(1, rx1 - rx0);
-        const rh = Math.max(1, ry1 - ry0);
-
+      if (cropBox) {
+        const [rx0, ry0, rw, rh] = cropBox;
         const croppedRgba = cropRgba(rgba, width, rx0, ry0, rw, rh);
-        const outPng = encodeRgbaPng(croppedRgba, rw, rh);
+        const outPng = encodeRgbaPng(croppedRgba, rw, rh, useOxipng);
         fs.writeFileSync(dstPath, outPng);
-        def.cropRect = [rx0, ry0, rw, rh];
+        if (!isVariant) {
+          def.cropRect = [rx0, ry0, rw, rh];
+        }
         croppedPixels += rw * rh;
         croppedBytes += outPng.length;
       } else {
