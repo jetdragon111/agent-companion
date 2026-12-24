@@ -4,7 +4,7 @@
 
 <p align="center">
   바탕화면에 띄워두는 Windows용 2.5D 데스크톱 컴패니언입니다.<br>
-  투명 클릭 통과 오버레이로 단독 실행할 수 있고, Antigravity 같은 AI 에이전트와 연동하면 작업 상태에 따라 실시간으로 반응합니다.
+  투명 클릭 통과 오버레이로 단독 실행할 수 있고, Antigravity와 Codex 같은 AI 에이전트와 연동하면 작업 상태에 따라 실시간으로 반응합니다.
 </p>
 
 <p align="center">
@@ -74,7 +74,7 @@
 
 ## 주요 기능
 
-- **마우스 인터랙션 및 에이전트 연동**: 바탕화면에서 쓰다듬거나 찌르면 바로 반응하고, Antigravity와 연동하면 9가지 상태(`idle`, `drowsy`, `sleeping`, `thinking`, `working`, `waiting`, `responding`, `done`, `error`)에 맞춰 표정과 동작이 바뀝니다.
+- **마우스 인터랙션 및 에이전트 연동**: 바탕화면에서 쓰다듬거나 찌르면 바로 반응하고, Antigravity와 OpenAI Codex(Desktop App 및 CLI)에 연동하면 9가지 상태(`idle`, `drowsy`, `sleeping`, `thinking`, `working`, `waiting`, `responding`, `done`, `error`)에 맞춰 표정과 동작이 바뀝니다.
 - **낮은 리소스 점유**: Windows 기준 평상시 약 220MB RAM을 사용하며, 유휴 상태이거나 창이 가려지면 자동으로 프레임과 백그라운드 작업을 줄입니다.
 - **투명 클릭 통과**: 캐릭터 바깥의 투명한 영역을 클릭하면 뒤에 있는 창으로 입력이 그대로 전달됩니다.
 - **화면 빛 반사 및 사운드 연동**: 화면 주변 색상을 캐릭터 테두리에 자연스럽게 반사하는 기능과, 시스템 음악·음성에 연동하는 옵션을 지원합니다(사운드 연동은 기본 꺼짐).
@@ -85,7 +85,7 @@
 
 1. [Releases](../../releases/latest)에서 **`Agent-Companion-windows-x64.zip`**을 받습니다.
 2. 압축을 풀고 **`Agent-Companion.exe`**를 실행합니다.
-3. Antigravity와 연동하려면 시스템 트레이 아이콘을 우클릭해 **Antigravity Global Hook**을 켭니다(Python 불필요).
+3. Antigravity 또는 Codex와 연동하려면 시스템 트레이 아이콘을 우클릭 > **Hooks**에서 **Antigravity Global Hook** 및/또는 **Codex Global Hook**을 켭니다(Python 불필요).
 
 코드 서명이 없는 오픈소스 빌드라 첫 실행 시 Windows SmartScreen 경고가 뜰 수 있습니다. 이 경우 **추가 정보 > 실행**을 누르거나 아래 안내대로 직접 빌드해 사용하시면 됩니다.
 
@@ -130,9 +130,10 @@
 <details>
 <summary><b>에이전트 연동 · 로컬 API · 아키텍처</b></summary>
 
-### Antigravity Global Hook 및 UIA 감시기
-- 트레이에서 **Antigravity Global Hook**을 켜면 `~/.gemini/config/hooks.json`에 `Agent-Companion.exe --hook` 항목이 등록되며, 기존 파일은 `hooks.json.bak`으로 백업됩니다.
-- 에이전트 턴이 진행 중일 때만 읽기 전용 Windows UI Automation 감시기가 동작해 실시간 응답 말풍선(`responding`)과 승인/선택 대기(`waiting`)를 표시하고, 유휴 상태에서는 CPU 0%로 대기합니다.
+### Antigravity 및 Codex 전역 훅 · 로그 감시기 · UIA
+- 트레이에서 **Hooks > Antigravity Global Hook**을 켜면 `~/.gemini/config/hooks.json`에 `Agent-Companion.exe --hook` 항목이 등록되며, 기존 파일은 `hooks.json.bak`으로 백업됩니다. Antigravity 턴이 진행 중일 때만 읽기 전용 Windows UI Automation 감시기가 동작해 실시간 응답 말풍선(`responding`)과 승인/선택 대기(`waiting`)를 표시하고, 유휴 상태에서는 CPU 0%로 대기합니다.
+- 트레이에서 **Hooks > Codex Global Hook**을 켜면 `~/.codex/hooks.json`에 비동기(`async: true`) `Agent-Companion.exe --hook-codex` 항목이 안전하게 병합되며, `~/.codex/sessions/**/rollout-*.jsonl` 감시기와 함께 중간 안내(commentary), 도구 상태, 승인 대기, 최종 응답을 실시간으로 반영합니다.
+- 두 에이전트를 동시에 켜두면 최근 활성 에이전트 우선(Last-Active-Wins) 규칙으로 작업 중인 에이전트의 상태를 보호합니다. 전체 상태 전환 구조는 [docs/STATE_BRIDGE.md](docs/STATE_BRIDGE.md)를 참고하세요.
 
 ### 로컬 HTTP / SSE API (`http://127.0.0.1:8765`)
 로컬 오리진(`127.0.0.1`, `localhost`, `tauri.localhost`) 요청만 허용합니다. 외부 에이전트나 CLI 스크립트에서도 아래 API로 상태를 직접 제어할 수 있습니다.

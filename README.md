@@ -4,7 +4,7 @@
 
 <p align="center">
   A lightweight 2.5D desktop companion overlay for Windows.<br>
-  Works standalone with transparent click-through, and reacts in real time when connected to AI coding agents such as Antigravity.
+  Works standalone with transparent click-through, and reacts in real time when connected to AI coding agents such as Antigravity and Codex.
 </p>
 
 <p align="center">
@@ -74,7 +74,7 @@
 
 ## Features
 
-- **Touch Interaction & Agent Sync**: Pet or poke the character directly on your desktop, or connect to Antigravity to reflect 9 live agent states (`idle`, `drowsy`, `sleeping`, `thinking`, `working`, `waiting`, `responding`, `done`, `error`).
+- **Touch Interaction & Agent Sync**: Pet or poke the character directly on your desktop, or connect to Antigravity and OpenAI Codex (Desktop App & CLI) to reflect 9 live agent states (`idle`, `drowsy`, `sleeping`, `thinking`, `working`, `waiting`, `responding`, `done`, `error`).
 - **Low Resource Usage**: Uses around 220 MB RAM during normal use, scales frame rate down when idle, and pauses rendering when hidden or on another virtual desktop.
 - **Click-Through Overlay**: Clicks outside the character silhouette pass directly through to windows underneath.
 - **Screen Rim Light & Audio Reactive**: Optional desktop-edge color reflection and system audio beat/speech reactivity (audio reactive is off by default).
@@ -85,7 +85,7 @@
 
 1. Download **`Agent-Companion-windows-x64.zip`** from [Releases](../../releases/latest).
 2. Extract the zip and run **`Agent-Companion.exe`**.
-3. To sync with Antigravity, right-click the system tray icon and enable **Antigravity Global Hook** (no Python required).
+3. To sync with Antigravity or Codex, right-click the system tray icon > **Hooks**, and enable **Antigravity Global Hook** and/or **Codex Global Hook** (no Python required).
 
 Because this is an unsigned open-source build, Windows SmartScreen may warn on first launch. Click **More info > Run anyway**, or build from source below.
 
@@ -130,9 +130,10 @@ Yes. It runs standalone as a desktop companion out of the box. You can preview a
 <details>
 <summary><b>Agent Integration, Local API &amp; Architecture</b></summary>
 
-### Antigravity Global Hook &amp; UIA Watcher
-- Enabling **Antigravity Global Hook** from the tray adds `Agent-Companion.exe --hook` to `~/.gemini/config/hooks.json` (backing up the existing file to `hooks.json.bak`).
-- During active agent turns only, a read-only Windows UI Automation watcher captures live streaming replies (`responding`) and approval/choice prompts (`waiting`), and sleeps at 0% CPU while idle.
+### Antigravity &amp; Codex Global Hooks, Watchers &amp; UIA
+- Enabling **Hooks > Antigravity Global Hook** from the tray adds `Agent-Companion.exe --hook` to `~/.gemini/config/hooks.json` (backing up the existing file to `hooks.json.bak`). During active Antigravity turns only, a read-only Windows UI Automation watcher captures live streaming replies (`responding`) and approval/choice prompts (`waiting`), and sleeps at 0% CPU while idle.
+- Enabling **Hooks > Codex Global Hook** from the tray merges non-blocking (`async: true`) `Agent-Companion.exe --hook-codex` entries into `~/.codex/hooks.json`, paired with a tiered `~/.codex/sessions/**/rollout-*.jsonl` watcher for live commentary, tool status, waiting prompts, and final replies.
+- When both agents run together, Last-Active-Wins arbitration protects the currently active agent from passive `idle`/`done` events from the other agent. See [docs/STATE_BRIDGE.md](docs/STATE_BRIDGE.md) for the full state transition specification.
 
 ### Local HTTP / SSE API (`http://127.0.0.1:8765`)
 Requests are restricted to local origins (`127.0.0.1`, `localhost`, `tauri.localhost`). External agents or CLI scripts can drive companion states directly:

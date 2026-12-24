@@ -4,7 +4,7 @@ use crate::WakeSignal;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -209,6 +209,18 @@ fn brain_root_dir() -> Option<PathBuf> {
         .map(|h| PathBuf::from(h).join(".gemini").join("antigravity").join("brain"))
 }
 
+fn codex_sessions_root_dir() -> Option<PathBuf> {
+    if let Some(codex_home) = std::env::var_os("CODEX_HOME") {
+        let p = PathBuf::from(codex_home);
+        if !p.as_os_str().is_empty() {
+            return Some(p.join("sessions"));
+        }
+    }
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|h| PathBuf::from(h).join(".codex").join("sessions"))
+}
+
 fn find_transcript_files(brain_root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(brain_root) else {
@@ -225,6 +237,60 @@ fn find_transcript_files(brain_root: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+fn walk_codex_rollouts(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            walk_codex_rollouts(&p, depth + 1, out);
+        } else if p.is_file() {
+            let is_jsonl = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("jsonl"))
+                .unwrap_or(false);
+            if is_jsonl {
+                out.push(p);
+            }
+        }
+    }
+}
+
+fn find_codex_rollout_files(sessions_root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if sessions_root.is_dir() {
+        walk_codex_rollouts(sessions_root, 0, &mut out);
+    }
+    out
+}
+
+fn canonicalize_allowed_transcript(path: &Path) -> Option<(PathBuf, AgentKind)> {
+    if !path.is_file() {
+        return None;
+    }
+    let canon_p = fs::canonicalize(path).ok()?;
+    if let Some(brain_dir) = brain_root_dir() {
+        if let Ok(canon_root) = fs::canonicalize(&brain_dir) {
+            if canon_p.starts_with(&canon_root) {
+                return Some((canon_p, AgentKind::Antigravity));
+            }
+        }
+    }
+    if let Some(codex_dir) = codex_sessions_root_dir() {
+        if let Ok(canon_root) = fs::canonicalize(&codex_dir) {
+            if canon_p.starts_with(&canon_root) {
+                return Some((canon_p, AgentKind::Codex));
+            }
+        }
+    }
+    None
 }
 
 fn read_tail_utf8(path: &Path, max_bytes: u64) -> Option<String> {
@@ -255,6 +321,28 @@ fn normalize_transcript_key_path(path: &Path) -> String {
     }
 }
 
+fn extract_codex_content_text(content: Option<&Value>) -> String {
+    let Some(val) = content else {
+        return String::new();
+    };
+    if let Some(s) = val.as_str() {
+        return s.trim().to_string();
+    }
+    let Some(arr) = val.as_array() else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    for item in arr {
+        if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed);
+            }
+        }
+    }
+    parts.join("\n")
+}
+
 fn read_latest_reply_from_file(path: &Path, max_sentences: usize, max_chars: usize) -> Option<(String, Vec<String>)> {
     let raw = read_tail_utf8(path, 524_288)?;
     let norm_path = normalize_transcript_key_path(path);
@@ -270,6 +358,68 @@ fn read_latest_reply_from_file(path: &Path, max_sentences: usize, max_chars: usi
             continue;
         };
         let typ = map.get("type").and_then(|v| v.as_str()).unwrap_or("");
+
+        // Codex rollout JSONL formats (`event_msg` / `response_item`)
+        if typ == "event_msg" {
+            if let Some(payload) = map.get("payload") {
+                let ptype = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                if ptype == "task_complete" || ptype == "turn_complete" || ptype == "turn_completed" {
+                    let msg = payload
+                        .get("last_agent_message")
+                        .or_else(|| payload.get("last_assistant_message"))
+                        .or_else(|| payload.get("message"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let sents = extract_reply_sentences(msg, max_sentences, max_chars);
+                    if !sents.is_empty() {
+                        let turn_id = payload.get("turn_id").and_then(|v| v.as_str()).unwrap_or("");
+                        let head: String = sents[0].chars().take(28).collect();
+                        let key = format!("{norm_path}#codex:{turn_id}:{head}");
+                        return Some((key, sents));
+                    }
+                } else if ptype == "item_completed" {
+                    if let Some(item) = payload.get("item") {
+                        let itype = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        let phase = item.get("phase").and_then(|v| v.as_str()).unwrap_or("");
+                        if itype == "AgentMessage" && (phase == "final_answer" || phase == "final") {
+                            let msg = extract_codex_content_text(item.get("content"));
+                            let sents = extract_reply_sentences(&msg, max_sentences, max_chars);
+                            if !sents.is_empty() {
+                                let turn_id = payload.get("turn_id").and_then(|v| v.as_str()).unwrap_or("");
+                                let head: String = sents[0].chars().take(28).collect();
+                                let key = format!("{norm_path}#codex:{turn_id}:{head}");
+                                return Some((key, sents));
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if typ == "response_item" {
+            if let Some(payload) = map.get("payload") {
+                let ptype = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                let role = payload.get("role").and_then(|v| v.as_str()).unwrap_or("");
+                let phase = payload.get("phase").and_then(|v| v.as_str()).unwrap_or("");
+                if ptype == "message" && role == "assistant" && (phase == "final_answer" || phase == "final") {
+                    let msg = extract_codex_content_text(payload.get("content"));
+                    let sents = extract_reply_sentences(&msg, max_sentences, max_chars);
+                    if !sents.is_empty() {
+                        let turn_id = payload
+                            .get("internal_chat_message_metadata_passthrough")
+                            .and_then(|m| m.get("turn_id"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let head: String = sents[0].chars().take(28).collect();
+                        let key = format!("{norm_path}#codex:{turn_id}:{head}");
+                        return Some((key, sents));
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Antigravity transcript.jsonl format
         let src = map.get("source").and_then(|v| v.as_str()).unwrap_or("");
         let is_model_reply = typ == "PLANNER_RESPONSE"
             || (src == "MODEL" && typ != "GENERIC" && typ != "TOOL_RESULT");
@@ -309,42 +459,45 @@ fn extract_latest_reply_info(
     max_chars: usize,
     max_age_sec: f64,
 ) -> Option<(String, Vec<String>)> {
-    let root = brain_root_dir();
-    if let (Some(tp), Some(ref brain_dir)) = (transcript_path, &root) {
-        let p = Path::new(tp);
-        if p.is_file() {
-            if let (Ok(canon_p), Ok(canon_root)) = (fs::canonicalize(p), fs::canonicalize(brain_dir))
-            {
-                if canon_p.starts_with(&canon_root) {
-                    if let Some(res) =
-                        read_latest_reply_from_file(&canon_p, max_sentences, max_chars)
-                    {
-                        return Some(res);
+    if let Some(tp) = transcript_path {
+        if let Some((canon_p, _)) = canonicalize_allowed_transcript(Path::new(tp)) {
+            if let Some(res) = read_latest_reply_from_file(&canon_p, max_sentences, max_chars) {
+                return Some(res);
+            }
+        }
+    }
+    let now = now_secs();
+    let mut cands: Vec<(f64, PathBuf)> = Vec::new();
+    if let Some(root) = brain_root_dir().filter(|r| r.is_dir()) {
+        for p in find_transcript_files(&root) {
+            if let Ok(meta) = fs::metadata(&p) {
+                if let Ok(mt) = meta.modified() {
+                    if let Ok(dur) = mt.duration_since(UNIX_EPOCH) {
+                        let secs = dur.as_secs_f64();
+                        if (now - secs) <= max_age_sec {
+                            cands.push((secs, p));
+                        }
                     }
                 }
             }
         }
     }
-    let root = root?;
-    if !root.is_dir() {
-        return None;
-    }
-    let now = now_secs();
-    let mut cands: Vec<(f64, PathBuf)> = Vec::new();
-    for p in find_transcript_files(&root) {
-        if let Ok(meta) = fs::metadata(&p) {
-            if let Ok(mt) = meta.modified() {
-                if let Ok(dur) = mt.duration_since(UNIX_EPOCH) {
-                    let secs = dur.as_secs_f64();
-                    if (now - secs) <= max_age_sec {
-                        cands.push((secs, p));
+    if let Some(codex_root) = codex_sessions_root_dir().filter(|r| r.is_dir()) {
+        for p in find_codex_rollout_files(&codex_root) {
+            if let Ok(meta) = fs::metadata(&p) {
+                if let Ok(mt) = meta.modified() {
+                    if let Ok(dur) = mt.duration_since(UNIX_EPOCH) {
+                        let secs = dur.as_secs_f64();
+                        if (now - secs) <= max_age_sec {
+                            cands.push((secs, p));
+                        }
                     }
                 }
             }
         }
     }
     cands.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    for (_, p) in cands.into_iter().take(3) {
+    for (_, p) in cands.into_iter().take(4) {
         if let Some(res) = read_latest_reply_from_file(&p, max_sentences, max_chars) {
             return Some(res);
         }
@@ -379,6 +532,29 @@ pub struct SeqStep {
     pub extract_bubble: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentKind {
+    Antigravity,
+    Codex,
+    Manual,
+}
+
+impl AgentKind {
+    pub fn from_source(source: &str) -> Self {
+        if source.starts_with("codex:") {
+            AgentKind::Codex
+        } else if source.starts_with("hook:") || source == "watcher" || source.starts_with("uia-") {
+            AgentKind::Antigravity
+        } else {
+            AgentKind::Manual
+        }
+    }
+}
+
+fn is_active_agent_state(state: &str) -> bool {
+    matches!(state, "thinking" | "working" | "waiting" | "responding" | "error")
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct UiaWatchStatus {
     pub active: bool,
@@ -396,6 +572,9 @@ struct InnerState {
     last_reply_key: Option<String>,
     turn_start_reply_key: Option<String>,
     reply_cursor_seeded: bool,
+    active_agent: Option<AgentKind>,
+    active_agent_updated_at: f64,
+    codex_turn_active_until: f64,
     turn_active: bool,
     turn_started_at: f64,
     turn_epoch: u64,
@@ -405,6 +584,7 @@ struct InnerState {
     uia_stream_bubbles: Vec<String>,
     announced_heads: Vec<(f64, String)>,
     active_transcript_hint: Option<PathBuf>,
+    active_codex_transcript_hint: Option<PathBuf>,
     current: WidgetStateSnapshot,
 }
 
@@ -440,6 +620,9 @@ impl StateHub {
                 last_reply_key: None,
                 turn_start_reply_key: None,
                 reply_cursor_seeded: false,
+                active_agent: None,
+                active_agent_updated_at: 0.0,
+                codex_turn_active_until: 0.0,
                 turn_active: false,
                 turn_started_at: 0.0,
                 turn_epoch: 0,
@@ -449,6 +632,7 @@ impl StateHub {
                 uia_stream_bubbles: Vec::new(),
                 announced_heads: Vec::new(),
                 active_transcript_hint: None,
+                active_codex_transcript_hint: None,
                 current: WidgetStateSnapshot {
                     state: "idle".to_string(),
                     source: "init".to_string(),
@@ -496,17 +680,31 @@ impl StateHub {
 
     pub fn set_active_transcript_hint(&self, transcript_path: Option<&str>) {
         let Some(tp) = transcript_path else { return };
-        let Some(brain_dir) = brain_root_dir() else { return };
         let p = Path::new(tp);
         if !p.is_file() {
             return;
         }
-        if let (Ok(canon_p), Ok(canon_root)) = (fs::canonicalize(p), fs::canonicalize(&brain_dir)) {
-            if let Ok(rel) = canon_p.strip_prefix(&canon_root) {
-                // Re-join onto non-UNC `brain_dir` so keys match `find_transcript_files(&root)` on Windows
-                let normalized = brain_dir.join(rel);
-                let mut g = self.lock_inner();
-                g.active_transcript_hint = Some(normalized);
+        let Ok(canon_p) = fs::canonicalize(p) else {
+            return;
+        };
+        if let Some(brain_dir) = brain_root_dir() {
+            if let Ok(canon_root) = fs::canonicalize(&brain_dir) {
+                if let Ok(rel) = canon_p.strip_prefix(&canon_root) {
+                    // Re-join onto non-UNC `brain_dir` so keys match `find_transcript_files(&root)` on Windows
+                    let normalized = brain_dir.join(rel);
+                    let mut g = self.lock_inner();
+                    g.active_transcript_hint = Some(normalized);
+                    return;
+                }
+            }
+        }
+        if let Some(codex_dir) = codex_sessions_root_dir() {
+            if let Ok(canon_root) = fs::canonicalize(&codex_dir) {
+                if let Ok(rel) = canon_p.strip_prefix(&canon_root) {
+                    let normalized = codex_dir.join(rel);
+                    let mut g = self.lock_inner();
+                    g.active_codex_transcript_hint = Some(normalized);
+                }
             }
         }
     }
@@ -514,6 +712,46 @@ impl StateHub {
     pub fn active_transcript_hint(&self) -> Option<PathBuf> {
         let g = self.lock_inner();
         g.active_transcript_hint.clone()
+    }
+
+    pub fn active_codex_transcript_hint(&self) -> Option<PathBuf> {
+        let g = self.lock_inner();
+        g.active_codex_transcript_hint.clone()
+    }
+
+    pub fn mark_codex_turn_activity(&self, active: bool) {
+        let mut g = self.lock_inner();
+        g.codex_turn_active_until = if active { now_secs() + 180.0 } else { 0.0 };
+    }
+
+    pub fn is_codex_turn_active(&self) -> bool {
+        let g = self.lock_inner();
+        g.codex_turn_active_until > now_secs()
+    }
+
+    /// Last-Active-Wins arbitration with active-agent protection:
+    /// while one agent owns an active state (`thinking`/`working`/`waiting`/`responding`/`error`),
+    /// passive events (`idle`/`done`) from the other agent are ignored so they never erase live work.
+    fn should_ignore_for_arbitration(
+        g: &InnerState,
+        source: &str,
+        incoming_state: &str,
+        now: f64,
+    ) -> bool {
+        let incoming = AgentKind::from_source(source);
+        if incoming == AgentKind::Manual {
+            return false;
+        }
+        if let Some(owner) = g.active_agent {
+            if owner != incoming {
+                let owner_busy = is_active_agent_state(&g.current.state)
+                    && (now - g.active_agent_updated_at) < 180.0;
+                if owner_busy && !is_active_agent_state(incoming_state) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub fn attach_runtime(&self, handle: tokio::runtime::Handle) {
@@ -663,6 +901,22 @@ impl StateHub {
                 updated_at: now,
             };
             g.current = snap.clone();
+            match AgentKind::from_source(source) {
+                AgentKind::Antigravity | AgentKind::Codex => {
+                    let kind = AgentKind::from_source(source);
+                    if is_active_agent_state(state) {
+                        g.active_agent = Some(kind);
+                        g.active_agent_updated_at = now;
+                    } else if state == "idle" && g.active_agent == Some(kind) {
+                        g.active_agent = None;
+                    }
+                }
+                AgentKind::Manual => {
+                    if matches!(state, "idle" | "drowsy" | "sleeping") {
+                        g.active_agent = None;
+                    }
+                }
+            }
             self.state_code.store(encode_state_code(state), Ordering::Relaxed);
             snap
         };
@@ -698,6 +952,10 @@ impl StateHub {
 
         let gen = {
             let mut g = self.lock_inner();
+            let now = now_secs();
+            if Self::should_ignore_for_arbitration(&g, source, state, now) {
+                return Ok(g.current.clone());
+            }
             g.timer_gen = g.timer_gen.wrapping_add(1);
             g.timer_gen
         };
@@ -963,27 +1221,61 @@ impl StateHub {
         sents
     }
 
-    /// Handle a completed text-only `PLANNER_RESPONSE` (no `tool_calls`) detected by
-    /// the background `transcript.jsonl` watcher. Always finishes with `done -> idle`
-    /// unless a `hook:Stop` or final `uia-stream` completion sequence is already active.
+    /// Handle a completed text-only final reply detected by either the Antigravity
+    /// `transcript.jsonl` watcher or the Codex `rollout-*.jsonl` watcher.
+    /// Always finishes with `done -> idle` unless a `Stop` hook or final UIA sequence is already active.
     pub fn on_watcher_final_reply(
         self: &Arc<Self>,
         reply_key: String,
         sentences: Vec<String>,
         transcript_path: Option<String>,
     ) {
-        self.mark_turn_ended();
+        self.on_watcher_final_reply_from("watcher", reply_key, sentences, transcript_path);
+    }
+
+    pub fn on_watcher_final_reply_from(
+        self: &Arc<Self>,
+        watcher_source: &str,
+        reply_key: String,
+        sentences: Vec<String>,
+        transcript_path: Option<String>,
+    ) {
+        let kind = AgentKind::from_source(watcher_source);
+        if kind == AgentKind::Antigravity {
+            self.mark_turn_ended();
+        } else if kind == AgentKind::Codex {
+            self.mark_codex_turn_activity(false);
+        }
         self.record_announced_reply_key(reply_key);
         let fresh_final = self.filter_new_bubbles(sentences);
 
-        let (already_finishing, cur_state, cur_source) = {
+        let (already_finishing, blocked_by_other, cur_state, cur_source) = {
             let g = self.lock_inner();
-            let fin = g.current.state == "done"
+            let now = now_secs();
+            let stop_src = if kind == AgentKind::Codex {
+                "codex:hook:Stop"
+            } else {
+                "hook:Stop"
+            };
+            let fin = (g.current.state == "done" && AgentKind::from_source(&g.current.source) == kind)
                 || (g.current.state == "responding"
-                    && (g.current.source == "hook:Stop"
-                        || (g.current.source == "uia-stream" && g.current.detail == "replying")));
-            (fin, g.current.state.clone(), g.current.source.clone())
+                    && (g.current.source == stop_src
+                        || (g.current.source == watcher_source && g.current.detail == "replying")
+                        || (kind == AgentKind::Antigravity
+                            && g.current.source == "uia-stream"
+                            && g.current.detail == "replying")));
+            let incoming_preview_state = if !fresh_final.is_empty() {
+                "responding"
+            } else {
+                "done"
+            };
+            let blocked = Self::should_ignore_for_arbitration(&g, watcher_source, incoming_preview_state, now);
+            (fin, blocked, g.current.state.clone(), g.current.source.clone())
         };
+
+        if blocked_by_other {
+            return;
+        }
 
         if already_finishing {
             if !fresh_final.is_empty() {
@@ -1017,9 +1309,15 @@ impl StateHub {
             ]
         };
 
+        let stop_src = if kind == AgentKind::Codex {
+            "codex:hook:Stop"
+        } else {
+            "hook:Stop"
+        };
+
         if !fresh_final.is_empty() {
             if self.enrich_active_responding(fresh_final.clone()) {
-                if cur_source != "hook:Stop" {
+                if cur_source != stop_src {
                     let mut steps = vec![SeqStep {
                         state: "responding".to_string(),
                         duration: 2.0,
@@ -1031,7 +1329,7 @@ impl StateHub {
                         extract_bubble: false,
                     }];
                     steps.extend(make_finish_tail());
-                    let _ = self.set_sequence(steps, "watcher", "replying", transcript_path);
+                    let _ = self.set_sequence(steps, watcher_source, "replying", transcript_path);
                 }
                 return;
             }
@@ -1046,8 +1344,10 @@ impl StateHub {
                 extract_bubble: false,
             }];
             steps.extend(make_finish_tail());
-            let _ = self.set_sequence(steps, "watcher", "replying", transcript_path);
-        } else if cur_state == "responding" || cur_state == "working" || cur_state == "thinking" {
+            let _ = self.set_sequence(steps, watcher_source, "replying", transcript_path);
+        } else if (cur_state == "responding" || cur_state == "working" || cur_state == "thinking")
+            && AgentKind::from_source(&cur_source) == kind
+        {
             let mut steps = Vec::new();
             if cur_state == "responding" {
                 steps.push(SeqStep {
@@ -1062,14 +1362,17 @@ impl StateHub {
                 });
             }
             steps.extend(make_finish_tail());
-            let _ = self.set_sequence(steps, "watcher", "done", transcript_path);
+            let _ = self.set_sequence(steps, watcher_source, "done", transcript_path);
         }
     }
 
     pub fn is_preserving_recent_tool_error(&self) -> bool {
         let g = self.lock_inner();
         g.current.state == "error"
-            && g.current.source == "hook:PostToolUse"
+            && matches!(
+                g.current.source.as_str(),
+                "hook:PostToolUse" | "codex:hook:PostToolUse" | "codex:watcher"
+            )
             && (now_secs() - g.current.updated_at) < 2.2
     }
 
@@ -1142,9 +1445,13 @@ impl StateHub {
 
         let (gen, uia_already_streamed, uia_elapsed, uia_cached_bubbles) = {
             let mut g = self.lock_inner();
+            let now = now_secs();
+            if Self::should_ignore_for_arbitration(&g, source, &steps[0].state, now) {
+                return Ok(g.current.clone());
+            }
             g.timer_gen = g.timer_gen.wrapping_add(1);
             let elapsed = if g.uia_stream_active_this_turn && g.uia_stream_started_at > 0.0 {
-                (now_secs() - g.uia_stream_started_at).max(0.0)
+                (now - g.uia_stream_started_at).max(0.0)
             } else {
                 0.0
             };
@@ -1298,7 +1605,8 @@ impl StateHub {
             self.sync_turn_cursor(transcript_path.as_deref());
         }
 
-        // Scope the Windows UIA stream watcher strictly to active Antigravity turns
+        // Scope the Windows UIA stream watcher strictly to active Antigravity turns;
+        // Codex turns use Codex hooks + rollout watcher without waking Antigravity UIA.
         if source == "hook:PreInvocation" {
             self.mark_turn_activity(sync_cursor, !sync_cursor);
             // Let a just-emitted `PostToolUse` error alert finish its brief 2.5s flash
@@ -1310,6 +1618,22 @@ impl StateHub {
             self.mark_turn_activity(false, true);
         } else if source == "hook:Stop" || source == "hook:SessionStart" {
             self.mark_turn_ended();
+        } else if matches!(
+            source,
+            "codex:hook:UserPromptSubmit"
+                | "codex:hook:PreToolUse"
+                | "codex:hook:PermissionRequest"
+                | "codex:hook:PostToolUse"
+        ) {
+            self.mark_codex_turn_activity(true);
+            if source != "codex:hook:PostToolUse" && self.is_preserving_recent_tool_error() {
+                return Ok(self.snapshot());
+            }
+        } else if matches!(
+            source,
+            "codex:hook:Stop" | "codex:hook:SessionStart" | "codex:hook:SessionEnd" | "codex:hook:Interrupt"
+        ) {
+            self.mark_codex_turn_activity(false);
         }
 
         let inline_reply = data
@@ -1693,7 +2017,629 @@ fn poll_transcripts_tiered(
     }
 }
 
-/// Passive background Antigravity `transcript.jsonl` watcher (zero PreToolUse hook required).
+#[derive(Debug, Clone)]
+enum CodexEvent {
+    UserPrompt {
+        sig: String,
+    },
+    Thinking {
+        detail: String,
+        sig: String,
+    },
+    Commentary {
+        reply_key: String,
+        text: String,
+        sig: String,
+    },
+    ToolRunning {
+        tool_name: String,
+        sig: String,
+    },
+    WaitingInput {
+        tool_name: String,
+        question: Option<String>,
+        sig: String,
+    },
+    ToolError {
+        tool_name: String,
+        detail: String,
+        sig: String,
+    },
+    AnalyzingResults {
+        tool_name: String,
+        sig: String,
+    },
+    FinalReply {
+        reply_key: String,
+        text: String,
+        sig: String,
+    },
+    Aborted {
+        is_error: bool,
+        detail: String,
+        sig: String,
+    },
+}
+
+impl CodexEvent {
+    fn sig(&self) -> &str {
+        match self {
+            CodexEvent::UserPrompt { sig }
+            | CodexEvent::Thinking { sig, .. }
+            | CodexEvent::Commentary { sig, .. }
+            | CodexEvent::ToolRunning { sig, .. }
+            | CodexEvent::WaitingInput { sig, .. }
+            | CodexEvent::ToolError { sig, .. }
+            | CodexEvent::AnalyzingResults { sig, .. }
+            | CodexEvent::FinalReply { sig, .. }
+            | CodexEvent::Aborted { sig, .. } => sig.as_str(),
+        }
+    }
+}
+
+fn infer_codex_exec_tool(name: &str, input: Option<&Value>) -> String {
+    if name != "exec" {
+        return name.to_string();
+    }
+    if let Some(raw) = input.and_then(|v| v.as_str()) {
+        if raw.contains("tools.web__run") {
+            return "web__run".to_string();
+        }
+        if raw.contains("tools.apply_patch") {
+            return "apply_patch".to_string();
+        }
+        if raw.contains("tools.view_image") {
+            return "view_image".to_string();
+        }
+        if raw.contains("tools.exec_command") {
+            return "exec_command".to_string();
+        }
+    }
+    "exec".to_string()
+}
+
+fn extract_codex_question(args_val: Option<&Value>) -> Option<String> {
+    let parsed = match args_val {
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
+        Some(v) => Some(v.clone()),
+        None => None,
+    }?;
+    let q = parsed
+        .get("questions")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|item| item.get("title").or_else(|| item.get("question")))
+        .and_then(|v| v.as_str())
+        .or_else(|| parsed.get("message").and_then(|v| v.as_str()))
+        .or_else(|| parsed.get("justification").and_then(|v| v.as_str()))?;
+    extract_reply_sentences(q, 1, 90).into_iter().next()
+}
+
+fn read_latest_codex_event(path: &Path) -> Option<CodexEvent> {
+    let raw = read_tail_utf8(path, 262_144)?;
+    let norm_path = normalize_transcript_key_path(path);
+    let mut completed_call_ids: HashSet<String> = HashSet::new();
+
+    for line in raw.lines().rev() {
+        let ln = line.trim();
+        if ln.is_empty() {
+            continue;
+        }
+        let Ok(obj) = serde_json::from_str::<Value>(ln) else {
+            continue;
+        };
+        let typ = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let ts = obj.get("timestamp").and_then(|v| v.as_str()).unwrap_or("");
+        let ord = obj
+            .get("ordinal")
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+
+        if matches!(typ, "token_usage_record" | "turn_context" | "world_state" | "session_meta") {
+            continue;
+        }
+
+        if typ == "event_msg" {
+            let Some(payload) = obj.get("payload") else { continue };
+            let ptype = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if matches!(ptype, "token_count" | "thread_settings_applied") {
+                continue;
+            }
+            if matches!(ptype, "task_complete" | "turn_complete" | "turn_completed") {
+                let text = payload
+                    .get("last_agent_message")
+                    .or_else(|| payload.get("last_assistant_message"))
+                    .or_else(|| payload.get("message"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let turn_id = payload.get("turn_id").and_then(|v| v.as_str()).unwrap_or("");
+                let head: String = text.chars().take(28).collect();
+                let reply_key = format!("{norm_path}#codex:{turn_id}:{head}");
+                return Some(CodexEvent::FinalReply {
+                    reply_key,
+                    text,
+                    sig: format!("codex|complete|{ord}|{turn_id}|{ts}"),
+                });
+            }
+            if matches!(ptype, "turn_aborted" | "task_aborted" | "error") {
+                let reason = payload
+                    .get("reason")
+                    .or_else(|| payload.get("message"))
+                    .or_else(|| payload.get("error"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(ptype);
+                let lower = reason.to_ascii_lowercase();
+                let is_error = ptype == "error"
+                    || !(lower.contains("interrupt") || lower.contains("cancel") || lower.contains("abort"));
+                return Some(CodexEvent::Aborted {
+                    is_error,
+                    detail: reason.chars().take(80).collect(),
+                    sig: format!("codex|abort|{ord}|{ts}"),
+                });
+            }
+            if ptype == "task_started" || ptype == "user_message" {
+                let turn_id = payload.get("turn_id").and_then(|v| v.as_str()).unwrap_or("");
+                return Some(CodexEvent::UserPrompt {
+                    sig: format!("codex|start|{ord}|{turn_id}|{ts}"),
+                });
+            }
+            if ptype == "item_completed" {
+                let Some(item) = payload.get("item") else { continue };
+                let itype = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                let turn_id = payload.get("turn_id").and_then(|v| v.as_str()).unwrap_or("");
+                let item_id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                match itype {
+                    "UserMessage" => {
+                        return Some(CodexEvent::UserPrompt {
+                            sig: format!("codex|user|{ord}|{item_id}|{ts}"),
+                        });
+                    }
+                    "Reasoning" => {
+                        return Some(CodexEvent::Thinking {
+                            detail: "codex reasoning".to_string(),
+                            sig: format!("codex|reason|{ord}|{item_id}|{ts}"),
+                        });
+                    }
+                    "AgentMessage" => {
+                        let phase = item.get("phase").and_then(|v| v.as_str()).unwrap_or("");
+                        let text = extract_codex_content_text(item.get("content"));
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let head: String = text.chars().take(28).collect();
+                        let reply_key = format!("{norm_path}#codex:{turn_id}:{item_id}:{head}");
+                        if phase == "commentary" {
+                            return Some(CodexEvent::Commentary {
+                                reply_key,
+                                text,
+                                sig: format!("codex|commentary|{ord}|{item_id}|{ts}"),
+                            });
+                        }
+                        return Some(CodexEvent::FinalReply {
+                            reply_key,
+                            text,
+                            sig: format!("codex|final|{ord}|{item_id}|{ts}"),
+                        });
+                    }
+                    "CommandExecution" | "Extension" | "FileChange" | "McpToolCall" => {
+                        let tool_name = match itype {
+                            "CommandExecution" => "exec_command".to_string(),
+                            "FileChange" => "apply_patch".to_string(),
+                            "Extension" => item
+                                .get("kind")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("extension")
+                                .to_string(),
+                            _ => item
+                                .get("tool")
+                                .or_else(|| item.get("name"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("tool")
+                                .to_string(),
+                        };
+                        let failed = item
+                            .get("status")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.eq_ignore_ascii_case("failed") || s.eq_ignore_ascii_case("error"))
+                            .unwrap_or(false)
+                            || item
+                                .get("exit_code")
+                                .and_then(|v| v.as_i64())
+                                .map(|c| c != 0)
+                                .unwrap_or(false);
+                        if failed {
+                            return Some(CodexEvent::ToolError {
+                                detail: format!("{tool_name} error"),
+                                tool_name,
+                                sig: format!("codex|err|{ord}|{item_id}|{ts}"),
+                            });
+                        }
+                        return Some(CodexEvent::AnalyzingResults {
+                            tool_name,
+                            sig: format!("codex|tooldone|{ord}|{item_id}|{ts}"),
+                        });
+                    }
+                    _ => continue,
+                }
+            }
+            continue;
+        }
+
+        if typ == "response_item" {
+            let Some(payload) = obj.get("payload") else { continue };
+            let ptype = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            match ptype {
+                "custom_tool_call_output" | "function_call_output" => {
+                    if let Some(cid) = payload.get("call_id").and_then(|v| v.as_str()) {
+                        completed_call_ids.insert(cid.to_string());
+                    }
+                    continue;
+                }
+                "custom_tool_call" | "function_call" => {
+                    let raw_name = payload
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("tool");
+                    let tool_name = infer_codex_exec_tool(
+                        raw_name,
+                        payload.get("input").or_else(|| payload.get("arguments")),
+                    );
+                    let cid = payload.get("call_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if !cid.is_empty() && completed_call_ids.contains(cid) {
+                        return Some(CodexEvent::AnalyzingResults {
+                            tool_name,
+                            sig: format!("codex|calldone|{ord}|{cid}|{ts}"),
+                        });
+                    }
+                    if matches!(
+                        tool_name.as_str(),
+                        "request_user_input_async" | "message_user" | "request_permissions"
+                    ) {
+                        let question = extract_codex_question(
+                            payload.get("arguments").or_else(|| payload.get("input")),
+                        );
+                        return Some(CodexEvent::WaitingInput {
+                            tool_name,
+                            question,
+                            sig: format!("codex|wait|{ord}|{cid}|{ts}"),
+                        });
+                    }
+                    return Some(CodexEvent::ToolRunning {
+                        tool_name,
+                        sig: format!("codex|run|{ord}|{cid}|{ts}"),
+                    });
+                }
+                "reasoning" => {
+                    let rid = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    return Some(CodexEvent::Thinking {
+                        detail: "codex reasoning".to_string(),
+                        sig: format!("codex|reasoning|{ord}|{rid}|{ts}"),
+                    });
+                }
+                "message" => {
+                    let role = payload.get("role").and_then(|v| v.as_str()).unwrap_or("");
+                    let phase = payload.get("phase").and_then(|v| v.as_str()).unwrap_or("");
+                    let msg_id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let text = extract_codex_content_text(payload.get("content"));
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if role == "assistant" {
+                        let head: String = text.chars().take(28).collect();
+                        let reply_key = format!("{norm_path}#codex:{msg_id}:{head}");
+                        if phase == "commentary" {
+                            return Some(CodexEvent::Commentary {
+                                reply_key,
+                                text,
+                                sig: format!("codex|msg_commentary|{ord}|{msg_id}|{ts}"),
+                            });
+                        }
+                        if phase == "final_answer" || phase == "final" {
+                            return Some(CodexEvent::FinalReply {
+                                reply_key,
+                                text,
+                                sig: format!("codex|msg_final|{ord}|{msg_id}|{ts}"),
+                            });
+                        }
+                    } else if role == "user" && !text.trim_start().starts_with("<environment_context>") {
+                        return Some(CodexEvent::UserPrompt {
+                            sig: format!("codex|msg_user|{ord}|{msg_id}|{ts}"),
+                        });
+                    }
+                }
+                _ => continue,
+            }
+        }
+    }
+    None
+}
+
+struct CodexPollResult {
+    mtimes: HashMap<PathBuf, f64>,
+    seen_keys: HashMap<PathBuf, String>,
+    hot_paths: Vec<PathBuf>,
+    initial_seeded: bool,
+    did_full_scan: bool,
+    events: Vec<(PathBuf, CodexEvent)>,
+}
+
+fn poll_codex_rollouts_tiered(
+    root: &Path,
+    mut mtimes: HashMap<PathBuf, f64>,
+    mut seen_keys: HashMap<PathBuf, String>,
+    mut hot_paths: Vec<PathBuf>,
+    hint: Option<PathBuf>,
+    initial_seeded: bool,
+    do_full_scan: bool,
+) -> CodexPollResult {
+    const HOT_WINDOW_SEC: f64 = 600.0;
+    const SEED_PARSE_WINDOW_SEC: f64 = 180.0;
+
+    let now = now_secs();
+    let active_hint = hint.filter(|h| h.is_file());
+    if let Some(ref h) = active_hint {
+        if !hot_paths.iter().any(|p| p == h) {
+            hot_paths.push(h.clone());
+        }
+    }
+
+    let scan_list: Vec<PathBuf> = if !initial_seeded || do_full_scan {
+        find_codex_rollout_files(root)
+    } else {
+        hot_paths.clone()
+    };
+
+    let mut events = Vec::new();
+    let mut refreshed_hot: Vec<PathBuf> = Vec::new();
+    if let Some(ref h) = active_hint {
+        refreshed_hot.push(h.clone());
+    }
+
+    for path in scan_list {
+        let Ok(meta) = fs::metadata(&path) else { continue };
+        let Ok(mt_sys) = meta.modified() else { continue };
+        let Ok(mt_dur) = mt_sys.duration_since(UNIX_EPOCH) else { continue };
+        let mt = mt_dur.as_secs_f64();
+
+        let is_hot = (now - mt) <= HOT_WINDOW_SEC;
+        if (do_full_scan || !initial_seeded) && is_hot && !refreshed_hot.iter().any(|p| p == &path) {
+            refreshed_hot.push(path.clone());
+        }
+
+        let prev = mtimes.get(&path).copied();
+        if prev.is_none() && !initial_seeded {
+            mtimes.insert(path.clone(), mt);
+            if (now - mt) <= SEED_PARSE_WINDOW_SEC {
+                if let Some(ev) = read_latest_codex_event(&path) {
+                    seen_keys.insert(path, ev.sig().to_string());
+                }
+            }
+            continue;
+        }
+
+        if let Some(pm) = prev {
+            if mt <= pm + 0.005 {
+                continue;
+            }
+        }
+        mtimes.insert(path.clone(), mt);
+        if !hot_paths.iter().any(|p| p == &path) {
+            hot_paths.push(path.clone());
+        }
+        if (do_full_scan || !initial_seeded) && !refreshed_hot.iter().any(|p| p == &path) {
+            refreshed_hot.push(path.clone());
+        }
+
+        let Some(ev) = read_latest_codex_event(&path) else {
+            continue;
+        };
+        let sig = ev.sig().to_string();
+        if seen_keys.get(&path).map(|s| s.as_str()) == Some(sig.as_str()) {
+            continue;
+        }
+        seen_keys.insert(path.clone(), sig);
+        events.push((path, ev));
+    }
+
+    if do_full_scan || !initial_seeded {
+        hot_paths = refreshed_hot;
+    } else {
+        hot_paths.retain(|p| {
+            active_hint.as_ref() == Some(p)
+                || mtimes
+                    .get(p)
+                    .map(|&mt| (now - mt) <= HOT_WINDOW_SEC)
+                    .unwrap_or(true)
+        });
+    }
+
+    CodexPollResult {
+        mtimes,
+        seen_keys,
+        hot_paths,
+        initial_seeded: true,
+        did_full_scan: do_full_scan || !initial_seeded,
+        events,
+    }
+}
+
+fn dispatch_codex_watcher_event(hub: &Arc<StateHub>, path: &Path, ev: CodexEvent) {
+    let path_str = path.to_string_lossy().to_string();
+    match ev {
+        CodexEvent::UserPrompt { .. } => {
+            hub.mark_codex_turn_activity(true);
+            if !hub.is_preserving_recent_tool_error() {
+                let cur = hub.snapshot();
+                if cur.state != "thinking" || AgentKind::from_source(&cur.source) != AgentKind::Codex {
+                    let _ = hub.set_state(
+                        "thinking",
+                        "codex:watcher",
+                        "codex prompt",
+                        None,
+                        Some(300.0),
+                        "idle",
+                        "",
+                        Vec::new(),
+                    );
+                }
+            }
+        }
+        CodexEvent::Thinking { detail, .. } => {
+            hub.mark_codex_turn_activity(true);
+            if !hub.is_preserving_recent_tool_error() {
+                let cur = hub.snapshot();
+                if cur.state != "thinking" || AgentKind::from_source(&cur.source) != AgentKind::Codex {
+                    let _ = hub.set_state(
+                        "thinking",
+                        "codex:watcher",
+                        &detail,
+                        None,
+                        Some(300.0),
+                        "idle",
+                        "",
+                        Vec::new(),
+                    );
+                }
+            }
+        }
+        CodexEvent::Commentary { reply_key, text, .. } => {
+            hub.mark_codex_turn_activity(true);
+            if hub.is_preserving_recent_tool_error() {
+                return;
+            }
+            let sentences = extract_reply_sentences(&text, 3, 96);
+            hub.record_announced_reply_key(reply_key);
+            let fresh_mid = hub.filter_new_bubbles(sentences);
+            if !fresh_mid.is_empty() {
+                let mid_dur = (1.1 + 0.3 * fresh_mid.len() as f64).max(1.4);
+                let _ = hub.set_sequence(
+                    vec![
+                        SeqStep {
+                            state: "responding".to_string(),
+                            duration: mid_dur,
+                            min_duration: 1.4,
+                            detail: "commentary".to_string(),
+                            camera: None,
+                            bubble: String::new(),
+                            bubbles: fresh_mid,
+                            extract_bubble: false,
+                        },
+                        SeqStep {
+                            state: "working".to_string(),
+                            duration: 0.0,
+                            min_duration: 0.0,
+                            detail: "codex working".to_string(),
+                            camera: None,
+                            bubble: "작업 진행 중...".to_string(),
+                            bubbles: Vec::new(),
+                            extract_bubble: false,
+                        },
+                    ],
+                    "codex:watcher",
+                    "commentary",
+                    Some(path_str),
+                );
+            }
+        }
+        CodexEvent::ToolRunning { tool_name, .. } => {
+            hub.mark_codex_turn_activity(true);
+            if hub.is_preserving_recent_tool_error() {
+                return;
+            }
+            let tool_bub = tool_bubble(&tool_name);
+            let _ = hub.set_state(
+                "working",
+                "codex:watcher",
+                &tool_name,
+                None,
+                Some(300.0),
+                "idle",
+                &tool_bub,
+                Vec::new(),
+            );
+        }
+        CodexEvent::WaitingInput { tool_name, question, .. } => {
+            hub.mark_codex_turn_activity(true);
+            let q_bubble = question.unwrap_or_else(|| "어떻게 진행할까요? 확인을 기다리고 있어요!".to_string());
+            let _ = hub.set_state(
+                "waiting",
+                "codex:watcher",
+                &tool_name,
+                None,
+                Some(300.0),
+                "idle",
+                &q_bubble,
+                Vec::new(),
+            );
+        }
+        CodexEvent::ToolError { tool_name, detail, .. } => {
+            hub.mark_codex_turn_activity(true);
+            let _ = hub.set_state(
+                "error",
+                "codex:watcher",
+                &detail,
+                None,
+                Some(2.5),
+                "thinking",
+                &format!("{tool_name} 오류 발생"),
+                Vec::new(),
+            );
+        }
+        CodexEvent::AnalyzingResults { tool_name, .. } => {
+            hub.mark_codex_turn_activity(true);
+            if !hub.is_preserving_recent_tool_error() {
+                let cur = hub.snapshot();
+                if cur.state != "thinking" && cur.state != "responding" && cur.state != "done" {
+                    let _ = hub.set_state(
+                        "thinking",
+                        "codex:watcher",
+                        &format!("{tool_name} done"),
+                        None,
+                        Some(300.0),
+                        "idle",
+                        "",
+                        Vec::new(),
+                    );
+                }
+            }
+        }
+        CodexEvent::FinalReply { reply_key, text, .. } => {
+            let sentences = extract_reply_sentences(&text, 3, 96);
+            hub.on_watcher_final_reply_from("codex:watcher", reply_key, sentences, Some(path_str));
+        }
+        CodexEvent::Aborted { is_error, detail, .. } => {
+            hub.mark_codex_turn_activity(false);
+            if is_error {
+                let _ = hub.set_state(
+                    "error",
+                    "codex:watcher",
+                    &detail,
+                    None,
+                    Some(6.0),
+                    "idle",
+                    "작업 중 오류가 발생했습니다.",
+                    Vec::new(),
+                );
+            } else {
+                let _ = hub.set_state(
+                    "idle",
+                    "codex:watcher",
+                    &detail,
+                    None,
+                    None,
+                    "idle",
+                    "",
+                    Vec::new(),
+                );
+            }
+        }
+    }
+}
+
+/// Passive background transcript watcher for both Antigravity (`transcript.jsonl`) and
+/// Codex Desktop App / CLI (`~/.codex/sessions/**/rollout-*.jsonl`).
 /// Uses tiered hot/cold scanning: active/recent conversations & hook-hinted paths are checked
 /// on a fast cadence (350ms active / 1000ms idle), while full directory discovery runs every 12s
 /// off the Tokio async worker pool via `spawn_blocking`.
@@ -1711,6 +2657,12 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
         let mut hot_paths: Vec<PathBuf> = Vec::new();
         let mut initial_seeded = false;
         let mut last_full_scan = Instant::now() - FULL_SCAN_INTERVAL;
+
+        let mut codex_mtimes: HashMap<PathBuf, f64> = HashMap::new();
+        let mut codex_seen_keys: HashMap<PathBuf, String> = HashMap::new();
+        let mut codex_hot_paths: Vec<PathBuf> = Vec::new();
+        let mut codex_initial_seeded = false;
+        let mut codex_last_full_scan = Instant::now() - FULL_SCAN_INTERVAL;
 
         // Seed initial latest reply key asynchronously off the UI thread so startup never blocks on disk I/O
         let init_key = tokio::task::spawn_blocking(|| {
@@ -1954,7 +2906,54 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                     }
                 }
             }
-            let poll_ms = if hub.uia_watch_status().active {
+            if let Some(codex_root) = codex_sessions_root_dir() {
+                if codex_root.is_dir() {
+                    let codex_hint = hub.active_codex_transcript_hint();
+                    let full_interval = if is_resting {
+                        RESTING_FULL_SCAN_INTERVAL
+                    } else if codex_hot_paths.is_empty() {
+                        EMPTY_HOT_SCAN_INTERVAL
+                    } else {
+                        FULL_SCAN_INTERVAL
+                    };
+                    let do_full_scan =
+                        !codex_initial_seeded || codex_last_full_scan.elapsed() >= full_interval;
+
+                    if do_full_scan || !codex_hot_paths.is_empty() || codex_hint.is_some() {
+                        let cur_mtimes = std::mem::take(&mut codex_mtimes);
+                        let cur_seen = std::mem::take(&mut codex_seen_keys);
+                        let cur_hot = std::mem::take(&mut codex_hot_paths);
+
+                        let res = tokio::task::spawn_blocking(move || {
+                            poll_codex_rollouts_tiered(
+                                &codex_root,
+                                cur_mtimes,
+                                cur_seen,
+                                cur_hot,
+                                codex_hint,
+                                codex_initial_seeded,
+                                do_full_scan,
+                            )
+                        })
+                        .await;
+
+                        if let Ok(poll) = res {
+                            codex_mtimes = poll.mtimes;
+                            codex_seen_keys = poll.seen_keys;
+                            codex_hot_paths = poll.hot_paths;
+                            codex_initial_seeded = poll.initial_seeded;
+                            if poll.did_full_scan {
+                                codex_last_full_scan = Instant::now();
+                            }
+                            for (path, ev) in poll.events {
+                                dispatch_codex_watcher_event(&hub, &path, ev);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let poll_ms = if hub.uia_watch_status().active || hub.is_codex_turn_active() {
                 350
             } else if is_resting {
                 2000
@@ -2675,5 +3674,96 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(snap2.state, "thinking");
+    }
+
+    #[test]
+    fn codex_rollout_parser_tracks_full_turn_lifecycle() {
+        let tmp = std::env::temp_dir().join(format!("codex_rollout_parse_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let file = tmp.join("rollout-2026-12-25T00-00-00-test.jsonl");
+
+        // 1. task_started -> UserPrompt (thinking)
+        let l1 = r#"{"timestamp":"2026-12-25T00:00:01Z","ordinal":1,"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}"#;
+        fs::write(&file, format!("{l1}\n")).unwrap();
+        assert!(matches!(read_latest_codex_event(&file), Some(CodexEvent::UserPrompt { .. })));
+
+        // 2. AgentMessage commentary -> Commentary
+        let l2 = r#"{"timestamp":"2026-12-25T00:00:02Z","ordinal":2,"type":"event_msg","payload":{"type":"item_completed","turn_id":"t1","item":{"type":"AgentMessage","id":"m1","phase":"commentary","content":[{"type":"Text","text":"폴더를 확인하겠습니다."}]}}}"#;
+        fs::write(&file, format!("{l1}\n{l2}\n")).unwrap();
+        assert!(matches!(read_latest_codex_event(&file), Some(CodexEvent::Commentary { .. })));
+
+        // 3. custom_tool_call (exec with tools.web__run) without output -> ToolRunning (web__run)
+        let l3 = r#"{"timestamp":"2026-12-25T00:00:03Z","ordinal":3,"type":"response_item","payload":{"type":"custom_tool_call","call_id":"c1","name":"exec","input":"await tools.web__run({search_query:[]});"}}"#;
+        fs::write(&file, format!("{l1}\n{l2}\n{l3}\n")).unwrap();
+        match read_latest_codex_event(&file) {
+            Some(CodexEvent::ToolRunning { tool_name, .. }) => assert_eq!(tool_name, "web__run"),
+            other => panic!("expected ToolRunning(web__run), got {other:?}"),
+        }
+
+        // 4. CommandExecution exit_code=1 + custom_tool_call_output -> ToolError
+        let l4 = r#"{"timestamp":"2026-12-25T00:00:04Z","ordinal":4,"type":"event_msg","payload":{"type":"item_completed","turn_id":"t1","item":{"type":"CommandExecution","id":"e1","status":"completed","exit_code":1}}}"#;
+        let l5 = r#"{"timestamp":"2026-12-25T00:00:04Z","ordinal":5,"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":[]}}"#;
+        fs::write(&file, format!("{l1}\n{l2}\n{l3}\n{l4}\n{l5}\n")).unwrap();
+        assert!(matches!(read_latest_codex_event(&file), Some(CodexEvent::ToolError { .. })));
+
+        // 5. request_user_input_async -> WaitingInput with extracted question
+        let l6 = r#"{"timestamp":"2026-12-25T00:00:05Z","ordinal":6,"type":"response_item","payload":{"type":"function_call","call_id":"c2","name":"request_user_input_async","arguments":"{\"questions\":[{\"title\":\"어떻게 진행할까요?\"}]}"}}"#;
+        fs::write(&file, format!("{l1}\n{l2}\n{l3}\n{l4}\n{l5}\n{l6}\n")).unwrap();
+        match read_latest_codex_event(&file) {
+            Some(CodexEvent::WaitingInput { question, .. }) => {
+                assert_eq!(question.as_deref(), Some("어떻게 진행할까요?"));
+            }
+            other => panic!("expected WaitingInput, got {other:?}"),
+        }
+
+        // 6. task_complete -> FinalReply
+        let l7 = r#"{"timestamp":"2026-12-25T00:00:06Z","ordinal":7,"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"확인을 마쳤습니다."}}"#;
+        fs::write(&file, format!("{l1}\n{l2}\n{l3}\n{l4}\n{l5}\n{l6}\n{l7}\n")).unwrap();
+        match read_latest_codex_event(&file) {
+            Some(CodexEvent::FinalReply { text, .. }) => assert_eq!(text, "확인을 마쳤습니다."),
+            other => panic!("expected FinalReply, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn multi_agent_arbitration_protects_busy_agent_from_other_idle_and_allows_active_takeover() {
+        let hub = StateHub::new();
+
+        // 1. Antigravity becomes active (working)
+        let _ = hub
+            .set_state("working", "hook:PostToolUse", "read_file", None, Some(180.0), "idle", "파일 확인 중...", Vec::new())
+            .unwrap();
+        assert_eq!(hub.snapshot().state, "working");
+
+        // 2. Codex sends passive SessionStart/SessionEnd (idle) -> MUST be ignored while Antigravity is busy
+        let snap_after_codex_idle = hub
+            .set_state("idle", "codex:hook:SessionStart", "codex session ready", None, None, "idle", "", Vec::new())
+            .unwrap();
+        assert_eq!(snap_after_codex_idle.state, "working");
+        assert_eq!(snap_after_codex_idle.source, "hook:PostToolUse");
+
+        // 3. Codex starts active work (UserPromptSubmit -> thinking) -> Last-Active-Wins takeover!
+        let snap_codex_active = hub
+            .set_state("thinking", "codex:hook:UserPromptSubmit", "codex prompt", None, Some(300.0), "idle", "", Vec::new())
+            .unwrap();
+        assert_eq!(snap_codex_active.state, "thinking");
+        assert_eq!(snap_codex_active.source, "codex:hook:UserPromptSubmit");
+        assert!(!hub.uia_watch_status().active, "Codex activity must not wake Antigravity UIA watcher");
+
+        // 4. Antigravity sends passive SessionStart (idle) -> MUST be ignored while Codex is busy
+        let snap_after_agy_idle = hub
+            .set_state("idle", "hook:SessionStart", "session ready", None, None, "idle", "", Vec::new())
+            .unwrap();
+        assert_eq!(snap_after_agy_idle.state, "thinking");
+        assert_eq!(snap_after_agy_idle.source, "codex:hook:UserPromptSubmit");
+
+        // 5. Codex itself transitions to idle -> clears ownership cleanly
+        let snap_codex_done = hub
+            .set_state("idle", "codex:hook:Interrupt", "codex interrupted", None, None, "idle", "", Vec::new())
+            .unwrap();
+        assert_eq!(snap_codex_done.state, "idle");
     }
 }

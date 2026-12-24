@@ -9,6 +9,11 @@ fn main() {
         return;
     }
 
+    if args.iter().any(|a| a == "--hook-codex") {
+        agent_companion_lib::hook::run_codex_hook_cli();
+        return;
+    }
+
     if args.iter().any(|a| a == "--install-hook") {
         match agent_companion_lib::hook::install_global_hook() {
             Ok(msg) => println!("{msg}"),
@@ -22,6 +27,28 @@ fn main() {
 
     if args.iter().any(|a| a == "--uninstall-hook") {
         match agent_companion_lib::hook::uninstall_global_hook() {
+            Ok(msg) => println!("{msg}"),
+            Err(err) => {
+                eprintln!("[error] {err}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if args.iter().any(|a| a == "--install-codex-hook") {
+        match agent_companion_lib::hook::install_codex_hook() {
+            Ok(msg) => println!("{msg}"),
+            Err(err) => {
+                eprintln!("[error] {err}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if args.iter().any(|a| a == "--uninstall-codex-hook") {
+        match agent_companion_lib::hook::uninstall_codex_hook() {
             Ok(msg) => println!("{msg}"),
             Err(err) => {
                 eprintln!("[error] {err}");

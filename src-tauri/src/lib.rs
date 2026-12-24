@@ -154,6 +154,7 @@ struct AppState {
     audio_reactive_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     autostart_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     hook_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    codex_hook_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     update_item: Mutex<Option<MenuItem<tauri::Wry>>>,
     variant_submenu: Mutex<Option<Submenu<tauri::Wry>>>,
     variant_menu_items: Mutex<HashMap<String, MenuItem<tauri::Wry>>>,
@@ -1138,6 +1139,7 @@ pub fn run() {
             audio_reactive_item: Mutex::new(None),
             autostart_item: Mutex::new(None),
             hook_item: Mutex::new(None),
+            codex_hook_item: Mutex::new(None),
             update_item: Mutex::new(None),
             variant_submenu: Mutex::new(None),
             variant_menu_items: Mutex::new(HashMap::new()),
@@ -1337,6 +1339,20 @@ pub fn run() {
                 hook::is_global_hook_installed(),
                 None::<&str>,
             )?;
+            let codex_hook_item = CheckMenuItem::with_id(
+                app,
+                "toggle_codex_hook",
+                "Codex Global Hook",
+                true,
+                hook::is_codex_hook_installed(),
+                None::<&str>,
+            )?;
+            let sub_hooks = Submenu::with_items(
+                app,
+                "Hooks",
+                true,
+                &[&hook_item, &codex_hook_item],
+            )?;
             let update_item = MenuItem::with_id(
                 app,
                 "check_updates",
@@ -1366,6 +1382,9 @@ pub fn run() {
                 }
                 if let Ok(mut g) = st.hook_item.lock() {
                     *g = Some(hook_item.clone());
+                }
+                if let Ok(mut g) = st.codex_hook_item.lock() {
+                    *g = Some(codex_hook_item.clone());
                 }
                 if let Ok(mut g) = st.update_item.lock() {
                     *g = Some(update_item.clone());
@@ -1400,7 +1419,7 @@ pub fn run() {
                     &reset_pos,
                     &sep2,
                     &autostart_item,
-                    &hook_item,
+                    &sub_hooks,
                     &update_item,
                     &sep3,
                     &quit,
@@ -1590,7 +1609,15 @@ pub fn run() {
                                 hook::install_global_hook()
                             };
                             let msg = match res {
-                                Ok(m) => m,
+                                Ok(m) => {
+                                    if is_ko {
+                                        m
+                                    } else if installed {
+                                        "Removed Antigravity global hook.".to_string()
+                                    } else {
+                                        "Installed Antigravity global hook (~/.gemini/config/hooks.json).".to_string()
+                                    }
+                                }
                                 Err(e) => if is_ko {
                                     format!("훅 설정 실패: {e}")
                                 } else {
@@ -1601,6 +1628,38 @@ pub fn run() {
                             if let Ok(g) = st.hook_item.lock() {
                                 if let Some(item) = g.as_ref() {
                                     let _ = item.set_checked(hook::is_global_hook_installed());
+                                }
+                            }
+                            emit_tray_cmd(app, json!({"type": "notify", "text": msg}));
+                        }
+                        "toggle_codex_hook" => {
+                            let installed = hook::is_codex_hook_installed();
+                            let is_ko = app.state::<AppState>().lang_ko.load(Ordering::Relaxed);
+                            let res = if installed {
+                                hook::uninstall_codex_hook()
+                            } else {
+                                hook::install_codex_hook()
+                            };
+                            let msg = match res {
+                                Ok(m) => {
+                                    if is_ko {
+                                        m
+                                    } else if installed {
+                                        "Removed Codex global hook.".to_string()
+                                    } else {
+                                        "Installed Codex global hook (~/.codex/hooks.json).".to_string()
+                                    }
+                                }
+                                Err(e) => if is_ko {
+                                    format!("Codex 훅 설정 실패: {e}")
+                                } else {
+                                    format!("Codex hook setup failed: {e}")
+                                },
+                            };
+                            let st = app.state::<AppState>();
+                            if let Ok(g) = st.codex_hook_item.lock() {
+                                if let Some(item) = g.as_ref() {
+                                    let _ = item.set_checked(hook::is_codex_hook_installed());
                                 }
                             }
                             emit_tray_cmd(app, json!({"type": "notify", "text": msg}));
