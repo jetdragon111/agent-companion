@@ -2,6 +2,21 @@
 
 All notable changes to Agent Companion are documented in this file.
 
+## v1.4.2
+
+### App Rename & Cleanup
+- Renamed the application package, Tauri executable, installers, tray, hooks, and release artifacts to **Agent Companion** (`agent-companion.exe`, `Agent-Companion-windows-x64.zip`, `%APPDATA%\AgentCompanion\`).
+- Removed the discontinued v1.2.2 `native/` experimental crate and simplified the Windows Release CI workflow to ship a single portable ZIP.
+
+### Update Notifications (Read-Only Check)
+- Added a lightweight Windows WinHTTP read-only check against GitHub Releases on startup and via the HUD/tray (`Check for Updates` / `업데이트 확인`).
+- When a newer release is found, shows a clickable speech bubble toast and switches the HUD button to `Update Available` / `업데이트 발견` to open the GitHub Releases page in the default browser (zero automatic binary downloads).
+
+### Quasar & UX Polish
+- Replaced Quasar's eyebrows with enhanced-shadow sprites, tuned resting eyelid/brow composure, and extended `wing_left` / `wing_right` inner waist backing so clicking/flinching wings never exposes a torso seam.
+- Fixed head-petting sparkles looping continuously while idle after high happiness buildup.
+- Polished Korean HUD labels (`화면 · 사운드 연동`, `화면 빛 반사`, `사운드 연동`, `포즈 · 질감 수동 조정`, `눈 깜빡임`).
+
 ## v1.4.1
 
 ### HUD & Speech Bubble UI Overhaul (Anodized Titanium / Cockpit Slate)

@@ -166,18 +166,18 @@
 
         <details class="acc-item" id="secReactivity">
           <summary class="acc-head">
-            <span data-i18n="secReactivity">Reactivity</span>
+            <span data-i18n="secReactivity">Screen &amp; Audio</span>
             <span class="acc-right">
               <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
             </span>
           </summary>
           <div class="acc-body">
             <button class="switch-row" id="swAmbientRim" role="switch" aria-checked="true" title="Softly tint armor edges with surrounding desktop colors (~3 Hz)">
-              <span data-i18n="ambientRim">Ambient Rim Light</span>
+              <span data-i18n="ambientRim">Screen Rim Light</span>
               <span class="switch-pill" aria-hidden="true"></span>
             </button>
             <div class="slider-group" id="rimIntensityGroup">
-              <div class="slider-head"><span data-i18n="slRimIntensity">Rim Intensity</span><span id="valRimIntensity">35%</span></div>
+              <div class="slider-head"><span data-i18n="slRimIntensity">Rim Light Intensity</span><span id="valRimIntensity">35%</span></div>
               <input type="range" class="graphite-slider" id="slRimIntensity" min="0" max="1" step="0.05" value="0.35" />
             </div>
             <button class="switch-row" id="swAudioReactive" role="switch" aria-checked="false" title="React rhythmically (smooth upper-body groove, bass tail bob, eye pulse) to system audio via WASAPI">
@@ -293,6 +293,22 @@
           </div>
         </details>
       </div>
+
+      <button class="update-row-btn" id="btnCheckUpdate" title="Check GitHub Releases for a newer version">
+        <span class="update-row-left">
+          <svg id="iconUpdateCheck" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path>
+            <path d="M21 3v5h-5"></path>
+          </svg>
+          <svg id="iconUpdateAvail" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:none" aria-hidden="true">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+            <polyline points="15 3 21 3 21 9"></polyline>
+            <line x1="10" y1="14" x2="21" y2="3"></line>
+          </svg>
+          <span id="lblCheckUpdate">Check for Updates</span>
+        </span>
+        <span class="update-row-ver" id="valUpdateVer">v1.4.2</span>
+      </button>
     </div>
     </div>
 
@@ -520,16 +536,16 @@
           bgStudio: "Studio",
           bgChecker: "Checker",
           fps30: "30 fps Eco",
-          secReactivity: "Reactivity",
-          ambientRim: "Ambient Rim Light",
-          slRimIntensity: "Rim Intensity",
+          secReactivity: "Screen & Audio",
+          ambientRim: "Screen Rim Light",
+          slRimIntensity: "Rim Light Intensity",
           audioReactive: "Audio Reactive",
           slAudioSens: "Audio Sensitivity",
           secTests: "Companion Tests",
           btnBubble: "Bubble",
           btnHeat1: "Heat T1",
           btnHeat2: "Heat T2",
-          secManualRig: "Manual Rig Overrides",
+          secManualRig: "Manual Pose & Shader",
           subHintRig: "Fine-tune pose & suit shader",
           btnAutoReset: "Auto Reset",
           slGazeX: "Gaze X",
@@ -540,7 +556,7 @@
           slTilt: "Head Tilt",
           slPhys: "Physics Strength",
           slGlow: "Eye Glow",
-          slSuitSmooth: "Suit Soften",
+          slSuitSmooth: "Suit Smoothness",
           slSuitPattern: "Suit Pattern",
           secControls: "Controls & Shortcuts",
           ctrlClickKey: "Click / Drag",
@@ -552,6 +568,13 @@
           ctrlMoveKey: "Shift / Alt+Drag",
           ctrlMoveDesc: "Move window",
           ctrlKeysDesc: "HUD · States · Lock",
+          btnCheckUpdate: "Check for Updates",
+          btnCheckingUpdate: "Checking...",
+          btnUpToDate: "Up to date",
+          btnUpdateError: "Check failed",
+          btnUpdateFound: "Update Available",
+          tipUpdateOpen: "Open GitHub Releases page",
+          toastUpdateFound: (v) => `Update ${v} available - click to open GitHub`,
           btnQuit: "Quit App",
           tipThemeLight: "Light theme (Anodized Titanium)",
           tipThemeDark: "Dark theme (Cockpit Slate)",
@@ -591,23 +614,23 @@
           secVariant: "캐릭터 스킨",
           secState: "Antigravity 상태",
           subHintState: "상태 미리보기 (숫자 1-9)",
-          btnBlink: "깜빡임",
+          btnBlink: "눈 깜빡임",
           secDisplayPerf: "배경 및 성능",
           bgTransparent: "투명 배경",
           bgStudio: "스튜디오",
           bgChecker: "체커보드",
           fps30: "30 fps 절전",
-          secReactivity: "반응",
-          ambientRim: "주변광 림 라이팅",
-          slRimIntensity: "림 라이팅 강도",
-          audioReactive: "사운드 반응",
+          secReactivity: "화면 · 사운드 연동",
+          ambientRim: "화면 빛 반사",
+          slRimIntensity: "빛 반사 강도",
+          audioReactive: "사운드 연동",
           slAudioSens: "사운드 민감도",
           secTests: "테스트 기능",
           btnBubble: "말풍선",
           btnHeat1: "과열 1단계",
           btnHeat2: "과열 2단계",
-          secManualRig: "수동 리깅 조정",
-          subHintRig: "포즈 및 슈트 셰이더 미세 조정",
+          secManualRig: "포즈 · 질감 수동 조정",
+          subHintRig: "표정 · 포즈 · 슈트 질감 미세 조정",
           btnAutoReset: "자동 복원",
           slGazeX: "시선 X",
           slGazeY: "시선 Y",
@@ -617,7 +640,7 @@
           slTilt: "고개 기울기",
           slPhys: "물리 강도",
           slGlow: "눈 발광",
-          slSuitSmooth: "슈트 부드러움",
+          slSuitSmooth: "슈트 매끈함",
           slSuitPattern: "슈트 패턴",
           secControls: "조작법 및 단축키",
           ctrlClickKey: "클릭 / 드래그",
@@ -629,6 +652,13 @@
           ctrlMoveKey: "Shift / Alt+드래그",
           ctrlMoveDesc: "창 위치 이동",
           ctrlKeysDesc: "HUD · 상태 전환 · 잠금",
+          btnCheckUpdate: "업데이트 확인",
+          btnCheckingUpdate: "확인 중...",
+          btnUpToDate: "최신 버전",
+          btnUpdateError: "확인 실패",
+          btnUpdateFound: "업데이트 발견",
+          tipUpdateOpen: "GitHub 릴리즈 페이지 열기",
+          toastUpdateFound: (v) => `새 버전 ${v} 출시 · 클릭하여 GitHub로 이동`,
           btnQuit: "앱 종료",
           tipThemeLight: "라이트 테마 (Anodized Titanium)",
           tipThemeDark: "다크 테마 (Cockpit Slate)",
@@ -778,9 +808,14 @@
 
         const isStatus = !!opts.statusStyle;
         const isWaiting = !!opts.waitingStyle;
-        const durationMs = opts.durationMs ?? (isStatus ? 3200 : isWaiting ? 8200 : 7400);
+        const isUpdate = !!opts.updateStyle;
+        const durationMs = opts.durationMs ?? (isUpdate ? 14000 : isStatus ? 3200 : isWaiting ? 8200 : 7400);
 
-        if (isStatus) {
+        if (isUpdate) {
+          for (const prev of [...activeBubbles]) {
+            if (!prev.removed && prev.isUpdate) removeBubbleEntry(prev, true);
+          }
+        } else if (isStatus) {
           const existing = activeBubbles.find((e) => !e.removed && e.isStatus);
           if (existing) {
             if (existing.el.textContent !== clean) existing.el.textContent = clean;
@@ -811,10 +846,38 @@
         }
 
         const el = document.createElement("div");
-        el.className = "speech-bubble" + (isStatus ? " status-style" : "");
-        el.title = "Click to dismiss";
+        el.className = "speech-bubble" + (isUpdate ? " update-style" : isStatus ? " status-style" : "");
+        el.title = opts.title || "Click to dismiss";
         if (opts.accentColor) el.style.borderLeftColor = opts.accentColor;
-        el.textContent = isStatus ? clean : "";
+        if (isUpdate) {
+          const txtSpan = document.createElement("span");
+          txtSpan.textContent = clean;
+          const linkSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+          linkSvg.setAttribute("viewBox", "0 0 24 24");
+          linkSvg.setAttribute("fill", "none");
+          linkSvg.setAttribute("stroke", "currentColor");
+          linkSvg.setAttribute("stroke-width", "2");
+          linkSvg.setAttribute("stroke-linecap", "round");
+          linkSvg.setAttribute("stroke-linejoin", "round");
+          linkSvg.classList.add("update-link-icon");
+          linkSvg.innerHTML =
+            '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line>';
+          const closeBtn = document.createElement("button");
+          closeBtn.type = "button";
+          closeBtn.className = "update-dismiss-btn";
+          closeBtn.setAttribute("aria-label", "Dismiss");
+          closeBtn.innerHTML =
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>';
+          el.appendChild(txtSpan);
+          el.appendChild(linkSvg);
+          el.appendChild(closeBtn);
+          closeBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            removeBubbleEntry(entry);
+          });
+        } else {
+          el.textContent = isStatus ? clean : "";
+        }
         bubbleStackEl.appendChild(el);
 
         const entry = {
@@ -822,19 +885,23 @@
           fullText: clean,
           isStatus,
           isWaiting,
+          isUpdate,
           hideTimer: null,
           typeTimer: null,
           rmTimer: null,
           removed: false,
         };
         activeBubbles.push(entry);
-        el.addEventListener("click", () => removeBubbleEntry(entry));
+        el.addEventListener("click", () => {
+          if (typeof opts.onClick === "function") opts.onClick();
+          removeBubbleEntry(entry);
+        });
 
         requestAnimationFrame(() => {
           if (!entry.removed) el.classList.add("visible");
         });
 
-        if (!isStatus) {
+        if (!isStatus && !isUpdate) {
           let i = 0;
           const step = Math.max(1, Math.ceil(clean.length / 26));
           entry.typeTimer = setInterval(() => {
@@ -1220,6 +1287,7 @@
         refreshStateStatusTooltip();
       }
 
+      let syncUpdateUi = () => {};
       function applyLanguage(lang, persist = true) {
         currentLang = lang === "ko" ? "ko" : "en";
         const dict = tr();
@@ -1243,6 +1311,7 @@
           if (dict.cameras[k]) btn.textContent = dict.cameras[k];
         }
         syncStateBadgeUi(rig.stateName, currentStatusDetail);
+        syncUpdateUi();
         if (persist) {
           try {
             localStorage.setItem("mechaShark.lang", currentLang);
@@ -1256,6 +1325,138 @@
         btn.addEventListener("click", () => applyLanguage(btn.dataset.lang, true));
       });
       applyLanguage(currentLang, false);
+
+      const btnCheckUpdate = document.getElementById("btnCheckUpdate");
+      const lblCheckUpdate = document.getElementById("lblCheckUpdate");
+      const valUpdateVer = document.getElementById("valUpdateVer");
+      const iconUpdateCheck = document.getElementById("iconUpdateCheck");
+      const iconUpdateAvail = document.getElementById("iconUpdateAvail");
+
+      const DEFAULT_RELEASES_URL = "https://github.com/jetdragon111/agent-companion/releases/latest";
+      const updateState = {
+        status: "idle", // "idle" | "checking" | "available" | "up_to_date" | "error"
+        currentVersion: manifest.version || "1.4.2",
+        latestVersion: null,
+        releaseUrl: DEFAULT_RELEASES_URL,
+      };
+      let updateResetTimer = null;
+
+      function openUpdateReleasePage() {
+        const url = updateState.releaseUrl || DEFAULT_RELEASES_URL;
+        if (isTauri) {
+          tauriInvoke("open_release_page", { url }).catch(() => {});
+        } else {
+          window.open(url, "_blank", "noopener,noreferrer");
+        }
+      }
+
+      function renderUpdateUi() {
+        if (!btnCheckUpdate || !lblCheckUpdate || !valUpdateVer) return;
+        const dict = tr();
+        const isAvail = updateState.status === "available" && Boolean(updateState.latestVersion);
+        btnCheckUpdate.classList.toggle("update-available", isAvail);
+        btnCheckUpdate.disabled = updateState.status === "checking";
+        if (iconUpdateCheck) iconUpdateCheck.style.display = isAvail ? "none" : "block";
+        if (iconUpdateAvail) iconUpdateAvail.style.display = isAvail ? "block" : "none";
+
+        if (isAvail) {
+          lblCheckUpdate.textContent = dict.btnUpdateFound;
+          valUpdateVer.textContent = updateState.latestVersion;
+          btnCheckUpdate.title = dict.tipUpdateOpen;
+        } else if (updateState.status === "checking") {
+          lblCheckUpdate.textContent = dict.btnCheckingUpdate;
+          valUpdateVer.textContent = `v${updateState.currentVersion}`;
+          btnCheckUpdate.title = dict.btnCheckingUpdate;
+        } else if (updateState.status === "up_to_date") {
+          lblCheckUpdate.textContent = dict.btnUpToDate;
+          valUpdateVer.textContent = `v${updateState.currentVersion}`;
+          btnCheckUpdate.title = dict.btnUpToDate;
+        } else if (updateState.status === "error") {
+          lblCheckUpdate.textContent = dict.btnUpdateError;
+          valUpdateVer.textContent = `v${updateState.currentVersion}`;
+          btnCheckUpdate.title = dict.btnUpdateError;
+        } else {
+          lblCheckUpdate.textContent = dict.btnCheckUpdate;
+          valUpdateVer.textContent = `v${updateState.currentVersion}`;
+          btnCheckUpdate.title = dict.btnCheckUpdate;
+        }
+      }
+
+      function applyUpdatePayload(payload, showToast = true) {
+        if (!payload || typeof payload !== "object") return;
+        if (payload.currentVersion) updateState.currentVersion = payload.currentVersion;
+        if (payload.releaseUrl) updateState.releaseUrl = payload.releaseUrl;
+        if (payload.latestVersion) updateState.latestVersion = payload.latestVersion;
+
+        if (updateResetTimer) {
+          clearTimeout(updateResetTimer);
+          updateResetTimer = null;
+        }
+
+        if (payload.status === "available" && payload.latestVersion) {
+          updateState.status = "available";
+          renderUpdateUi();
+          if (showToast) {
+            const dict = tr();
+            pushBubble(dict.toastUpdateFound(payload.latestVersion), {
+              updateStyle: true,
+              accentColor: "var(--accent-active)",
+              title: dict.tipUpdateOpen,
+              durationMs: 14000,
+              onClick: () => openUpdateReleasePage(),
+            });
+          }
+        } else if (payload.status === "up_to_date") {
+          updateState.status = "up_to_date";
+          renderUpdateUi();
+          updateResetTimer = setTimeout(() => {
+            if (updateState.status === "up_to_date") {
+              updateState.status = "idle";
+              renderUpdateUi();
+            }
+          }, 3200);
+        } else if (payload.status === "error") {
+          updateState.status = "error";
+          renderUpdateUi();
+          updateResetTimer = setTimeout(() => {
+            if (updateState.status === "error") {
+              updateState.status = "idle";
+              renderUpdateUi();
+            }
+          }, 3200);
+        } else {
+          updateState.status = "idle";
+          renderUpdateUi();
+        }
+      }
+
+      btnCheckUpdate?.addEventListener("click", async () => {
+        if (updateState.status === "available") {
+          openUpdateReleasePage();
+          return;
+        }
+        if (!isTauri) {
+          openUpdateReleasePage();
+          return;
+        }
+        updateState.status = "checking";
+        renderUpdateUi();
+        try {
+          const res = await tauriInvoke("check_for_updates");
+          if (res) {
+            // Rust already emits agy:update (with toast) if available; handle non-available feedback here
+            if (res.status !== "available") {
+              applyUpdatePayload(res, false);
+            }
+          } else {
+            applyUpdatePayload({ status: "error" }, false);
+          }
+        } catch (_) {
+          applyUpdatePayload({ status: "error" }, false);
+        }
+      });
+      syncUpdateUi = renderUpdateUi;
+      renderUpdateUi();
 
       let syncCompanionTestUi = () => {};
 
@@ -2444,6 +2645,20 @@
             showBubble(cmd.text, { statusStyle: true, accentColor: "var(--accent-active)", durationMs: 4200 });
           }
         });
+
+        tauriListen("agy:update", (ev) => {
+          const p = ev.payload;
+          if (p) applyUpdatePayload(p, p.notifyToast !== false);
+        });
+
+        tauriInvoke("get_update_status").then((res) => {
+          if (res && res.status === "available") {
+            applyUpdatePayload(res, false);
+          } else if (res && res.currentVersion) {
+            updateState.currentVersion = res.currentVersion;
+            renderUpdateUi();
+          }
+        }).catch(() => {});
 
         tauriInvoke("get_bridge_state").then((snap) => {
           if (snap && snap.state) {

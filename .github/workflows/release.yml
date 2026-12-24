@@ -29,7 +29,6 @@ jobs:
         with:
           workspaces: |
             ./src-tauri -> target
-            ./native -> target
 
       - name: Install Tauri CLI
         run: npm install
@@ -37,13 +36,10 @@ jobs:
       - name: Stage runtime frontend & assets
         run: node scripts/stage_frontend.mjs
 
-      - name: Build Tauri v2 desktop overlay (Recommended)
+      - name: Build Tauri v2 desktop overlay
         run: npx tauri build --no-bundle
 
-      - name: Build Pure-Rust wgpu native overlay (Experimental)
-        run: cargo build --release --manifest-path native/Cargo.toml
-
-      - name: Package Release ZIPs
+      - name: Package Release ZIP
         shell: pwsh
         run: |
           $readmeLines = @(
@@ -55,31 +51,21 @@ jobs:
             "4. Hold Shift + Drag (or Alt + Drag) on the character to move the window."
           )
 
-          $stageRecommended = "release_portable_recommended"
-          New-Item -ItemType Directory -Force -Path $stageRecommended | Out-Null
-          Copy-Item "src-tauri\target\release\agent-companion.exe" "$stageRecommended\Agent-Companion.exe"
-          Copy-Item "LICENSE" "$stageRecommended\LICENSE.txt"
-          Copy-Item "LICENSE-ASSETS" "$stageRecommended\LICENSE-ASSETS.txt"
-          Copy-Item "CREDITS.md" "$stageRecommended\CREDITS.md"
-          ($readmeLines -join "`r`n") | Set-Content -Encoding UTF8 "$stageRecommended\README-PORTABLE.txt"
-          Compress-Archive -Path "$stageRecommended\*" -DestinationPath "Agent-Companion-windows-x64-recommended.zip" -Force
-
-          $stageExperimental = "release_portable_native_experimental"
-          New-Item -ItemType Directory -Force -Path $stageExperimental | Out-Null
-          Copy-Item "native\target\release\mecha-shark-companion.exe" "$stageExperimental\Agent-Companion.exe"
-          Copy-Item "LICENSE" "$stageExperimental\LICENSE.txt"
-          Copy-Item "LICENSE-ASSETS" "$stageExperimental\LICENSE-ASSETS.txt"
-          Copy-Item "CREDITS.md" "$stageExperimental\CREDITS.md"
-          ($readmeLines -join "`r`n") | Set-Content -Encoding UTF8 "$stageExperimental\README-PORTABLE.txt"
-          Compress-Archive -Path "$stageExperimental\*" -DestinationPath "Agent-Companion-windows-x64-native-experimental.zip" -Force
+          $stageDir = "release_portable"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item "src-tauri\target\release\agent-companion.exe" "$stageDir\Agent-Companion.exe"
+          Copy-Item "LICENSE" "$stageDir\LICENSE.txt"
+          Copy-Item "LICENSE-ASSETS" "$stageDir\LICENSE-ASSETS.txt"
+          Copy-Item "CREDITS.md" "$stageDir\CREDITS.md"
+          ($readmeLines -join "`r`n") | Set-Content -Encoding UTF8 "$stageDir\README-PORTABLE.txt"
+          Compress-Archive -Path "$stageDir\*" -DestinationPath "Agent-Companion-windows-x64.zip" -Force
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: agent-companion-windows-x64
           path: |
-            Agent-Companion-windows-x64-recommended.zip
-            Agent-Companion-windows-x64-native-experimental.zip
+            Agent-Companion-windows-x64.zip
 
       - name: Remove stale release assets if re-publishing tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -89,8 +75,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           $keep = @(
-            "Agent-Companion-windows-x64-recommended.zip",
-            "Agent-Companion-windows-x64-native-experimental.zip"
+            "Agent-Companion-windows-x64.zip"
           )
           $existing = gh release view "${{ github.ref_name }}" --json assets --jq ".assets[].name" 2>$null
           if ($LASTEXITCODE -ne 0) {
@@ -112,10 +97,9 @@ jobs:
         run: |
           @'
           ### Downloads
-          - **`Agent-Companion-windows-x64-recommended.zip` (Recommended)**: Tauri v2 + WebView2 build. Most stable, actively developed primary build across Windows 10/11 GPUs and VMs.
-          - **`Agent-Companion-windows-x64-native-experimental.zip` (Experimental)**: Pure-Rust (`wgpu` / DirectX 12) single-process build without WebView2. Frozen experimental build.
+          - **`Agent-Companion-windows-x64.zip`**: Portable Windows 10/11 build (Tauri v2 + WebView2).
 
-          > Portable Windows 10/11 build (unsigned). If Windows SmartScreen appears, click **More info > Run anyway**.
+          > Unsigned open-source build. If Windows SmartScreen appears, click **More info > Run anyway**.
           '@ | Set-Content -Encoding UTF8 "release_notes.md"
 
       - name: Publish GitHub Release
@@ -127,8 +111,7 @@ jobs:
           generate_release_notes: false
           body_path: release_notes.md
           files: |
-            Agent-Companion-windows-x64-recommended.zip
-            Agent-Companion-windows-x64-native-experimental.zip
+            Agent-Companion-windows-x64.zip
 
       - name: Sync release description on tag re-publish
         if: startsWith(github.ref, 'refs/tags/v')

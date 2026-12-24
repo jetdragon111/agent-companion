@@ -77,12 +77,13 @@
 - **마우스 인터랙션 및 에이전트 연동**: 바탕화면에서 쓰다듬거나 찌르면 바로 반응하고, Antigravity와 연동하면 9가지 상태(`idle`, `drowsy`, `sleeping`, `thinking`, `working`, `waiting`, `responding`, `done`, `error`)에 맞춰 표정과 동작이 바뀝니다.
 - **낮은 리소스 점유**: Windows 기준 평상시 약 220MB RAM을 사용하며, 유휴 상태이거나 창이 가려지면 자동으로 프레임과 백그라운드 작업을 줄입니다.
 - **투명 클릭 통과**: 캐릭터 바깥의 투명한 영역을 클릭하면 뒤에 있는 창으로 입력이 그대로 전달됩니다.
-- **주변광 림 라이팅 및 사운드 반응**: 화면 주변 색상을 캐릭터 테두리에 반영하는 림 라이팅과, 시스템 음악·음성에 반응하는 옵션을 지원합니다(사운드 반응은 기본 꺼짐).
+- **화면 빛 반사 및 사운드 연동**: 화면 주변 색상을 캐릭터 테두리에 자연스럽게 반사하는 기능과, 시스템 음악·음성에 연동하는 옵션을 지원합니다(사운드 연동은 기본 꺼짐).
 - **커스텀 스킨**: 앱을 다시 빌드하지 않고도 투명 PNG 레이어 폴더만 넣으면 외형을 바로 바꿀 수 있습니다.
+- **업데이트 알림**: 실행 시 GitHub Releases에서 새 버전 여부만 가볍게 확인해 말풍선과 설정창으로 알려주며, 클릭하면 릴리즈 페이지를 열어 수동 다운로드할 수 있습니다(자동 다운로드/실행 없음).
 
 ## 설치 및 실행
 
-1. [Releases](../../releases/latest)에서 **`Agent-Companion-windows-x64-recommended.zip`**을 받습니다.
+1. [Releases](../../releases/latest)에서 **`Agent-Companion-windows-x64.zip`**을 받습니다.
 2. 압축을 풀고 **`Agent-Companion.exe`**를 실행합니다.
 3. Antigravity와 연동하려면 시스템 트레이 아이콘을 우클릭해 **Antigravity Global Hook**을 켭니다(Python 불필요).
 
@@ -98,11 +99,11 @@
 | 창 이동 / 크기 조절 | <kbd>Shift</kbd> + <kbd>드래그</kbd> 또는 <kbd>Alt</kbd> + <kbd>드래그</kbd> / HUD **창 이동/크기** (또는 트레이 **창 이동/크기 잠금 해제**) |
 | 단축키 | <kbd>H</kbd> HUD 열기/닫기, <kbd>1</kbd>-<kbd>9</kbd> 상태 미리보기, <kbd>Esc</kbd> 이동·팬 잠금 |
 
-우측 상단 톱니(`⚙`)나 시스템 트레이 메뉴에서 캐릭터(`Mecha-Shark` / `Quasar`), 언어(`EN` / `한국어`), HUD 테마(`라이트` / `다크`), 스킨, 카메라 구도, 효과음, FPS 제한, 주변광 림 라이팅, 사운드 반응, 모든 가상 데스크톱 표시 여부를 바꿀 수 있습니다.
+우측 상단 톱니(`⚙`)나 시스템 트레이 메뉴에서 캐릭터(`Mecha-Shark` / `Quasar`), 언어(`EN` / `한국어`), HUD 테마(`라이트` / `다크`), 스킨, 카메라 구도, 효과음, FPS 제한, 화면 빛 반사, 사운드 연동, 업데이트 확인, 모든 가상 데스크톱 표시 여부를 바꿀 수 있습니다.
 
 ## 커스텀 스킨
 
-1. 트레이 아이콘 우클릭 > **Character Variant** > **Open Skins Folder...** (`%APPDATA%\AgentCompanion\skins\` 또는 포터블 `.exe` 옆 `./skins/`, 기존 `%APPDATA%\MechaSharkCompanion\skins\`도 자동 인식).
+1. 트레이 아이콘 우클릭 > **Character Variant** > **Open Skins Folder...** (`%APPDATA%\AgentCompanion\skins\` 또는 포터블 `.exe` 옆 `./skins/`).
 2. 대상 캐릭터 캔버스 크기에 맞춘 투명 RGBA PNG 폴더를 넣습니다 (Mecha-Shark `1752x2336`, Quasar `1784x2240`; 예: `skins/my-skin/torso_base.png`, 선택 `skin.json`: `{"label": "my-skin", "character": "mecha_shark"}`).
 3. 실행 중인 앱이 파일 변경을 감지해 바로 반영하며, HUD 새로고침 버튼이나 트레이 **Reload Skins**로 수동 새로고침도 가능합니다.
 
@@ -151,7 +152,7 @@
 </details>
 
 <details>
-<summary><b>소스에서 빌드 및 구버전 Native 빌드</b></summary>
+<summary><b>소스에서 빌드</b></summary>
 
 ### 필수 환경
 Windows 10/11, Visual Studio C++ Build Tools, Rust (stable MSVC), Node.js 20+.
@@ -159,7 +160,7 @@ Windows 10/11, Visual Studio C++ Build Tools, Rust (stable MSVC), Node.js 20+.
 빌드 전 실행 중인 `Agent-Companion.exe` (또는 `agent-companion.exe`) 프로세스를 먼저 종료해 주세요. 실행 중이면 Windows 파일 잠금 때문에 링크 단계에서 덮어쓰기가 실패할 수 있습니다.
 
 ```powershell
-# Tauri v2 (주력 빌드, WebView2 + NSIS/MSI 설치 파일)
+# Tauri v2 (WebView2 + NSIS/MSI 설치 파일)
 npm install
 npm run build
 ```
@@ -169,14 +170,6 @@ npm run build
 ```powershell
 python -X utf8 bridge/server.py --port 8765
 # http://127.0.0.1:8765/viewer/
-```
-
-### 구버전 실험 빌드 (순수 Rust `wgpu` / DirectX 12)
-**v1.2.2 기준 동결** (`Agent-Companion-windows-x64-native-experimental.zip`). v1.3.0 이후의 주변광 림 라이팅, 사운드 반응, 멀티 캐릭터 기능은 포함되어 있지 않습니다.
-
-```powershell
-node scripts/stage_frontend.mjs
-cargo build --release --manifest-path native/Cargo.toml
 ```
 
 </details>

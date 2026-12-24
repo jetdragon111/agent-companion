@@ -1524,10 +1524,8 @@ def _skin_roots() -> list[str]:
     appdata = os.environ.get("APPDATA")
     if appdata:
         roots.append(os.path.join(appdata, "AgentCompanion", "skins"))
-        roots.append(os.path.join(appdata, "MechaSharkCompanion", "skins"))
     else:
         roots.append(os.path.join(os.path.expanduser("~"), ".agent-companion", "skins"))
-        roots.append(os.path.join(os.path.expanduser("~"), ".mecha-shark-companion", "skins"))
     return roots
 
 
@@ -1537,27 +1535,18 @@ def _is_safe_skin_id(s: str) -> bool:
 
 def _read_active_skin() -> str | None:
     appdata = os.environ.get("APPDATA")
-    bases = (
-        [
-            os.path.join(appdata, "AgentCompanion", "skins"),
-            os.path.join(appdata, "MechaSharkCompanion", "skins"),
-        ]
+    base = (
+        os.path.join(appdata, "AgentCompanion", "skins")
         if appdata
-        else [
-            os.path.join(os.path.expanduser("~"), ".agent-companion", "skins"),
-            os.path.join(os.path.expanduser("~"), ".mecha-shark-companion", "skins"),
-        ]
+        else os.path.join(os.path.expanduser("~"), ".agent-companion", "skins")
     )
-    for base in bases:
-        marker = os.path.join(base, ".active")
-        try:
-            with open(marker, "r", encoding="utf-8") as f:
-                val = f.read().strip().lower()
-            if _is_safe_skin_id(val):
-                return val
-        except OSError:
-            continue
-    return None
+    marker = os.path.join(base, ".active")
+    try:
+        with open(marker, "r", encoding="utf-8") as f:
+            val = f.read().strip().lower()
+        return val if _is_safe_skin_id(val) else None
+    except OSError:
+        return None
 
 
 def discover_external_skins() -> list[dict]:

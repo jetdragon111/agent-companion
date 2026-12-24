@@ -77,12 +77,13 @@
 - **Touch Interaction & Agent Sync**: Pet or poke the character directly on your desktop, or connect to Antigravity to reflect 9 live agent states (`idle`, `drowsy`, `sleeping`, `thinking`, `working`, `waiting`, `responding`, `done`, `error`).
 - **Low Resource Usage**: Uses around 220 MB RAM during normal use, scales frame rate down when idle, and pauses rendering when hidden or on another virtual desktop.
 - **Click-Through Overlay**: Clicks outside the character silhouette pass directly through to windows underneath.
-- **Ambient Rim & Audio Reactive**: Optional screen-edge rim lighting and system audio beat/speech reaction (audio reactive is off by default).
+- **Screen Rim Light & Audio Reactive**: Optional desktop-edge color reflection and system audio beat/speech reactivity (audio reactive is off by default).
 - **Custom Skins**: Swap character layer PNGs at runtime without rebuilding the app.
+- **Update Notifications**: Non-intrusive read-only check against GitHub Releases notifies you when a new version is available and opens the release page on click (never downloads or runs binaries automatically).
 
 ## Getting Started
 
-1. Download **`Agent-Companion-windows-x64-recommended.zip`** from [Releases](../../releases/latest).
+1. Download **`Agent-Companion-windows-x64.zip`** from [Releases](../../releases/latest).
 2. Extract the zip and run **`Agent-Companion.exe`**.
 3. To sync with Antigravity, right-click the system tray icon and enable **Antigravity Global Hook** (no Python required).
 
@@ -98,11 +99,11 @@ Because this is an unsigned open-source build, Windows SmartScreen may warn on f
 | Move / resize window | <kbd>Shift</kbd> + <kbd>Drag</kbd> or <kbd>Alt</kbd> + <kbd>Drag</kbd>; toggle HUD **Move / Resize Window** (or tray **Unlock Move & Resize**) |
 | Shortcuts | <kbd>H</kbd> toggle HUD, <kbd>1</kbd>-<kbd>9</kbd> preview states, <kbd>Esc</kbd> lock move/pan |
 
-Open the HUD gear menu (`⚙`) or right-click the system tray icon to switch characters (`Mecha-Shark` / `Quasar`), language (`EN` / `한국어`), HUD theme (`Light` / `Dark`), skins, camera presets, SFX, FPS cap, ambient rim lighting, audio reactivity, and virtual desktop visibility.
+Open the HUD gear menu (`⚙`) or right-click the system tray icon to switch characters (`Mecha-Shark` / `Quasar`), language (`EN` / `한국어`), HUD theme (`Light` / `Dark`), skins, camera presets, SFX, FPS cap, screen rim light, audio reactivity, update checks, and virtual desktop visibility.
 
 ## Custom Skins
 
-1. Right-click the tray icon > **Character Variant** > **Open Skins Folder...** (`%APPDATA%\AgentCompanion\skins\`, or `./skins/` next to a portable `.exe`; legacy `%APPDATA%\MechaSharkCompanion\skins\` is also detected automatically).
+1. Right-click the tray icon > **Character Variant** > **Open Skins Folder...** (`%APPDATA%\AgentCompanion\skins\`, or `./skins/` next to a portable `.exe`).
 2. Add a folder containing transparent RGBA PNGs aligned to the target canvas (`1752x2336` for Mecha-Shark, `1784x2240` for Quasar; for example `skins/my-skin/torso_base.png` and an optional `skin.json` such as `{"label": "my-skin", "character": "mecha_shark"}`).
 3. New or updated files reload automatically, or you can refresh manually from the HUD or tray (**Reload Skins**).
 
@@ -151,7 +152,7 @@ Requests are restricted to local origins (`127.0.0.1`, `localhost`, `tauri.local
 </details>
 
 <details>
-<summary><b>Build from Source &amp; Legacy Native Build</b></summary>
+<summary><b>Build from Source</b></summary>
 
 ### Prerequisites
 Windows 10/11, Visual Studio C++ Build Tools, Rust (stable MSVC), Node.js 20+.
@@ -159,7 +160,7 @@ Windows 10/11, Visual Studio C++ Build Tools, Rust (stable MSVC), Node.js 20+.
 Close any running `Agent-Companion.exe` (or `agent-companion.exe`) instance before rebuilding so Windows does not lock the binary during linking.
 
 ```powershell
-# Tauri v2 (Primary build, WebView2 + NSIS/MSI installers)
+# Tauri v2 (WebView2 + NSIS/MSI installers)
 npm install
 npm run build
 ```
@@ -169,14 +170,6 @@ Browser-only dev server (Python 3):
 ```powershell
 python -X utf8 bridge/server.py --port 8765
 # Open http://127.0.0.1:8765/viewer/
-```
-
-### Legacy Experimental Build (Pure-Rust `wgpu` / DirectX 12)
-Frozen at **v1.2.2** (`Agent-Companion-windows-x64-native-experimental.zip`). Does not include v1.3.0+ ambient rim lighting, audio reactivity, or multi-character support.
-
-```powershell
-node scripts/stage_frontend.mjs
-cargo build --release --manifest-path native/Cargo.toml
 ```
 
 </details>

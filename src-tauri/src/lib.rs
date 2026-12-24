@@ -4,6 +4,7 @@ mod bridge;
 pub mod hook;
 mod skins;
 mod uia_watcher;
+mod updater;
 
 use bridge::{
     spawn_http_bridge, spawn_transcript_watcher, StateHub, WidgetStateSnapshot, STATE_DROWSY,
@@ -146,12 +147,14 @@ struct AppState {
     worker_wake: Arc<WakeSignal>,
     allow_exit: Arc<AtomicBool>,
     last_skins_fp: Arc<Mutex<String>>,
+    latest_update: Arc<Mutex<Option<updater::UpdateCheckResult>>>,
     move_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     all_desktops_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     ambient_rim_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     audio_reactive_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     autostart_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     hook_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    update_item: Mutex<Option<MenuItem<tauri::Wry>>>,
     variant_submenu: Mutex<Option<Submenu<tauri::Wry>>>,
     variant_menu_items: Mutex<HashMap<String, MenuItem<tauri::Wry>>>,
 }
@@ -211,10 +214,6 @@ fn app_data_dir() -> Option<std::path::PathBuf> {
     skins::user_skins_dir().and_then(|d| d.parent().map(|p| p.to_path_buf()))
 }
 
-fn legacy_app_data_dir() -> Option<std::path::PathBuf> {
-    skins::legacy_user_skins_dir().and_then(|d| d.parent().map(|p| p.to_path_buf()))
-}
-
 fn sanitize_char_id(raw: &str) -> String {
     let trimmed = raw.trim().to_ascii_lowercase();
     if !trimmed.is_empty()
@@ -245,56 +244,7 @@ fn load_persisted_settings() -> PersistedSettings {
             return parsed;
         }
     }
-
-    // One-time transparent migration from legacy `%APPDATA%/MechaSharkCompanion/settings.json`
-    if let Some(legacy_dir) = legacy_app_data_dir() {
-        let legacy_json = legacy_dir.join("settings.json");
-        if let Ok(raw) = std::fs::read_to_string(&legacy_json) {
-            if let Ok(mut parsed) = serde_json::from_str::<PersistedSettings>(&raw) {
-                parsed.lang = if parsed.lang.eq_ignore_ascii_case("ko") {
-                    "ko".to_string()
-                } else {
-                    "en".to_string()
-                };
-                parsed.character = sanitize_char_id(&parsed.character);
-                save_persisted_settings(&parsed);
-                return parsed;
-            }
-        }
-    }
-
-    // One-time transparent migration from legacy individual `.txt` pref files
-    let pref_dir = legacy_app_data_dir().filter(|d| d.exists()).unwrap_or(dir);
-    let mut s = PersistedSettings::default();
-    let mut migrated = false;
-    if let Ok(raw) = std::fs::read_to_string(pref_dir.join("all_desktops.txt")) {
-        s.all_desktops = matches!(raw.trim(), "1" | "true" | "yes");
-        migrated = true;
-    }
-    if let Ok(raw) = std::fs::read_to_string(pref_dir.join("lang.txt")) {
-        if raw.trim().eq_ignore_ascii_case("ko") {
-            s.lang = "ko".to_string();
-        }
-        migrated = true;
-    }
-    if let Ok(raw) = std::fs::read_to_string(pref_dir.join("ambient_rim.txt")) {
-        if !raw.trim().is_empty() {
-            s.ambient_rim = !matches!(raw.trim(), "0" | "false" | "no");
-        }
-        migrated = true;
-    }
-    if let Ok(raw) = std::fs::read_to_string(pref_dir.join("audio_reactive.txt")) {
-        s.audio_reactive = matches!(raw.trim(), "1" | "true" | "yes");
-        migrated = true;
-    }
-    if let Ok(raw) = std::fs::read_to_string(pref_dir.join("character.txt")) {
-        s.character = sanitize_char_id(&raw);
-        migrated = true;
-    }
-    if migrated {
-        save_persisted_settings(&s);
-    }
-    s
+    PersistedSettings::default()
 }
 
 fn save_persisted_settings(settings: &PersistedSettings) {
@@ -597,6 +547,70 @@ fn quit_app(app: AppHandle, state: State<'_, AppState>) {
     app.exit(0);
 }
 
+fn record_and_broadcast_update(app: &AppHandle, res: &updater::UpdateCheckResult, notify_toast: bool) {
+    let st = app.state::<AppState>();
+    if res.status != "error" {
+        if let Ok(mut g) = st.latest_update.lock() {
+            *g = Some(res.clone());
+        }
+    }
+    if res.status == "available" {
+        if let Some(ver) = res.latest_version.as_deref() {
+            if let Ok(g) = st.update_item.lock() {
+                if let Some(item) = g.as_ref() {
+                    let _ = item.set_text(format!("Update Available ({ver})"));
+                }
+            }
+        }
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.emit(
+                "agy:update",
+                json!({
+                    "status": res.status,
+                    "currentVersion": res.current_version,
+                    "latestVersion": res.latest_version,
+                    "releaseUrl": res.release_url,
+                    "notifyToast": notify_toast
+                }),
+            );
+        }
+    }
+}
+
+#[tauri::command]
+async fn check_for_updates(app: AppHandle) -> updater::UpdateCheckResult {
+    let res = tokio::task::spawn_blocking(updater::check_latest_release)
+        .await
+        .unwrap_or_else(|_| updater::UpdateCheckResult {
+            status: "error".to_string(),
+            current_version: updater::current_app_version(),
+            latest_version: None,
+            release_url: updater::RELEASES_LATEST_URL.to_string(),
+        });
+    record_and_broadcast_update(&app, &res, true);
+    res
+}
+
+#[tauri::command]
+fn get_update_status(state: State<'_, AppState>) -> updater::UpdateCheckResult {
+    if let Ok(g) = state.latest_update.lock() {
+        if let Some(cached) = g.as_ref() {
+            return cached.clone();
+        }
+    }
+    updater::UpdateCheckResult {
+        status: "unknown".to_string(),
+        current_version: updater::current_app_version(),
+        latest_version: None,
+        release_url: updater::RELEASES_LATEST_URL.to_string(),
+    }
+}
+
+#[tauri::command]
+fn open_release_page(url: Option<String>) -> Result<(), String> {
+    updater::open_release_url(url.as_deref())
+}
+
 #[tauri::command]
 fn log_frontend_event(kind: String, detail: String) {
     let k: String = kind.chars().take(40).collect();
@@ -833,7 +847,6 @@ fn is_autostart_enabled() -> bool {
         return false;
     };
     run.get_value::<String, _>("AgentCompanion").is_ok()
-        || run.get_value::<String, _>("MechaSharkCompanion").is_ok()
 }
 
 #[cfg(windows)]
@@ -849,11 +862,9 @@ fn set_autostart_enabled(enable: bool) -> Result<String, String> {
         let val = format!("\"{}\"", exe.to_string_lossy());
         run.set_value("AgentCompanion", &val)
             .map_err(|e| e.to_string())?;
-        let _ = run.delete_value("MechaSharkCompanion");
         Ok("enabled".to_string())
     } else {
         let _ = run.delete_value("AgentCompanion");
-        let _ = run.delete_value("MechaSharkCompanion");
         Ok("disabled".to_string())
     }
 }
@@ -1120,12 +1131,14 @@ pub fn run() {
             worker_wake: Arc::clone(&worker_wake),
             allow_exit: Arc::clone(&allow_exit),
             last_skins_fp,
+            latest_update: Arc::new(Mutex::new(None)),
             move_item: Mutex::new(None),
             all_desktops_item: Mutex::new(None),
             ambient_rim_item: Mutex::new(None),
             audio_reactive_item: Mutex::new(None),
             autostart_item: Mutex::new(None),
             hook_item: Mutex::new(None),
+            update_item: Mutex::new(None),
             variant_submenu: Mutex::new(None),
             variant_menu_items: Mutex::new(HashMap::new()),
         })
@@ -1170,6 +1183,9 @@ pub fn run() {
             get_settings,
             set_ambient_rim,
             set_audio_reactive,
+            check_for_updates,
+            get_update_status,
+            open_release_page,
             log_frontend_event,
             quit_app
         ])
@@ -1321,6 +1337,13 @@ pub fn run() {
                 hook::is_global_hook_installed(),
                 None::<&str>,
             )?;
+            let update_item = MenuItem::with_id(
+                app,
+                "check_updates",
+                "Check for Updates...",
+                true,
+                None::<&str>,
+            )?;
 
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
@@ -1343,6 +1366,9 @@ pub fn run() {
                 }
                 if let Ok(mut g) = st.hook_item.lock() {
                     *g = Some(hook_item.clone());
+                }
+                if let Ok(mut g) = st.update_item.lock() {
+                    *g = Some(update_item.clone());
                 }
                 if let Ok(mut g) = st.variant_submenu.lock() {
                     *g = Some(sub_variant.clone());
@@ -1375,6 +1401,7 @@ pub fn run() {
                     &sep2,
                     &autostart_item,
                     &hook_item,
+                    &update_item,
                     &sep3,
                     &quit,
                 ],
@@ -1578,6 +1605,60 @@ pub fn run() {
                             }
                             emit_tray_cmd(app, json!({"type": "notify", "text": msg}));
                         }
+                        "check_updates" => {
+                            let cached_url = app
+                                .state::<AppState>()
+                                .latest_update
+                                .lock()
+                                .ok()
+                                .and_then(|g| {
+                                    g.as_ref()
+                                        .filter(|r| r.status == "available")
+                                        .map(|r| r.release_url.clone())
+                                });
+                            if let Some(url) = cached_url {
+                                let _ = updater::open_release_url(Some(&url));
+                            } else {
+                                let handle = app.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    let res = tokio::task::spawn_blocking(
+                                        updater::check_latest_release,
+                                    )
+                                    .await
+                                    .unwrap_or_else(|_| updater::UpdateCheckResult {
+                                        status: "error".to_string(),
+                                        current_version: updater::current_app_version(),
+                                        latest_version: None,
+                                        release_url: updater::RELEASES_LATEST_URL.to_string(),
+                                    });
+                                    record_and_broadcast_update(&handle, &res, true);
+                                    if res.status != "available" {
+                                        let is_ko = handle
+                                            .state::<AppState>()
+                                            .lang_ko
+                                            .load(Ordering::Relaxed);
+                                        let text = match (is_ko, res.status.as_str()) {
+                                            (true, "up_to_date") => format!(
+                                                "현재 최신 버전(v{})을 사용 중입니다.",
+                                                res.current_version
+                                            ),
+                                            (false, "up_to_date") => format!(
+                                                "You are on the latest version (v{}).",
+                                                res.current_version
+                                            ),
+                                            (true, _) => {
+                                                "업데이트를 확인하지 못했습니다.".to_string()
+                                            }
+                                            (false, _) => "Could not check for updates.".to_string(),
+                                        };
+                                        emit_tray_cmd(
+                                            &handle,
+                                            json!({ "type": "notify", "text": text }),
+                                        );
+                                    }
+                                });
+                            }
+                        }
                         "quit" => {
                             app.state::<AppState>().allow_exit.store(true, Ordering::SeqCst);
                             append_app_log("lifecycle.log", "QUIT requested via Tray menu");
@@ -1610,7 +1691,18 @@ pub fn run() {
                 audio_visible_worker,
                 audio_wake_worker,
             );
-            spawn_skins_watcher(app_handle, watcher_skins_fp);
+            spawn_skins_watcher(app_handle.clone(), watcher_skins_fp);
+
+            // 5. Silent non-blocking startup update check (read-only GitHub Releases tag lookup)
+            let upd_handle = app_handle;
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(3500)).await;
+                if let Ok(res) = tokio::task::spawn_blocking(updater::check_latest_release).await {
+                    if res.status == "available" {
+                        record_and_broadcast_update(&upd_handle, &res, true);
+                    }
+                }
+            });
 
             Ok(())
         })

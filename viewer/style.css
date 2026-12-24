@@ -254,6 +254,55 @@ body.hud-hidden .bubble-stack {
   color: var(--text-secondary);
 }
 
+.speech-bubble.update-style {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px 9px 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  border-left-color: var(--accent-active);
+}
+
+.speech-bubble.update-style:hover {
+  background: var(--surface-elevated);
+  border-color: var(--accent-active);
+}
+
+.speech-bubble.update-style .update-link-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--accent-active);
+}
+
+.speech-bubble.update-style .update-dismiss-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.speech-bubble.update-style .update-dismiss-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.speech-bubble.update-style .update-dismiss-btn svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+
 /* HUD Toggle Button (Floating Gear) */
 .hud-toggle {
   position: fixed;
@@ -967,6 +1016,73 @@ details.acc-item[open] > summary.acc-head .acc-chevron {
   color: var(--text-secondary);
   text-align: right;
   font-size: 12px;
+}
+
+/* Update Check Row Button (100% opaque surface_card; highlights solid accent when update found) */
+.update-row-btn {
+  appearance: none;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-control);
+  background: var(--surface-card);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+
+.update-row-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.update-row-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.update-row-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.update-row-left svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.update-row-ver {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.update-row-btn.update-available {
+  background: var(--accent-active);
+  border-color: var(--accent-active);
+  color: #ffffff;
+}
+
+.update-row-btn.update-available:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.update-row-btn.update-available .update-row-ver {
+  color: rgba(255, 255, 255, 0.92);
 }
 
 /* Pinned Footer */

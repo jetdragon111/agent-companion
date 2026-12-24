@@ -1,5 +1,5 @@
 {
-  "version": "1.4.1",
+  "version": "1.4.2",
   "character": "mecha_shark",
   "defaultVariant": "standard",
   "variants": {
@@ -14,9 +14,18 @@
   },
   "rigConfig": {
     "sockets": {
-      "shoulderLeft": [1226, 631],
-      "shoulderRight": [526, 631],
-      "neck": [876, 480]
+      "shoulderLeft": [
+        1226,
+        631
+      ],
+      "shoulderRight": [
+        526,
+        631
+      ],
+      "neck": [
+        876,
+        480
+      ]
     },
     "eyelidSlidePx": -32.0,
     "jawDropPx": {
@@ -26,37 +35,75 @@
     "irisTravelPx": {
       "x": 14.0,
       "y": 9.0,
-      "clampX": [-13.0, 13.0],
-      "clampY": [-7.0, 9.0]
+      "clampX": [
+        -13.0,
+        13.0
+      ],
+      "clampY": [
+        -7.0,
+        9.0
+      ]
     },
     "yawForeshorten": {
       "scleraParallax": 0.12,
-      "scleraShrink": 0.020,
+      "scleraShrink": 0.02,
       "scleraExpand": 0.015,
       "scleraFarParallaxDamp": 0.095,
       "irisShrink": 0.095,
-      "irisExpand": 0.020,
+      "irisExpand": 0.02,
       "browParallax": 0.38,
       "browShrink": 0.105,
-      "browExpand": 0.030,
+      "browExpand": 0.03,
       "browFarParallaxDamp": 0.09
     },
     "blush": {
-      "rightCenter": [784.0, 298.0],
-      "leftCenter": [968.0, 298.0],
-      "radius": [40.0, 21.0],
-      "mouthFadeY": [324.0, 304.0]
+      "rightCenter": [
+        784.0,
+        298.0
+      ],
+      "leftCenter": [
+        968.0,
+        298.0
+      ],
+      "radius": [
+        40.0,
+        21.0
+      ],
+      "mouthFadeY": [
+        324.0,
+        304.0
+      ]
     },
     "softMuscle": {
-      "lumRange": [78.0, 108.0],
-      "coolSteelRange": [8.0, 14.0],
-      "pureInkRange": [14.0, 26.0],
+      "lumRange": [
+        78.0,
+        108.0
+      ],
+      "coolSteelRange": [
+        8.0,
+        14.0
+      ],
+      "pureInkRange": [
+        14.0,
+        26.0
+      ],
       "threshold": 0.44,
       "bounds": {
-        "legs_base": { "maxNormY": 0.765 },
-        "arm_left": { "minNormY": 0.285, "maxNormY": 0.475 },
-        "arm_right": { "minNormY": 0.285, "maxNormY": 0.475 },
-        "neck_collar": { "minPxX": 730, "maxPxX": 1022 }
+        "legs_base": {
+          "maxNormY": 0.765
+        },
+        "arm_left": {
+          "minNormY": 0.285,
+          "maxNormY": 0.475
+        },
+        "arm_right": {
+          "minNormY": 0.285,
+          "maxNormY": 0.475
+        },
+        "neck_collar": {
+          "minPxX": 730,
+          "maxPxX": 1022
+        }
       }
     },
     "hitZoneSplits": {
@@ -67,29 +114,145 @@
       "legsThighsNormY": 0.765
     },
     "zoneCenters": {
-      "neck": [0.50, 0.21],
-      "chest": [0.50, 0.31],
-      "chestLeft": [0.61, 0.305],
-      "chestRight": [0.39, 0.305],
-      "abs": [0.50, 0.47],
-      "pelvis": [0.50, 0.62],
-      "thighs": [0.50, 0.69],
-      "thighLeft": [0.59, 0.695],
-      "thighRight": [0.41, 0.695],
-      "arm_left": [0.78, 0.37],
-      "arm_right": [0.22, 0.37]
+      "neck": [
+        0.5,
+        0.21
+      ],
+      "chest": [
+        0.5,
+        0.31
+      ],
+      "chestLeft": [
+        0.61,
+        0.305
+      ],
+      "chestRight": [
+        0.39,
+        0.305
+      ],
+      "abs": [
+        0.5,
+        0.47
+      ],
+      "pelvis": [
+        0.5,
+        0.62
+      ],
+      "thighs": [
+        0.5,
+        0.69
+      ],
+      "thighLeft": [
+        0.59,
+        0.695
+      ],
+      "thighRight": [
+        0.41,
+        0.695
+      ],
+      "arm_left": [
+        0.78,
+        0.37
+      ],
+      "arm_right": [
+        0.22,
+        0.37
+      ]
     },
     "vfx": {
-      "headCrownVents": [[876, 148], [785, 178], [967, 178]],
-      "neckVents": [[736, 310], [1016, 310], [706, 392], [1046, 392]],
-      "shoulderVents": [[590, 445], [1162, 445]],
-      "serratusVents": [[548, 945], [1204, 945]],
-      "hipJointVents": [[658, 1410], [1094, 1410]],
-      "mouthVents": [[876, 358], [828, 354], [924, 354]],
-      "doneAura": [876, 760, 740, 1020],
-      "happySparkleAnchor": [876, 175],
+      "headCrownVents": [
+        [
+          876,
+          148
+        ],
+        [
+          785,
+          178
+        ],
+        [
+          967,
+          178
+        ]
+      ],
+      "neckVents": [
+        [
+          736,
+          310
+        ],
+        [
+          1016,
+          310
+        ],
+        [
+          706,
+          392
+        ],
+        [
+          1046,
+          392
+        ]
+      ],
+      "shoulderVents": [
+        [
+          590,
+          445
+        ],
+        [
+          1162,
+          445
+        ]
+      ],
+      "serratusVents": [
+        [
+          548,
+          945
+        ],
+        [
+          1204,
+          945
+        ]
+      ],
+      "hipJointVents": [
+        [
+          658,
+          1410
+        ],
+        [
+          1094,
+          1410
+        ]
+      ],
+      "mouthVents": [
+        [
+          876,
+          358
+        ],
+        [
+          828,
+          354
+        ],
+        [
+          924,
+          354
+        ]
+      ],
+      "doneAura": [
+        876,
+        760,
+        740,
+        1020
+      ],
+      "happySparkleAnchor": [
+        876,
+        175
+      ],
       "workingDataCenterX": 876,
-      "sleepWispRect": [940, 1060, 120, 185]
+      "sleepWispRect": [
+        940,
+        1060,
+        120,
+        185
+      ]
     }
   },
   "cameraPresets": {
@@ -115,7 +278,11 @@
   "states": {
     "idle": {
       "label": "Idle",
-      "eyeColor": [0.17, 0.90, 1.0],
+      "eyeColor": [
+        0.17,
+        0.9,
+        1.0
+      ],
       "eyeIntensity": 1.15,
       "eyePulseSpeed": 1.4,
       "eyePulseAmp": 0.08,
@@ -125,19 +292,23 @@
       "browOffsetY": 0.0,
       "jawTarget": 0.0,
       "tailWagSpeed": 0.24,
-      "tailWagAmp": 0.90,
+      "tailWagAmp": 0.9,
       "headTiltBias": 0.0
     },
     "drowsy": {
       "label": "Drowsy",
-      "eyeColor": [0.20, 0.78, 0.96],
+      "eyeColor": [
+        0.2,
+        0.78,
+        0.96
+      ],
       "eyeIntensity": 0.95,
       "eyePulseSpeed": 0.75,
       "eyePulseAmp": 0.08,
       "breathSpeed": 0.28,
       "breathAmp": 1.14,
       "browAngle": -0.08,
-      "browOffsetY": 0.0010,
+      "browOffsetY": 0.001,
       "jawTarget": 0.02,
       "tailWagSpeed": 0.14,
       "tailWagAmp": 0.42,
@@ -145,13 +316,17 @@
     },
     "sleeping": {
       "label": "Sleeping",
-      "eyeColor": [0.22, 0.64, 0.96],
+      "eyeColor": [
+        0.22,
+        0.64,
+        0.96
+      ],
       "eyeIntensity": 0.85,
       "eyePulseSpeed": 0.45,
       "eyePulseAmp": 0.08,
       "breathSpeed": 0.21,
       "breathAmp": 1.24,
-      "browAngle": -0.10,
+      "browAngle": -0.1,
       "browOffsetY": 0.0014,
       "jawTarget": 0.04,
       "tailWagSpeed": 0.08,
@@ -160,7 +335,11 @@
     },
     "thinking": {
       "label": "Thinking",
-      "eyeColor": [0.56, 0.36, 1.0],
+      "eyeColor": [
+        0.56,
+        0.36,
+        1.0
+      ],
       "eyeIntensity": 1.32,
       "eyePulseSpeed": 1.8,
       "eyePulseAmp": 0.26,
@@ -175,7 +354,11 @@
     },
     "working": {
       "label": "Working",
-      "eyeColor": [1.0, 0.69, 0.13],
+      "eyeColor": [
+        1.0,
+        0.69,
+        0.13
+      ],
       "eyeIntensity": 1.55,
       "eyePulseSpeed": 4.2,
       "eyePulseAmp": 0.15,
@@ -190,7 +373,11 @@
     },
     "waiting": {
       "label": "Waiting",
-      "eyeColor": [1.0, 0.90, 0.42],
+      "eyeColor": [
+        1.0,
+        0.9,
+        0.42
+      ],
       "eyeIntensity": 1.32,
       "eyePulseSpeed": 1.4,
       "eyePulseAmp": 0.08,
@@ -205,7 +392,11 @@
     },
     "responding": {
       "label": "Responding",
-      "eyeColor": [0.46, 0.97, 1.0],
+      "eyeColor": [
+        0.46,
+        0.97,
+        1.0
+      ],
       "eyeIntensity": 1.45,
       "eyePulseSpeed": 3.0,
       "eyePulseAmp": 0.12,
@@ -220,7 +411,11 @@
     },
     "done": {
       "label": "Done",
-      "eyeColor": [0.18, 1.0, 0.48],
+      "eyeColor": [
+        0.18,
+        1.0,
+        0.48
+      ],
       "eyeIntensity": 1.38,
       "eyePulseSpeed": 0.0,
       "eyePulseAmp": 0.0,
@@ -235,15 +430,19 @@
     },
     "error": {
       "label": "Error",
-      "eyeColor": [1.0, 0.08, 0.03],
-      "eyeIntensity": 1.80,
+      "eyeColor": [
+        1.0,
+        0.08,
+        0.03
+      ],
+      "eyeIntensity": 1.8,
       "eyePulseSpeed": 5.8,
-      "eyePulseAmp": 0.30,
-      "breathSpeed": 0.50,
-      "breathAmp": 0.90,
-      "browAngle": 0.60,
+      "eyePulseAmp": 0.3,
+      "breathSpeed": 0.5,
+      "breathAmp": 0.9,
+      "browAngle": 0.6,
       "browOffsetY": 0.0024,
-      "jawTarget": 0.30,
+      "jawTarget": 0.3,
       "tailWagSpeed": 0.16,
       "tailWagAmp": 0.32,
       "headTiltBias": 0.035
@@ -255,103 +454,256 @@
       "file": "layers/tail_back.png",
       "parent": "legs_base",
       "z": 10,
-      "pivot": [0.5000, 0.6336],
-      "bbox": [733, 1257, 1704, 2073],
-      "mesh": { "cols": 8, "rows": 6, "mode": "tail_bend" },
-      "physics": { "stiffness": 22.0, "damping": 3.4, "mass": 1.2 }
+      "pivot": [
+        0.5,
+        0.6336
+      ],
+      "bbox": [
+        733,
+        1257,
+        1704,
+        2073
+      ],
+      "mesh": {
+        "cols": 8,
+        "rows": 6,
+        "mode": "tail_bend"
+      },
+      "physics": {
+        "stiffness": 22.0,
+        "damping": 3.4,
+        "mass": 1.2
+      }
     },
     {
       "id": "legs_base",
       "file": "layers/legs_base.png",
       "parent": null,
       "z": 20,
-      "pivot": [0.5000, 0.9803],
-      "bbox": [296, 1063, 1456, 2314],
-      "mesh": { "cols": 8, "rows": 12, "mode": "legs_anchor", "softMuscle": true }
+      "pivot": [
+        0.5,
+        0.9803
+      ],
+      "bbox": [
+        296,
+        1063,
+        1456,
+        2314
+      ],
+      "mesh": {
+        "cols": 8,
+        "rows": 12,
+        "mode": "legs_anchor",
+        "softMuscle": true
+      }
     },
     {
       "id": "torso_base",
       "file": "layers/torso_base.png",
       "parent": "legs_base",
       "z": 30,
-      "pivot": [0.5000, 0.6164],
-      "bbox": [370, 259, 1382, 1580],
-      "mesh": { "cols": 10, "rows": 14, "mode": "torso_breath", "softMuscle": true }
+      "pivot": [
+        0.5,
+        0.6164
+      ],
+      "bbox": [
+        370,
+        259,
+        1382,
+        1580
+      ],
+      "mesh": {
+        "cols": 10,
+        "rows": 14,
+        "mode": "torso_breath",
+        "softMuscle": true
+      }
     },
     {
       "id": "arm_left",
       "file": "layers/arm_left.png",
       "parent": "torso_base",
       "z": 40,
-      "pivot": [0.7000, 0.2700],
-      "bbox": [1176, 463, 1619, 1557],
-      "mesh": { "cols": 6, "rows": 10, "mode": "arm_pendulum", "softMuscle": true },
-      "physics": { "stiffness": 32.0, "damping": 5.2, "mass": 1.0 }
+      "pivot": [
+        0.7,
+        0.27
+      ],
+      "bbox": [
+        1176,
+        463,
+        1619,
+        1557
+      ],
+      "mesh": {
+        "cols": 6,
+        "rows": 10,
+        "mode": "arm_pendulum",
+        "softMuscle": true
+      },
+      "physics": {
+        "stiffness": 32.0,
+        "damping": 5.2,
+        "mass": 1.0
+      }
     },
     {
       "id": "arm_right",
       "file": "layers/arm_right.png",
       "parent": "torso_base",
       "z": 41,
-      "pivot": [0.3000, 0.2700],
-      "bbox": [132, 461, 577, 1558],
-      "mesh": { "cols": 6, "rows": 10, "mode": "arm_pendulum", "softMuscle": true },
-      "physics": { "stiffness": 32.0, "damping": 5.2, "mass": 1.0 }
+      "pivot": [
+        0.3,
+        0.27
+      ],
+      "bbox": [
+        132,
+        461,
+        577,
+        1558
+      ],
+      "mesh": {
+        "cols": 6,
+        "rows": 10,
+        "mode": "arm_pendulum",
+        "softMuscle": true
+      },
+      "physics": {
+        "stiffness": 32.0,
+        "damping": 5.2,
+        "mass": 1.0
+      }
     },
     {
       "id": "neck_collar",
       "file": "layers/neck_collar.png",
       "parent": "torso_base",
       "z": 50,
-      "pivot": [0.5000, 0.2269],
-      "bbox": [491, 233, 1257, 577],
-      "mesh": { "cols": 10, "rows": 8, "mode": "neck_soft", "softMuscle": true }
+      "pivot": [
+        0.5,
+        0.2269
+      ],
+      "bbox": [
+        491,
+        233,
+        1257,
+        577
+      ],
+      "mesh": {
+        "cols": 10,
+        "rows": 8,
+        "mode": "neck_soft",
+        "softMuscle": true
+      }
     },
     {
       "id": "dorsal_fin",
       "file": "layers/dorsal_fin.png",
       "parent": "head_base",
       "z": 60,
-      "pivot": [0.5000, 0.0749],
-      "bbox": [835, 40, 915, 221],
-      "mesh": { "cols": 2, "rows": 4, "mode": "rigid" },
-      "physics": { "stiffness": 65.0, "damping": 7.5, "mass": 0.7 }
+      "pivot": [
+        0.5,
+        0.0749
+      ],
+      "bbox": [
+        835,
+        40,
+        915,
+        221
+      ],
+      "mesh": {
+        "cols": 2,
+        "rows": 4,
+        "mode": "rigid"
+      },
+      "physics": {
+        "stiffness": 65.0,
+        "damping": 7.5,
+        "mass": 0.7
+      }
     },
     {
       "id": "mouth_inner",
       "file": "layers/mouth_inner.png",
       "parent": "head_base",
       "z": 70,
-      "pivot": [0.5000, 0.1490],
-      "bbox": [746, 294, 1006, 424],
-      "mesh": { "cols": 4, "rows": 4, "mode": "jaw_open" }
+      "pivot": [
+        0.5,
+        0.149
+      ],
+      "bbox": [
+        746,
+        294,
+        1006,
+        424
+      ],
+      "mesh": {
+        "cols": 4,
+        "rows": 4,
+        "mode": "jaw_open"
+      }
     },
     {
       "id": "jaw_lower",
       "file": "layers/jaw_lower.png",
       "parent": "head_base",
       "z": 80,
-      "pivot": [0.5000, 0.1348],
-      "bbox": [725, 250, 1027, 465],
-      "mesh": { "cols": 6, "rows": 6, "mode": "jaw_open" }
+      "pivot": [
+        0.5,
+        0.1348
+      ],
+      "bbox": [
+        725,
+        250,
+        1027,
+        465
+      ],
+      "mesh": {
+        "cols": 6,
+        "rows": 6,
+        "mode": "jaw_open"
+      }
     },
     {
       "id": "eye_sclera_l",
       "file": "layers/eye_sclera_l.png",
       "parent": "head_base",
       "z": 90,
-      "pivot": [0.5519, 0.1109],
-      "bbox": [939, 231, 995, 287],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
+      "pivot": [
+        0.5519,
+        0.1109
+      ],
+      "bbox": [
+        939,
+        231,
+        995,
+        287
+      ],
+      "mesh": {
+        "cols": 2,
+        "rows": 2,
+        "mode": "rigid"
+      }
     },
     {
       "id": "eye_sclera_r",
       "file": "layers/eye_sclera_r.png",
       "parent": "head_base",
       "z": 91,
-      "pivot": [0.4492, 0.1100],
-      "bbox": [760, 232, 814, 282],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
+      "pivot": [
+        0.4492,
+        0.11
+      ],
+      "bbox": [
+        760,
+        232,
+        814,
+        282
+      ],
+      "mesh": {
+        "cols": 2,
+        "rows": 2,
+        "mode": "rigid"
+      }
     },
     {
       "id": "eye_iris_l",
@@ -360,9 +712,21 @@
       "clipMask": "eye_sclera_l",
       "emissive": true,
       "z": 95,
-      "pivot": [0.5462, 0.1122],
-      "bbox": [946, 248, 969, 276],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
+      "pivot": [
+        0.5462,
+        0.1122
+      ],
+      "bbox": [
+        946,
+        248,
+        969,
+        276
+      ],
+      "mesh": {
+        "cols": 2,
+        "rows": 2,
+        "mode": "rigid"
+      }
     },
     {
       "id": "eye_iris_r",
@@ -371,9 +735,21 @@
       "clipMask": "eye_sclera_r",
       "emissive": true,
       "z": 96,
-      "pivot": [0.4532, 0.1122],
-      "bbox": [782, 247, 807, 276],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
+      "pivot": [
+        0.4532,
+        0.1122
+      ],
+      "bbox": [
+        782,
+        247,
+        807,
+        276
+      ],
+      "mesh": {
+        "cols": 2,
+        "rows": 2,
+        "mode": "rigid"
+      }
     },
     {
       "id": "eyelid_l",
@@ -381,9 +757,21 @@
       "parent": "eye_sclera_l",
       "clipMask": "eye_sclera_l",
       "z": 98,
-      "pivot": [0.5525, 0.0993],
-      "bbox": [941, 232, 995, 280],
-      "mesh": { "cols": 4, "rows": 4, "mode": "eyelid_curve" }
+      "pivot": [
+        0.5525,
+        0.0993
+      ],
+      "bbox": [
+        941,
+        232,
+        995,
+        280
+      ],
+      "mesh": {
+        "cols": 4,
+        "rows": 4,
+        "mode": "eyelid_curve"
+      }
     },
     {
       "id": "eyelid_r",
@@ -391,36 +779,84 @@
       "parent": "eye_sclera_r",
       "clipMask": "eye_sclera_r",
       "z": 99,
-      "pivot": [0.4486, 0.0993],
-      "bbox": [759, 232, 814, 281],
-      "mesh": { "cols": 4, "rows": 4, "mode": "eyelid_curve" }
+      "pivot": [
+        0.4486,
+        0.0993
+      ],
+      "bbox": [
+        759,
+        232,
+        814,
+        281
+      ],
+      "mesh": {
+        "cols": 4,
+        "rows": 4,
+        "mode": "eyelid_curve"
+      }
     },
     {
       "id": "head_base",
       "file": "layers/head_base.png",
       "parent": "neck_collar",
       "z": 100,
-      "pivot": [0.5000, 0.1648],
-      "bbox": [726, 153, 1025, 395],
-      "mesh": { "cols": 4, "rows": 4, "mode": "rigid" }
+      "pivot": [
+        0.5,
+        0.1648
+      ],
+      "bbox": [
+        726,
+        153,
+        1025,
+        395
+      ],
+      "mesh": {
+        "cols": 4,
+        "rows": 4,
+        "mode": "rigid"
+      }
     },
     {
       "id": "brow_l",
       "file": "layers/brow_l.png",
       "parent": "head_base",
       "z": 110,
-      "pivot": [0.5240, 0.1062],
-      "bbox": [903, 179, 1010, 266],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
+      "pivot": [
+        0.524,
+        0.1062
+      ],
+      "bbox": [
+        903,
+        179,
+        1010,
+        266
+      ],
+      "mesh": {
+        "cols": 2,
+        "rows": 2,
+        "mode": "rigid"
+      }
     },
     {
       "id": "brow_r",
       "file": "layers/brow_r.png",
       "parent": "head_base",
       "z": 111,
-      "pivot": [0.4760, 0.1062],
-      "bbox": [743, 177, 845, 268],
-      "mesh": { "cols": 2, "rows": 2, "mode": "rigid" }
+      "pivot": [
+        0.476,
+        0.1062
+      ],
+      "bbox": [
+        743,
+        177,
+        845,
+        268
+      ],
+      "mesh": {
+        "cols": 2,
+        "rows": 2,
+        "mode": "rigid"
+      }
     }
   ]
 }
