@@ -46,6 +46,9 @@ export const DESTRUCTION_TOOLS = Object.freeze(["hammer", "laser", "railgun", "s
 const MAX_BREACH_SITES = 16;
 const MAX_ARM_STAMPS = 64;
 const MASK_SCALE = 4;
+// R-channel split: 0..158 (0.00..0.62) = exterior armor breach; 159..255 (0.62..1.00) = internal charring/damage
+const EXT_BREACH_CAP = 0.62;
+const EXT_BREACH_CAP_BYTE = 158;
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
@@ -58,6 +61,28 @@ function clampByte(v) {
 function hash2(x, y, seed) {
   const n = Math.sin(x * 127.1 + y * 311.7 + seed * 74.7) * 43758.5453123;
   return n - Math.floor(n);
+}
+
+function valueNoise2D(x, y, seed) {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const xf = x - xi;
+  const yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf);
+  const v = yf * yf * (3 - 2 * yf);
+  const a = hash2(xi, yi, seed);
+  const b = hash2(xi + 1, yi, seed);
+  const c = hash2(xi, yi + 1, seed);
+  const d = hash2(xi + 1, yi + 1, seed);
+  return (a + (b - a) * u) + ((c + (d - c) * u) - (a + (b - a) * u)) * v;
+}
+
+function fbmNoise2D(x, y, seed) {
+  return (
+    valueNoise2D(x, y, seed) * 0.56 +
+    valueNoise2D(x * 2.13 + 7.1, y * 2.13 - 3.7, seed + 17.3) * 0.29 +
+    valueNoise2D(x * 4.37 - 5.3, y * 4.37 + 9.2, seed + 41.9) * 0.15
+  );
 }
 
 /**
@@ -425,6 +450,7 @@ export class DestructionController {
     const data = new Uint8Array(w * h * 4);
 
     const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -452,6 +478,7 @@ export class DestructionController {
   _uploadSurface(surf) {
     const gl = this.engine?.gl;
     if (!gl || !surf?.tex || !surf.data) return;
+    gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, surf.tex);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, surf.w, surf.h, gl.RGBA, gl.UNSIGNED_BYTE, surf.data);
@@ -550,28 +577,38 @@ export class DestructionController {
   }
 
   /**
-   * Stamp an angular jagged breach, scorch halo, and optional thermal rim onto a damage surface.
+   * Stamp an organic irregular sheared-armor breach (2D FBM noise + elliptical impact tilt),
+   * progressive exposed-internal charring (`internalDamageDelta`), scorch halo, and optional thermal rim.
    */
   _stampSurface(surf, lx, ly, spec) {
     const { mx, my, scaleX, scaleY } = this._localToMask(surf, lx, ly);
     const scale = (scaleX + scaleY) * 0.5;
     const breachR = (spec.breachRadiusPx || 0) * scale;
+    const internalR = (spec.internalRadiusPx || breachR * 0.92) * scale;
     const scorchR = (spec.scorchRadiusPx || 0) * scale;
     const heatR = (spec.heatRadiusPx || 0) * scale;
     const crackR = (spec.crackRadiusPx || 0) * scale;
     const seed = spec.seed || ++this._stampSeq;
+    const internalDelta = spec.internalDamageDelta || 0;
 
-    const maxR = Math.ceil(Math.max(breachR * 1.35, scorchR, heatR, 2));
+    const maxR = Math.ceil(Math.max(breachR * 1.48, internalR * 1.35, scorchR, heatR, 2));
     const { data, w, h } = surf;
     const ix0 = Math.max(0, Math.floor(mx - maxR));
     const ix1 = Math.min(w - 1, Math.ceil(mx + maxR));
     const iy0 = Math.max(0, Math.floor(my - maxR));
     const iy1 = Math.min(h - 1, Math.ceil(my + maxR));
 
-    // Precompute 7-vertex angular polygon profile so breaches look like sheared armor plates, not soft circles
-    const lobes = spec.lobes || 7;
-    const lobeAmp = spec.lobeAmp ?? 0.24;
-    const rotOff = hash2(seed, lx * 0.01, ly * 0.01) * Math.PI * 2;
+    // Random elliptical impact orientation + 2D spatial FBM noise for natural torn-metal edges (no star petals!)
+    const tilt = hash2(seed, lx * 0.013, ly * 0.017) * Math.PI * 2;
+    const cosT = Math.cos(tilt);
+    const sinT = Math.sin(tilt);
+    const aspect = 0.78 + hash2(seed + 5.1, ly * 0.011, lx * 0.019) * 0.44;
+    const invAspect = 1.0 / aspect;
+    const jagAmp = spec.jaggedness ?? 0.46;
+    const noiseFreq = 2.1 / Math.max(4.0, breachR || internalR || 8.0);
+    // 2 random asymmetric chip directions so impacts tear slightly unevenly like real fractured plates
+    const chipAng1 = hash2(seed, 3.7, 9.1) * Math.PI * 2;
+    const chipAng2 = chipAng1 + 1.4 + hash2(seed, 8.3, 2.4) * 2.1;
 
     for (let py = iy0; py <= iy1; py++) {
       const dy = py - my;
@@ -579,25 +616,44 @@ export class DestructionController {
         const dx = px - mx;
         const dist = Math.hypot(dx, dy);
         if (dist > maxR) continue;
-        const ang = Math.atan2(dy, dx) + rotOff;
-        // Sharp polygonal angular modulation
-        const poly =
-          Math.cos(ang * lobes) * lobeAmp * 0.65 +
-          Math.sin(ang * (lobes - 2) + 1.4) * lobeAmp * 0.35;
         const idx = (py * w + px) * 4;
+        const prevR = data[idx];
+
+        // Rotated elliptical distance warped by 3-octave 2D FBM value noise
+        const rx = (dx * cosT + dy * sinT) * aspect;
+        const ry = (-dx * sinT + dy * cosT) * invAspect;
+        const ellipDist = Math.hypot(rx, ry);
+        const fbm = fbmNoise2D(px * noiseFreq, py * noiseFreq, seed) - 0.5;
+        const ang = Math.atan2(dy, dx);
+        const chip =
+          Math.max(0, Math.cos(ang - chipAng1) - 0.62) * 0.34 +
+          Math.max(0, Math.cos(ang - chipAng2) - 0.68) * 0.28;
 
         if (breachR > 0.5) {
-          const effR = breachR * (1.0 + poly);
-          if (dist < effR * 1.18) {
-            const norm = dist / Math.max(0.5, effR);
-            const bVal = clamp(1.0 - (norm - 0.72) / 0.42, 0, 1) * (spec.breachStrength ?? 1.0);
-            const bByte = clampByte(Math.round(bVal * 255));
+          const effR = breachR * (1.0 + fbm * jagAmp * 2.0 + chip);
+          if (ellipDist < effR * 1.22) {
+            const norm = ellipDist / Math.max(0.5, effR);
+            const bVal = clamp(1.0 - (norm - 0.74) / 0.36, 0, 1) * (spec.breachStrength ?? 1.0);
+            const bByte = clampByte(Math.round(bVal * EXT_BREACH_CAP_BYTE));
+            // Exterior breach never exceeds EXT_BREACH_CAP_BYTE (158) so fresh breaches reveal clean internals
             if (bByte > data[idx]) data[idx] = bByte;
           }
         }
 
+        // Progressive damage on already-exposed internals (R in [158..255]): chars/blackens without cutting holes
+        if (internalDelta > 0.01 && internalR > 0.5 && prevR >= EXT_BREACH_CAP_BYTE - 18) {
+          const effIR = internalR * (1.0 + fbm * 0.75);
+          if (ellipDist < effIR * 1.15) {
+            const fall = clamp(1.0 - (ellipDist / Math.max(0.5, effIR)) * 0.85, 0, 1);
+            const addBytes = Math.round(fall * internalDelta * (255 - EXT_BREACH_CAP_BYTE));
+            const baseR = Math.max(prevR, EXT_BREACH_CAP_BYTE);
+            data[idx] = clampByte(baseR + addBytes);
+          }
+        }
+
         if (scorchR > 0.5 && dist < scorchR) {
-          const fall = Math.pow(1.0 - dist / scorchR, 1.35);
+          const sNoise = 0.82 + (fbm + 0.5) * 0.36;
+          const fall = Math.pow(1.0 - dist / scorchR, 1.35) * sNoise;
           const sByte = clampByte(Math.round(fall * (spec.scorchStrength ?? 0.75) * 255));
           data[idx + 2] = clampByte(Math.max(data[idx + 2], sByte));
         }
@@ -675,7 +731,16 @@ export class DestructionController {
     if (!uv) return;
     const list = this._armStamps[key];
     if (list.length >= MAX_ARM_STAMPS) list.shift();
-    list.push({ t: uv.t, s: uv.s, spec: { ...spec } });
+    // Strip transient molten heat glow from archived sleeve stamps so guard pose switches never re-ignite old scars
+    list.push({
+      t: uv.t,
+      s: uv.s,
+      spec: {
+        ...spec,
+        heatRadiusPx: 0,
+        heatStrength: 0,
+      },
+    });
   }
 
   _resolveTargetLayer(hit) {
@@ -881,7 +946,7 @@ export class DestructionController {
 
     const prevBreach = this._sampleBreachAt(target.layerId, target.lx, target.ly);
     const prevCrack = this._sampleCrackAt(target.layerId, target.lx, target.ly);
-    const isInternalHit = prevBreach >= 0.55;
+    const isInternalHit = prevBreach >= EXT_BREACH_CAP * 0.76;
     const zoneKey = this._zoneKeyFor(target.layerId, target.zone);
 
     let spec = null;
@@ -890,8 +955,8 @@ export class DestructionController {
     let hitstopSec = 0;
 
     if (tool === "hammer") {
-      // Progressive high-res damage: 1st hit cracks & dents -> 2nd hit shatters & breaches
-      const shouldBreach = isInternalHit || prevCrack >= 0.30 || this.zones[zoneKey] < 0.72 || !guarded && prevCrack >= 0.18;
+      // Progressive high-res damage: 1st hit cracks & dents -> 2nd hit shatters exterior -> 3rd+ chars/crushes internals
+      const shouldBreach = isInternalHit || prevCrack >= 0.30 || this.zones[zoneKey] < 0.72 || (!guarded && prevCrack >= 0.18);
       didBreach = shouldBreach && !isInternalHit;
       damageDelta = guarded ? 0.22 : (isInternalHit ? 0.24 : 0.16);
       hitstopSec = guarded ? 0.032 : (didBreach || isInternalHit ? 0.052 : 0.028);
@@ -899,16 +964,17 @@ export class DestructionController {
         seed: ++this._stampSeq,
         breachRadiusPx: shouldBreach ? (guarded ? 46 : 62) : 0,
         breachStrength: shouldBreach ? 1.0 : 0,
+        internalRadiusPx: isInternalHit ? (guarded ? 44 : 58) : 0,
+        internalDamageDelta: isInternalHit ? (guarded ? 0.42 : 0.62) : 0,
         crackRadiusPx: guarded ? 95 : 132,
         crackRays: guarded ? 6 : 8,
         crackStrength: 0.95,
-        scorchRadiusPx: guarded ? 74 : 98,
-        scorchStrength: 0.42,
+        scorchRadiusPx: guarded ? 74 : (isInternalHit ? 112 : 98),
+        scorchStrength: isInternalHit ? 0.78 : 0.42,
         heatRadiusPx: shouldBreach ? 68 : 0,
         heatStrength: shouldBreach ? 0.45 : 0,
         heatRing: true,
-        lobes: 7,
-        lobeAmp: 0.28,
+        jaggedness: 0.48,
       };
     } else if (tool === "railgun") {
       didBreach = !isInternalHit;
@@ -918,16 +984,17 @@ export class DestructionController {
         seed: ++this._stampSeq,
         breachRadiusPx: guarded ? 38 : 48,
         breachStrength: 1.0,
+        internalRadiusPx: isInternalHit ? (guarded ? 42 : 52) : 0,
+        internalDamageDelta: isInternalHit ? 0.85 : 0,
         crackRadiusPx: 148,
         crackRays: 9,
         crackStrength: 1.0,
-        scorchRadiusPx: 92,
-        scorchStrength: 0.76,
+        scorchRadiusPx: isInternalHit ? 108 : 92,
+        scorchStrength: isInternalHit ? 0.90 : 0.76,
         heatRadiusPx: 62,
         heatStrength: 1.0,
         heatRing: true,
-        lobes: 6,
-        lobeAmp: 0.16,
+        jaggedness: 0.36,
       };
     } else if (tool === "shock") {
       didBreach = false;
@@ -936,17 +1003,18 @@ export class DestructionController {
       spec = {
         seed: ++this._stampSeq,
         breachRadiusPx: isInternalHit ? 26 : 0,
-        breachStrength: isInternalHit ? 0.75 : 0,
+        breachStrength: isInternalHit ? 0.95 : 0,
+        internalRadiusPx: isInternalHit ? 54 : 0,
+        internalDamageDelta: isInternalHit ? 0.55 : 0,
         crackRadiusPx: 96,
         crackRays: 5,
         crackStrength: 0.58,
         scorchRadiusPx: 105,
-        scorchStrength: 0.72,
+        scorchStrength: isInternalHit ? 0.88 : 0.72,
         heatRadiusPx: 46,
         heatStrength: 0.38,
         heatRing: false,
-        lobes: 5,
-        lobeAmp: 0.22,
+        jaggedness: 0.44,
       };
     } else if (tool === "laser") {
       didBreach = !isInternalHit;
@@ -954,7 +1022,9 @@ export class DestructionController {
       spec = {
         seed: ++this._stampSeq,
         breachRadiusPx: 26,
-        breachStrength: 0.96,
+        breachStrength: 1.0,
+        internalRadiusPx: isInternalHit ? 28 : 0,
+        internalDamageDelta: isInternalHit ? 0.45 : 0,
         crackRadiusPx: 42,
         crackRays: 3,
         crackStrength: 0.52,
@@ -963,8 +1033,7 @@ export class DestructionController {
         heatRadiusPx: 38,
         heatStrength: 1.0,
         heatRing: false,
-        lobes: 5,
-        lobeAmp: 0.14,
+        jaggedness: 0.30,
       };
     }
 
@@ -1113,16 +1182,19 @@ export class DestructionController {
     if (dist < minStep) return;
 
     if (this.tool === "laser") {
-      // Interpolate smooth molten laser seam along drag segment
+      // Interpolate smooth molten laser seam along drag segment (re-tracing breaches chars internals)
       const steps = prev ? clamp(Math.ceil(dist / 16), 1, 10) : 1;
       for (let i = 1; i <= steps; i++) {
         const u = prev ? i / steps : 1;
         const sx = prev ? prev.lx + (target.lx - prev.lx) * u : target.lx;
         const sy = prev ? prev.ly + (target.ly - prev.ly) * u : target.ly;
+        const alreadyBreached = this._sampleBreachAt(target.layerId, sx, sy) >= EXT_BREACH_CAP * 0.76;
         const spec = {
           seed: ++this._stampSeq,
           breachRadiusPx: 20,
-          breachStrength: 0.94,
+          breachStrength: 1.0,
+          internalRadiusPx: alreadyBreached ? 22 : 0,
+          internalDamageDelta: alreadyBreached ? 0.32 : 0,
           crackRadiusPx: 28,
           crackRays: 2,
           crackStrength: 0.45,
@@ -1131,8 +1203,7 @@ export class DestructionController {
           heatRadiusPx: 32,
           heatStrength: 1.0,
           heatRing: false,
-          lobes: 5,
-          lobeAmp: 0.12,
+          jaggedness: 0.28,
         };
         this._stampSurface(surf, sx, sy, spec);
         if (i === steps) this._recordArmSleeveStamp(target.layerId, sx, sy, spec);

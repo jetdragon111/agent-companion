@@ -429,10 +429,14 @@ void main() {
 
   if (uUseDamage == 1 && uIsBloom == 0) {
     vec4 dmg = texture(uDamageTex, vTexCoord);
-    float breach = dmg.r;
+    float rawBreach = dmg.r;
     float crack = dmg.g;
     float scorch = dmg.b;
     float heat = dmg.a;
+
+    // R in [0.00..0.62] = exterior armor breach opening; R in [0.64..1.00] = exposed internal machinery damage
+    float breach = clamp(rawBreach / 0.62, 0.0, 1.0);
+    float intDmg = smoothstep(0.64, 0.98, rawBreach);
 
     if (scorch > 0.01) {
       rgb = mix(rgb, rgb * vec3(0.20, 0.19, 0.21), clamp(scorch * 0.78, 0.0, 0.78));
@@ -440,15 +444,21 @@ void main() {
     if (crack > 0.02) {
       float cEdge = smoothstep(0.08, 0.44, crack) * (1.0 - smoothstep(0.44, 0.85, crack));
       float cCore = smoothstep(0.30, 0.78, crack);
-      rgb = mix(rgb, rgb * 1.28 + vec3(0.09, 0.10, 0.12), cEdge * 0.65);
+      rgb = mix(rgb, rgb * 1.24 + vec3(0.07, 0.08, 0.10), cEdge * 0.58);
       rgb = mix(rgb, vec3(0.04, 0.05, 0.07), cCore * 0.88);
     }
     if (breach > 0.04) {
-      vec2 bOff = uTexelSize * 6.0;
-      float bTL = texture(uDamageTex, vTexCoord - bOff).r;
-      float bBR = texture(uDamageTex, vTexCoord + bOff).r;
-      float outerLip = smoothstep(0.06, 0.46, breach) * (1.0 - smoothstep(0.46, 0.76, breach));
-      float innerHole = smoothstep(0.46, 0.64, breach);
+      // High-frequency spatial micro-chip perturbation breaks up 1/4-res mask smoothness cleanly
+      vec2 mp = vLocalPos * 0.055;
+      float microChip = (sin(mp.x * 2.1 + cos(mp.y * 1.7) * 1.9) * 0.55 +
+                         cos(mp.y * 3.3 - sin(mp.x * 2.7) * 1.4) * 0.45) * 0.075;
+      float jaggedBreach = clamp(breach + microChip * smoothstep(0.10, 0.45, breach) * (1.0 - smoothstep(0.68, 0.95, breach)), 0.0, 1.0);
+
+      vec2 bOff = uTexelSize * 4.5;
+      float bTL = clamp(texture(uDamageTex, vTexCoord - bOff).r / 0.62, 0.0, 1.0);
+      float bBR = clamp(texture(uDamageTex, vTexCoord + bOff).r / 0.62, 0.0, 1.0);
+      float outerLip = smoothstep(0.24, 0.48, jaggedBreach) * (1.0 - smoothstep(0.48, 0.68, jaggedBreach));
+      float innerHole = smoothstep(0.46, 0.60, jaggedBreach);
 
       vec3 innerRgb;
       float innerAlpha = 1.0;
@@ -468,26 +478,39 @@ void main() {
         innerRgb = mix(innerRgb, vec3(0.44, 0.30, 0.18), pipeMask * 0.38);
       }
 
-      // Overhang drop shadow inside breach + sheared metallic thickness bevel on the lip
-      float shadowLip = clamp((1.0 - bTL) * 0.78 + (1.0 - breach) * 0.55, 0.0, 0.85);
-      innerRgb *= (1.0 - shadowLip * 0.68) * (1.0 - scorch * 0.32);
-      float bevelLight = clamp(0.45 + (bBR - bTL) * 0.85, 0.18, 1.0);
-      vec3 bevelCol = mix(vec3(0.26, 0.29, 0.34), vec3(0.80, 0.86, 0.92), bevelLight);
+      // Progressive internal machinery damage (charring, crushed fractures, carbonized blackening;
+      // never erodes internal alpha so internal anatomy never punches through into empty holes)
+      if (intDmg > 0.005) {
+        float iLum = dot(innerRgb, vec3(0.299, 0.587, 0.114));
+        vec3 charredCol = vec3(iLum * 0.14 + 0.015, iLum * 0.13 + 0.014, iLum * 0.15 + 0.018);
+        float charNoise = 0.84 + 0.16 * sin(vLocalPos.x * 0.19 + vLocalPos.y * 0.13);
+        float charAmt = clamp(intDmg * 0.92 * charNoise, 0.0, 0.94);
+        innerRgb = mix(innerRgb, charredCol, charAmt);
+        // Deep blackened cracks & scorched crush gouges across damaged internals
+        float intCrack = smoothstep(0.20, 0.72, crack) * clamp(0.35 + intDmg * 0.65, 0.0, 1.0);
+        innerRgb = mix(innerRgb, vec3(0.015, 0.016, 0.020), intCrack * 0.85);
+      }
+
+      // Overhang drop shadow inside breach + crisp sheared metallic thickness bevel on the lip
+      float shadowLip = clamp((1.0 - bTL) * 0.82 + (1.0 - jaggedBreach) * 0.52, 0.0, 0.88);
+      innerRgb *= (1.0 - shadowLip * 0.66) * (1.0 - scorch * 0.34);
+      float bevelLight = clamp(0.42 + (bBR - bTL) * 0.85, 0.16, 0.96);
+      vec3 bevelCol = mix(vec3(0.20, 0.23, 0.28), vec3(0.72, 0.78, 0.85), bevelLight);
 
       if (uHasInternalTex == 1) {
-        // True transparent cutout when exterior armor breaks away over hollow/recessed regions
+        // True transparent cutout ONLY where internal illustration itself is hollow/empty
         // (e.g. tail_back rib gaps or outer pauldron/thigh armor margins beyond the inner frame)
         float holeAlpha = mix(alpha, alpha * innerAlpha, innerHole);
-        float lipAlpha = max(holeAlpha, alpha * outerLip * 0.95);
+        float lipAlpha = max(holeAlpha, alpha * outerLip * 0.92);
         float validInner = smoothstep(0.06, 0.28, innerAlpha);
-        vec3 safeInnerRgb = mix(bevelCol * 0.42, innerRgb, validInner);
+        vec3 safeInnerRgb = mix(bevelCol * 0.38, innerRgb, validInner);
         rgb = mix(rgb, safeInnerRgb, innerHole);
-        rgb = mix(rgb, bevelCol, outerLip * 0.92);
+        rgb = mix(rgb, bevelCol, outerLip * 0.72);
         alpha = lipAlpha;
         if (alpha < 0.004) discard;
       } else {
         rgb = mix(rgb, innerRgb, innerHole);
-        rgb = mix(rgb, bevelCol, outerLip * 0.92);
+        rgb = mix(rgb, bevelCol, outerLip * 0.72);
       }
     }
     if (heat > 0.01) {
@@ -2974,9 +2997,11 @@ export class WebGL2RigEngine {
         }
       }
 
+      // Bind damage slot TEXTURE3 BEFORE querying/uploading dirty damage mask so _uploadSurface
+      // never clobbers TEXTURE0 (uTex) on layers without clipMask or rimMask (e.g. jaw_lower)!
+      gl.activeTexture(gl.TEXTURE3);
       const dmgTex = this.destruction ? this.destruction.getLayerDamageTexture(layer.id) : null;
       if (dmgTex) {
-        gl.activeTexture(gl.TEXTURE3);
         gl.bindTexture(gl.TEXTURE_2D, dmgTex);
         if (lastUseDamage !== 1) {
           gl.uniform1i(u.useDamage, 1);
