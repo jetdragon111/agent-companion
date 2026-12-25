@@ -255,6 +255,45 @@
       ]
     },
     "destruction": {
+      "components": {
+        "optic_l": [939, 231, 995, 287],
+        "optic_r": [760, 232, 814, 282],
+        "jaw_servo": [725, 250, 1027, 465],
+        "power_core": [620, 560, 1132, 870],
+        "fuel_tank": [660, 990, 1092, 1310]
+      },
+      "guardCalibration": {
+        "left": {
+          "collarAnchor": [1260, 516],
+          "guard_high": {
+            "shield": [1015, 425],
+            "rotRange": [-0.15, 0.14]
+          },
+          "guard_middle": {
+            "shield": [1110, 825],
+            "rotRange": [-0.14, 0.18]
+          },
+          "guard_low": {
+            "shield": [1185, 1230],
+            "rotRange": [-0.12, 0.18]
+          }
+        },
+        "right": {
+          "collarAnchor": [492, 516],
+          "guard_high": {
+            "shield": [737, 425],
+            "rotRange": [-0.14, 0.15]
+          },
+          "guard_middle": {
+            "shield": [642, 825],
+            "rotRange": [-0.18, 0.14]
+          },
+          "guard_low": {
+            "shield": [567, 1230],
+            "rotRange": [-0.18, 0.12]
+          }
+        }
+      },
       "armBones": {
         "left": {
           "normal": {
@@ -601,17 +640,17 @@
       "poses": {
         "guard_high": {
           "file": "layers/arm_left_guard_high.png",
-          "bbox": [887, 210, 1472, 1080],
+          "bbox": [887, 210, 1476, 1080],
           "zOverride": 120
         },
         "guard_middle": {
           "file": "layers/arm_left_guard_middle.png",
-          "bbox": [979, 462, 1578, 1215],
+          "bbox": [979, 463, 1578, 1215],
           "zOverride": 120
         },
         "guard_low": {
           "file": "layers/arm_left_guard_low.png",
-          "bbox": [1060, 462, 1596, 1463],
+          "bbox": [1060, 463, 1596, 1463],
           "zOverride": 120
         }
       },
@@ -646,17 +685,17 @@
       "poses": {
         "guard_high": {
           "file": "layers/arm_right_guard_high.png",
-          "bbox": [280, 210, 864, 1080],
+          "bbox": [277, 210, 864, 1080],
           "zOverride": 121
         },
         "guard_middle": {
           "file": "layers/arm_right_guard_middle.png",
-          "bbox": [174, 460, 764, 1207],
+          "bbox": [174, 461, 764, 1207],
           "zOverride": 121
         },
         "guard_low": {
           "file": "layers/arm_right_guard_low.png",
-          "bbox": [156, 458, 691, 1463],
+          "bbox": [156, 461, 691, 1463],
           "zOverride": 121
         }
       },

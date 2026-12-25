@@ -1200,24 +1200,68 @@ body.destruction-mode:not(.move-unlocked):not(.pan-view-mode) #stage.hover-chara
   cursor: crosshair;
 }
 
-/* Destruction Mode: Compact Floating Tool Pill (hidden when OFF; UI_GUIDELINES compliant) */
+/* Destruction Mode: Compact Floating Tool Pill (hidden when OFF; docked beside gear by default & freely draggable; UI_GUIDELINES compliant) */
 .destruction-bar {
   position: fixed;
   top: 14px;
-  left: 14px;
+  right: 56px;
   z-index: 36;
   display: none;
   align-items: center;
   gap: 4px;
-  padding: 4px;
-  border-radius: 10px;
+  height: 34px;
+  max-width: calc(100vw - 70px);
+  padding: 3px 4px;
+  border-radius: 9px;
   background: var(--bg-panel);
   border: 1px solid var(--border-panel);
+  box-shadow: var(--shadow-pill);
+  touch-action: none;
+}
+
+.destruction-bar.custom-pos {
+  right: auto;
   box-shadow: var(--shadow-panel);
+}
+
+.destruction-bar.dragging {
+  cursor: grabbing;
 }
 
 body.destruction-mode .destruction-bar {
   display: inline-flex;
+}
+
+.dbar-grip {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  width: 18px;
+  height: 26px;
+  padding: 0;
+  border-radius: 5px;
+  cursor: grab;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.dbar-grip:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.destruction-bar.dragging .dbar-grip {
+  cursor: grabbing;
+  color: var(--text-primary);
+}
+
+.dbar-grip svg {
+  width: 12px;
+  height: 14px;
+  display: block;
 }
 
 .dtool-group {
@@ -1225,7 +1269,7 @@ body.destruction-mode .destruction-bar {
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: 8px;
+  border-radius: 7px;
   background: var(--surface-track);
 }
 
@@ -1234,10 +1278,10 @@ body.destruction-mode .destruction-bar {
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  width: 30px;
-  height: 28px;
+  width: 26px;
+  height: 24px;
   padding: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   cursor: pointer;
   display: grid;
   place-items: center;
@@ -1245,8 +1289,8 @@ body.destruction-mode .destruction-bar {
 }
 
 .dtool-btn svg {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   display: block;
 }
 
@@ -1264,9 +1308,9 @@ body.destruction-mode .destruction-bar {
 
 .dbar-sep {
   width: 1px;
-  height: 20px;
+  height: 18px;
   background: var(--border-subtle);
-  margin: 0 2px;
+  margin: 0 1px;
 }
 
 .dbar-action {
@@ -1274,23 +1318,23 @@ body.destruction-mode .destruction-bar {
   border: 1px solid var(--border-control);
   background: var(--surface-elevated);
   color: var(--text-primary);
-  height: 30px;
-  padding: 0 9px;
-  border-radius: 7px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
 .dbar-action svg {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   display: block;
 }
 
@@ -1299,13 +1343,23 @@ body.destruction-mode .destruction-bar {
 }
 
 .dbar-action.icon-only {
-  width: 30px;
+  width: 26px;
   padding: 0;
   color: var(--text-secondary);
 }
 
 .dbar-action.icon-only:hover {
   color: var(--accent-danger);
+}
+
+@media (max-width: 420px) {
+  .destruction-bar .dbar-action span {
+    display: none;
+  }
+  .destruction-bar .dbar-action {
+    width: 26px;
+    padding: 0;
+  }
 }
 
 .destruction-hud-tools {

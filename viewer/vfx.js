@@ -13,6 +13,7 @@
  *   4 = Tiny tapered flying spark fleck / hot ember
  *   5 = Sharp polygonal metallic armor shard / chip (destruction impact)
  *   6 = Glossy dark oil droplet (breach leak)
+ *   7 = Crisp expanding kinetic impact shockwave ring (hammer / railgun)
  */
 
 const VFX_VERT_SRC = `#version 300 es
@@ -129,7 +130,7 @@ void main() {
     float glint = smoothstep(0.25, 0.78, slant) * 0.35;
     rgb = clamp(rgb + vec3(glint), 0.0, 1.0);
     alpha = mask * vColor.a;
-  } else {
+  } else if (shapeId < 6.5) {
     // 6: Glossy dark oil droplet (teardrop profile + top-left specular glint)
     vec2 p = vLocal;
     float pinch = mix(0.45, 1.0, smoothstep(-0.95, 0.45, p.y));
@@ -139,6 +140,14 @@ void main() {
     float spec = exp(-dot(p - vec2(-0.22, 0.02), p - vec2(-0.22, 0.02)) * 22.0);
     rgb = mix(rgb, vec3(0.52, 0.58, 0.66), spec * 0.65);
     alpha = mask * vColor.a;
+  } else {
+    // 7: Crisp expanding kinetic shockwave ring (hammer slam / railgun entry / guard deflection)
+    float r = length(vLocal);
+    if (r > 1.0) discard;
+    float ring = exp(-pow((r - 0.76) * 8.5, 2.0));
+    float innerCore = exp(-r * r * 14.0) * 0.35;
+    alpha = clamp(ring + innerCore, 0.0, 1.0) * vColor.a;
+    rgb = mix(rgb, vec3(1.0), ring * 0.45);
   }
 
   if (alpha < 0.005) discard;
@@ -146,7 +155,7 @@ void main() {
 }
 `;
 
-const MAX_PARTICLES = 320;
+const MAX_PARTICLES = 420;
 const INSTANCE_FLOATS = 10; // x, y, sx, sy, angle, r, g, b, a, shape
 
 const DEFAULT_VFX_CONFIG = Object.freeze({
@@ -448,6 +457,195 @@ export class WebGL2ParticleVFX {
     }
     const m0 = c.mouthVents[0] || [876, 358];
     this._spawnMouthSmoke(m0[0], m0[1]);
+  }
+
+  /** Weapon-specific strike visuals (hammer shockwave, laser cutting beam, railgun tracer, shock bolt). */
+  spawnWeaponCue(x, y, opts = {}) {
+    const {
+      tool = "hammer",
+      guarded = false,
+      didBreach = false,
+      dirX = 1,
+    } = opts;
+    const isQuasar = this.theme === "quasar";
+
+    if (tool === "hammer") {
+      // Crisp expanding kinetic shockwave ring + heavy impact flash
+      const r0 = guarded ? 56 : didBreach ? 74 : 62;
+      this._allocSlot(
+        x, y, 0, 0, 0, 0.99, r0, r0, 1.45, 0, false, 0, 0.20,
+        guarded ? 0.56 : 1.0, guarded ? 0.86 : 0.90, guarded ? 1.0 : 0.78,
+        0.90, 7, !isQuasar, 0
+      );
+      if (guarded) {
+        // Secondary crisp metallic deflection flash ring
+        this._allocSlot(
+          x, y, 0, 0, 0, 0.99, 34, 34, 1.95, 0, false, 0, 0.16,
+          0.92, 0.98, 1.0, 0.95, 7, !isQuasar, 0
+        );
+      }
+      return;
+    }
+
+    if (tool === "railgun") {
+      // High-velocity electromagnetic penetrator beam streaking diagonally into target + shock ring
+      const originX = x + (dirX >= 0 ? -520 : 520);
+      const originY = y - 160;
+      const mx = (originX + x) * 0.5;
+      const my = (originY + y) * 0.5;
+      const len = Math.hypot(x - originX, y - originY) * 0.52;
+      const ang = Math.atan2(y - originY, x - originX);
+      // Outer cyan-cobalt wake
+      this._allocSlot(
+        mx, my, 0, 0, 0, 0.99, len, guarded ? 16 : 22, -0.35, ang, false, 0, 0.22,
+        isQuasar ? 0.08 : 0.24, isQuasar ? 0.52 : 0.88, 1.0, 0.92, 3, !isQuasar, 0
+      );
+      // Bright white-hot core line
+      this._allocSlot(
+        mx, my, 0, 0, 0, 0.99, len, 7.5, -0.45, ang, false, 0, 0.15,
+        1.0, 0.98, 0.92, 0.98, 3, !isQuasar, 0
+      );
+      // Concussive entry shock ring
+      this._allocSlot(
+        x, y, 0, 0, 0, 0.99, 46, 46, 1.85, 0, false, 0, 0.22,
+        0.46, 0.92, 1.0, 0.92, 7, !isQuasar, 0
+      );
+      return;
+    }
+
+    if (tool === "laser") {
+      // Focused thermal cutting beam from upper off-side emitter to exact contact pixel
+      const originX = x + (x >= this.canvasWidth * 0.5 ? 460 : -460);
+      const originY = y - 240;
+      const mx = (originX + x) * 0.5;
+      const my = (originY + y) * 0.5;
+      const len = Math.hypot(x - originX, y - originY) * 0.51;
+      const ang = Math.atan2(y - originY, x - originX);
+      this._allocSlot(
+        mx, my, 0, 0, 0, 0.99, len, 11.0, -0.30, ang, false, 0, 0.10,
+        1.0, 0.36, 0.08, 0.88, 3, !isQuasar, 0
+      );
+      this._allocSlot(
+        mx, my, 0, 0, 0, 0.99, len, 4.2, -0.35, ang, false, 0, 0.08,
+        1.0, 0.94, 0.72, 0.96, 3, !isQuasar, 0
+      );
+      // Hot cutting focal flare
+      this._allocSlot(
+        x, y, 0, 0, 0, 0.99, 26, 26, 0.20, 0, false, 0, 0.11,
+        1.0, 0.76, 0.28, 0.94, 7, !isQuasar, 0
+      );
+      return;
+    }
+
+    if (tool === "shock") {
+      // High-voltage arc discharge bolt jumping into target
+      const originX = x + (x >= this.canvasWidth * 0.5 ? 260 : -260);
+      const originY = y - 130;
+      const mx = (originX + x) * 0.5;
+      const my = (originY + y) * 0.5;
+      const len = Math.hypot(x - originX, y - originY) * 0.54;
+      const ang = Math.atan2(y - originY, x - originX);
+      this._allocSlot(
+        mx, my, 0, 0, 0, 0.99, len, 36, 0.08, ang, false, 0, 0.16,
+        0.26, 0.88, 1.0, 0.98, 1, !isQuasar, 48.0
+      );
+    }
+  }
+
+  /** Pressurized dark glossy oil gush burst when the belly fuel tank ruptures. */
+  spawnOilRupture(x, y) {
+    for (let i = 0; i < 38; i++) {
+      const ang = rand(-Math.PI * 0.92, -Math.PI * 0.08);
+      const spd = rand(130, 520);
+      const sz = rand(10, 20);
+      this._allocSlot(
+        x + rand(-34, 34), y + rand(-22, 22),
+        Math.cos(ang) * spd, Math.sin(ang) * spd - 45,
+        840, 0.990, sz * 0.72, sz * 1.24, -0.04, 0, false, 0,
+        rand(0.85, 1.55), 0.05, 0.06, 0.08, 0.96, 6, false, 0
+      );
+    }
+  }
+
+  /** High-volume dark fuel gush/drip stream specifically for the breached belly fuel tank. */
+  spawnFuelLeak(x, y, intensity = 1.0, ruptured = false) {
+    const count = ruptured ? 4 : intensity > 1.15 ? 3 : 2;
+    for (let i = 0; i < count; i++) {
+      const sz = rand(ruptured ? 10.5 : 9.0, ruptured ? 18.5 : 15.5);
+      const spreadX = ruptured ? rand(-95, 95) : rand(-54, 54);
+      const initVy = ruptured ? rand(-70, 50) : rand(-12, 65);
+      this._allocSlot(
+        x + rand(-22, 22), y + rand(-10, 14),
+        spreadX, initVy,
+        740, 0.992, sz * 0.72, sz * 1.26, -0.03, 0, false, 0,
+        rand(0.75, 1.35), 0.055, 0.065, 0.085, 0.94, 6, false, 0
+      );
+    }
+  }
+
+  /** Vivid localized fire plume (flickering flames + rising hot embers + dark smoke) for per-part fire status. */
+  spawnFirePlume(x, y, intensity = 1.0) {
+    const isQuasar = this.theme === "quasar";
+    const sc = Math.max(0.55, Math.min(1.6, intensity));
+    // Core flickering flame tongue (warm orange-amber -> bright yellow-white inner tongue)
+    const isHotCore = Math.random() < 0.42;
+    const fSz = rand(24, 46) * sc;
+    this._allocSlot(
+      x + rand(-22, 22), y + rand(-12, 10),
+      rand(-36, 36), rand(-165, -88) * sc,
+      -55, 0.975, fSz * 0.78, fSz * 1.25, -0.35, rand(-0.25, 0.25), false, rand(-0.8, 0.8),
+      rand(0.28, 0.56),
+      1.0, isHotCore ? rand(0.74, 0.92) : rand(0.32, 0.54), isHotCore ? rand(0.18, 0.38) : 0.05,
+      0.92, 0, !isQuasar, 26.0
+    );
+    // Rising hot fire ember fleck
+    if (Math.random() < 0.72) {
+      const ang = rand(-Math.PI * 0.78, -Math.PI * 0.22);
+      const spd = rand(110, 260) * sc;
+      this._allocSlot(
+        x + rand(-20, 20), y + rand(-10, 10),
+        Math.cos(ang) * spd, Math.sin(ang) * spd,
+        -25, 0.975, rand(11, 20) * sc, rand(2.6, 4.4), -0.30, ang, true, 0,
+        rand(0.35, 0.75), 1.0, rand(0.55, 0.84), 0.14, 0.96, 4, !isQuasar, 18.0
+      );
+    }
+    // Dark soot smoke puff rising above the flame
+    if (Math.random() < 0.48) {
+      const sSz = rand(34, 58) * sc;
+      this._allocSlot(
+        x + rand(-18, 18), y - rand(14, 34),
+        rand(-28, 28), rand(-130, -72),
+        -22, 0.985, sSz, sSz, 1.05, rand(0, Math.PI * 2), false, rand(-0.6, 0.6),
+        rand(0.85, 1.45), 0.12, 0.13, 0.15, 0.40, 0, false, 0
+      );
+    }
+  }
+
+  /** Crisp localized electrical arc & micro-sparks anchored to a specific short-circuiting part. */
+  spawnPartShortCircuit(x, y, intensity = 1.0) {
+    const isQuasar = this.theme === "quasar";
+    const sc = Math.max(0.5, Math.min(1.5, intensity));
+    const arcs = sc > 0.9 ? 2 : 1;
+    for (let i = 0; i < arcs; i++) {
+      const ang = rand(-Math.PI, Math.PI);
+      const isCyan = Math.random() < 0.72;
+      this._allocSlot(
+        x + rand(-26, 26), y + rand(-24, 24),
+        Math.cos(ang) * rand(12, 36), Math.sin(ang) * rand(12, 36),
+        0, 0.92, rand(28, 62) * sc, rand(13, 24) * sc, 0.10, ang, false, rand(-1.8, 1.8),
+        rand(0.09, 0.19),
+        isCyan ? 0.28 : 1.0, isCyan ? 0.88 : 0.80, isCyan ? 1.0 : 0.22,
+        0.96, 1, !isQuasar, 46.0
+      );
+    }
+    const ang = rand(-Math.PI, Math.PI);
+    const spd = rand(140, 310);
+    this._allocSlot(
+      x + rand(-14, 14), y + rand(-14, 14),
+      Math.cos(ang) * spd, Math.sin(ang) * spd,
+      680, 0.955, rand(12, 22), rand(2.6, 4.2), -0.35, ang, true, 0,
+      rand(0.16, 0.30), 0.42, 0.92, 1.0, 0.94, 4, !isQuasar, 0
+    );
   }
 
   /** High-res destruction impact burst (armor shards, directional weld sparks, electric arcs, dust). */

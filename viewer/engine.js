@@ -137,7 +137,7 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
   }
   if (uDeformMode == 3) {
     // arm_pendulum: subtle forearm/hand inertial lag below elbow + soft inner-bicep muscle bounce ONLY
-    // (strictly zero soft deformation on pauldrons, gauntlets, and hands)
+    // (strictly zero soft deformation or rubber twisting on pauldrons, gauntlets, and hands)
     float lag = uDeformParams.x;
     float w = smoothstep(0.28, 1.0, frac.y);
     float w2 = w * w;
@@ -1606,8 +1606,8 @@ export class WebGL2RigEngine {
               const sampleMap = this._buildLayerSampleMap(source, texRect, Boolean(layer.def.mesh?.softMuscle));
               const mesh = this._createGridMesh(
                 poseDefProxy.bbox,
-                layer.def.mesh?.cols || 6,
-                layer.def.mesh?.rows || 10,
+                Math.max(8, layer.def.mesh?.cols || 8),
+                Math.max(12, layer.def.mesh?.rows || 12),
                 layer.def.mesh?.softMuscle ? sampleMap : null,
                 layer.id,
                 texRect

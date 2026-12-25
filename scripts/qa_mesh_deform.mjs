@@ -17,6 +17,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { MechaSharkRig, evalTorsoDeform } from "../viewer/rig.js";
+import { DestructionController, registerDestructionTool } from "../viewer/destruction.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.dirname(__dirname);
@@ -1647,6 +1648,244 @@ function runSuite8MultiCharacters() {
   return reports;
 }
 
+function runSuite9PhysicalDestruction(manifest) {
+  const cw = manifest.canvas.width;
+  const ch = manifest.canvas.height;
+
+  function createDestructionHarness() {
+    const eng = createMockEngine(manifest);
+    const activePoses = new Map();
+    const cueLog = [];
+    let oilRuptures = 0;
+    let fuelLeaks = 0;
+    let hydraulicLeaks = 0;
+    let firePlumes = 0;
+    let shortSparks = 0;
+
+    eng.hasLayerPose = (layerId, poseName) => {
+      if (poseName === "normal") return true;
+      const def = eng.layerMap.get(layerId)?.def;
+      return Boolean(def?.poses && def.poses[poseName]);
+    };
+    eng.setLayerPose = (layerId, poseName = "normal") => {
+      const layer = eng.layerMap.get(layerId);
+      if (!layer) return false;
+      const target = poseName !== "normal" && eng.hasLayerPose(layerId, poseName) ? poseName : "normal";
+      activePoses.set(layerId, target);
+      layer.activePose = target;
+      return true;
+    };
+    eng.transformLayerPoint = (_layerId, lx, ly) => ({ x: lx, y: ly });
+    eng._getInvWorldMat = () => [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    eng.vfx.spawnWeaponCue = (x, y, opts) => cueLog.push({ x, y, ...opts });
+    eng.vfx.spawnDamageImpact = () => {};
+    eng.vfx.spawnBreachLeak = (_x, _y, kind) => {
+      if (kind === "oil") hydraulicLeaks++;
+    };
+    eng.vfx.spawnFuelLeak = () => { fuelLeaks++; };
+    eng.vfx.spawnFirePlume = () => { firePlumes++; };
+    eng.vfx.spawnPartShortCircuit = () => { shortSparks++; };
+    eng.vfx.spawnOilRupture = () => { oilRuptures++; };
+    eng.vfx.burstRepairShimmer = () => {};
+
+    const rig = new MechaSharkRig(eng, manifest, { seed: 909 });
+    const dmg = new DestructionController(eng, {});
+    eng.destruction = dmg;
+    rig.setDestructionController(dmg);
+    dmg.setEnabled(true);
+    return {
+      eng,
+      rig,
+      dmg,
+      activePoses,
+      cueLog,
+      getOilRuptures: () => oilRuptures,
+      getFuelLeaks: () => fuelLeaks,
+      getHydraulicLeaks: () => hydraulicLeaks,
+      getFirePlumes: () => firePlumes,
+      getShortSparks: () => shortSparks,
+    };
+  }
+
+  // 1) Real-time arm pursuit & ZERO fake guard intercept on unblocked body hits
+  {
+    const { eng, rig, dmg, cueLog } = createDestructionHarness();
+    // Hover over head so both arms raise into guard_high
+    dmg.updateThreatPointer(cw * 0.5, 280, true);
+    for (let i = 0; i < 45; i++) rig.update(1 / 60, 1 / 60);
+    assert(dmg.threat.armLGuardPose === "guard_high", `[Suite 9] Expected guard_high over head, got ${dmg.threat.armLGuardPose}`);
+    assert(dmg.threat.armRGuardPose === "guard_high", `[Suite 9] Expected R guard_high over head, got ${dmg.threat.armRGuardPose}`);
+
+    // Strike exposed torso_base belly while arms are up at head -> MUST NOT fake-redirect onto arms!
+    const torsoHit = { layerId: "torso_base", zone: "abs", x: 876, y: 1180, fracX: 0.5, fracY: 0.70 };
+    const res = dmg.applyImpact(torsoHit, rig, { tool: "hammer" });
+    assert(res && !res.guarded && res.layerId === "torso_base", `[Suite 9] Fake guard intercept detected on torso_base: ${JSON.stringify(res)}`);
+    assert(dmg.zones.arm_left === 1.0 && dmg.zones.arm_right === 1.0, "[Suite 9] Arms took fake redirected damage when belly was hit");
+    assert(dmg.zones.abs < 1.0, "[Suite 9] Belly failed to take unguarded hit");
+    assert(cueLog.some((c) => c.tool === "hammer"), "[Suite 9] Missing hammer weapon visual cue");
+
+    // Move threat to center chest -> arms track cleanly via distortion-free collarbone-anchored rigid rotation
+    dmg.updateThreatPointer(876, 760, true);
+    for (let i = 0; i < 65; i++) rig.update(1 / 60, 1 / 60);
+    assert(dmg.threat.armLGuardPose === "guard_middle", `[Suite 9] Expected guard_middle on chest, got ${dmg.threat.armLGuardPose}`);
+    assert(
+      dmg.threat.armLRot > 0.10 && dmg.threat.armLRot <= 0.19 && Math.abs(dmg.threat.armLTx) <= 28,
+      `[Suite 9] Rigid collarbone-anchored guard rotation out of expected distortion-free bounds: rot=${dmg.threat.armLRot.toFixed(3)}, tx=${dmg.threat.armLTx.toFixed(1)}`
+    );
+    const armLPose = eng.layerMap.get("arm_left").pose;
+    assert(armLPose.deformParams[1] === 0 && armLPose.deformParams[2] === 0 && armLPose.deformParams[3] === 0, "[Suite 9] Guard arm must have zero rubber warping deform");
+
+    // Direct physical hits on raised guarding arm -> genuine block AND tough gauntlet durability!
+    const armHit = { layerId: "arm_left", zone: "arm_left", x: 1080, y: 810, fracX: 0.3, fracY: 0.5 };
+    const blockRes = dmg.applyImpact(armHit, rig, { tool: "hammer" });
+    assert(blockRes && blockRes.guarded && blockRes.layerId === "arm_left", "[Suite 9] Physical hit on raised guard arm should register guarded=true");
+    assert(dmg.zones.arm_left < 1.0 && dmg.zones.chest === 1.0, "[Suite 9] Physical guard hit must damage only arm_left, not chest");
+    // 4 more blocked hammer hits across intact/early-damaged arm must NOT prematurely disable the arm!
+    for (let h = 0; h < 4; h++) {
+      dmg.applyImpact({ layerId: "arm_left", zone: "arm_left", x: 1080 + h * 18, y: 810 + h * 12, fracX: 0.35, fracY: 0.5 }, rig, { tool: "hammer" });
+    }
+    assert(!dmg.faults.armLDisabled, `[Suite 9] Guard arm disabled way too fast after 5 hammer hits (zone=${dmg.zones.arm_left.toFixed(2)}, act=${dmg.components.arm_l_actuator.hp.toFixed(2)})`);
+  }
+
+  // 2) Individual L/R eye destruction -> pitch-black dead optics + blindness stops preemptive guard + delayed post-hit guard
+  {
+    const { eng, rig, dmg } = createDestructionHarness();
+    // Railgun direct hits to left eye -> 1st damages, 2nd destroys ONLY left eye
+    const eyeLHit = { layerId: "eye_iris_l", zone: "head", x: 958, y: 262, fracX: 0.5, fracY: 0.5 };
+    const resL1 = dmg.applyImpact(eyeLHit, rig, { tool: "railgun" });
+    const resL2 = dmg.applyImpact(eyeLHit, rig, { tool: "railgun" });
+    assert(resL1?.newlyBrokenOptic === "left" || resL2?.newlyBrokenOptic === "left", `[Suite 9] Railgun eye_iris_l should break left optic within 2 shots`);
+    assert(dmg.faults.opticLBroken && !dmg.faults.opticRBroken && !dmg.faults.blind, "[Suite 9] Expected only left eye broken");
+
+    for (let i = 0; i < 6; i++) rig.update(1 / 60, 1 / 60);
+    const irisL = eng.layerMap.get("eye_iris_l").pose;
+    const irisR = eng.layerMap.get("eye_iris_r").pose;
+    assert(irisL.intensity <= 0.08 && irisL.bloom === 0, `[Suite 9] Broken left eye must turn pitch black (int=${irisL.intensity}, bloom=${irisL.bloom})`);
+    assert(irisR.intensity > 0.5 && irisR.bloom > 0.1, `[Suite 9] Intact right eye must remain glowing (int=${irisR.intensity})`);
+
+    // Drag laser across right eye -> tests unified laser-drag optic destruction & full blindness!
+    dmg.setTool("laser");
+    for (let step = 0; step < 8; step++) {
+      const eyeRHit = { layerId: "eye_iris_r", zone: "head", x: 765 + step * 18, y: 262, fracX: 0.5, fracY: 0.5 };
+      dmg.applyDragTool(eyeRHit, rig);
+    }
+    dmg.endDragTool();
+    assert(dmg.faults.opticRBroken && dmg.faults.blind, "[Suite 9] Laser drag across right eye must trigger full blindness");
+
+    // Let the post-blinding face-flinch guard hold (~2.65s) expire cleanly, then verify hovering NEVER triggers preemptive guard!
+    for (let i = 0; i < 210; i++) rig.update(1 / 60, 1 / 60);
+    dmg.updateThreatPointer(876, 280, true);
+    rig.setPointerNormalized(0.9, -0.2);
+    for (let i = 0; i < 60; i++) rig.update(1 / 60, 1 / 60);
+    assert(!dmg.threat.visionActive, "[Suite 9] Blind companion must have visionActive=false");
+    assert(
+      dmg.threat.armLGuardPose === "normal" && dmg.threat.armRGuardPose === "normal" && dmg.threat.armLGuardAmt < 0.01,
+      `[Suite 9] Blind companion raised preemptive guard on hover! poseL=${dmg.threat.armLGuardPose}, amtL=${dmg.threat.armLGuardAmt}`
+    );
+    assert(irisR.intensity <= 0.08 && irisR.bloom === 0, "[Suite 9] Destroyed right eye must also be pitch black");
+
+    // Strike belly while blind -> 1-beat latency BEFORE belatedly guarding the struck belly spot!
+    const blindBellyHit = { layerId: "torso_base", zone: "abs", x: 876, y: 1180, fracX: 0.5, fracY: 0.70 };
+    dmg.applyImpact(blindBellyHit, rig, { tool: "hammer" });
+    rig.update(1 / 60, 1 / 60);
+    assert(
+      dmg.threat.blindReactionPending && dmg.threat.armLGuardPose === "normal",
+      "[Suite 9] Blind guard must wait reaction latency before raising arms"
+    );
+
+    // Move cursor silently up to head WITHOUT clicking -> blind guard must still belatedly guard the BELLY, not the live mouse!
+    dmg.updateThreatPointer(876, 260, true);
+    for (let i = 0; i < 45; i++) rig.update(1 / 60, 1 / 60);
+    assert(
+      dmg.threat.blindGuardActive && dmg.threat.armLGuardPose === "guard_low",
+      `[Suite 9] Blind delayed guard should cover struck belly (guard_low), got active=${dmg.threat.blindGuardActive}, pose=${dmg.threat.armLGuardPose}`
+    );
+  }
+
+  // 3) Localized internal anatomy durability (6 chest hammer hits must NOT kill power core; sustained hits rupture tank & offline core)
+  {
+    const { eng, rig, dmg, getOilRuptures } = createDestructionHarness();
+    const coreHit = { layerId: "torso_base", zone: "chest", x: 876, y: 710, fracX: 0.5, fracY: 0.34 };
+    for (let i = 0; i < 6; i++) dmg.applyImpact(coreHit, rig, { tool: "hammer" });
+    assert(
+      !dmg.faults.coreOffline && dmg.components.power_core.hp > 0.45,
+      `[Suite 9] Power core broke way too fast after 6 chest hammer hits (hp=${dmg.components.power_core.hp.toFixed(2)})`
+    );
+
+    const bellyHit = { layerId: "torso_base", zone: "abs", x: 876, y: 1150, fracX: 0.5, fracY: 0.68 };
+    for (let i = 0; i < 12; i++) dmg.applyImpact(bellyHit, rig, { tool: "railgun" });
+    assert(dmg.components.fuel_tank.ruptured && getOilRuptures() >= 1, "[Suite 9] Sustained railgun hits on belly fuel tank should leak & rupture");
+
+    for (let i = 0; i < 12; i++) dmg.applyImpact(coreHit, rig, { tool: "railgun" });
+    assert(dmg.faults.coreOffline && dmg.faults.blind && dmg.faults.armLDisabled && dmg.faults.armRDisabled, "[Suite 9] Sustained core destruction must cause full shutdown");
+    rig.update(1 / 60, 1 / 60);
+    assert(eng.layerMap.get("eye_iris_l").pose.intensity <= 0.08 && eng.layerMap.get("eye_iris_r").pose.intensity <= 0.08, "[Suite 9] Core shutdown must darken both eyes");
+
+    // Extensible custom weapon registration works with zero hardcoded branches
+    registerDestructionTool({
+      id: "qa_plasma_test",
+      mode: "impact",
+      damageType: "pierce",
+      sfxKey: "dmg_railgun",
+      vfxStyle: "railgun",
+      buildStamp: () => ({ breachRadiusPx: 30, crackRadiusPx: 40, crackRays: 4 }),
+    });
+    dmg.repairAll(false);
+    dmg.setTool("qa_plasma_test");
+    assert(dmg.tool === "qa_plasma_test", "[Suite 9] Custom registered weapon should be selectable via setTool()");
+    const customRes = dmg.applyImpact(coreHit, rig);
+    assert(customRes && customRes.didBreach, "[Suite 9] Custom registered weapon failed to apply damage");
+  }
+
+  // 4) Continuous shock stability (no 360° arm spin, no hitstop lag, no reaction NaN), brow damage, fuel leak boost, & per-part statuses
+  {
+    const { eng, rig, dmg, getFuelLeaks, getFirePlumes, getShortSparks } = createDestructionHarness();
+    // Repeated shock bursts on arm_left MUST stay bounded, skip hitstop stutter, and ONLY short-circuit arm_left!
+    dmg.setTool("shock");
+    let maxArmRot = 0;
+    for (let i = 0; i < 25; i++) {
+      const hit = { layerId: "arm_left", zone: "arm_left", x: 1380 + (i % 3) * 42, y: 820 + (i % 2) * 35, fracX: 0.5, fracY: 0.5 };
+      if (i % 2 === 0) dmg.applyImpact(hit, rig);
+      else dmg.applyDragTool(hit, rig);
+      assert(!dmg.getHitstopActive(), "[Suite 9] Shock tool must NOT trigger hitstop stutter");
+      rig.update(1 / 60, 1 / 60);
+      assert(Number.isFinite(rig.reaction.timer), "[Suite 9] rig.reaction.timer became NaN on shock impact");
+      maxArmRot = Math.max(
+        maxArmRot,
+        Math.abs(eng.layerMap.get("arm_left").pose.rot),
+        Math.abs(eng.layerMap.get("arm_right").pose.rot)
+      );
+    }
+    assert(maxArmRot <= 0.34, `[Suite 9] Continuous shock spun arm out of anatomical bounds: maxRot=${maxArmRot.toFixed(3)} rad`);
+    assert(dmg.status.hasEffect("arm_left", "short_circuit"), "[Suite 9] Shock on arm_left must apply per-part short_circuit to arm_left");
+    assert(!dmg.status.hasEffect("arm_right", "short_circuit"), "[Suite 9] Per-part short_circuit on arm_left must NOT leak to arm_right");
+    assert(dmg.faults.partStatus.armLShorted && !dmg.faults.partStatus.armRShorted, "[Suite 9] Only arm_left should be shorted");
+    assert(getShortSparks() >= 1, "[Suite 9] Per-part short_circuit must emit localized spark VFX");
+
+    // Direct brow damage creates damage mask directly on brow_l & increments browLDamage
+    const browHit = { layerId: "brow_l", zone: "head", x: 955, y: 218, fracX: 0.5, fracY: 0.5 };
+    const browRes = dmg.applyImpact(browHit, rig, { tool: "hammer" });
+    assert(browRes && browRes.layerId === "brow_l", `[Suite 9] Brow hit should target brow_l directly, got ${browRes?.layerId}`);
+    assert(dmg._surfaces.has("brow_l") && dmg.faults.browLDamage > 0, "[Suite 9] brow_l failed to record damage mask or browLDamage");
+
+    // Belly fuel leak spawns boosted spawnFuelLeak stream AND ignites localized fire on torso_base when hit by laser/shock!
+    const bellyHit = { layerId: "torso_base", zone: "abs", x: 876, y: 1150, fracX: 0.5, fracY: 0.68 };
+    for (let i = 0; i < 6; i++) dmg.applyImpact(bellyHit, rig, { tool: "railgun" });
+    for (let f = 0; f < 30; f++) rig.update(1 / 60, 1 / 60);
+    assert(dmg.components.fuel_tank.leaking && dmg.status.hasEffect("torso_base", "oil_leak"), "[Suite 9] Belly fuel tank should register per-part oil_leak");
+    assert(getFuelLeaks() >= 4, `[Suite 9] Boosted belly fuel leak should emit vigorous spawnFuelLeak stream (got ${getFuelLeaks()})`);
+
+    // Shock/laser spark on leaking fuel tank ignites per-part fire ONLY on torso_base initially (not instant whole-body)
+    dmg.applyImpact(bellyHit, rig, { tool: "shock" });
+    for (let f = 0; f < 20; f++) rig.update(1 / 60, 1 / 60);
+    assert(dmg.status.hasEffect("torso_base", "fire"), "[Suite 9] Spark on leaking fuel tank must ignite per-part fire on torso_base");
+    assert(!dmg.status.hasEffect("tail_back", "fire"), "[Suite 9] Fire must remain localized per part, not instant whole-body");
+    assert(getFirePlumes() >= 2, `[Suite 9] Per-part fire must emit localized flame plumes (got ${getFirePlumes()})`);
+  }
+
+  return { checks: 26 };
+}
+
 function main() {
   const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf-8"));
   const canvasSize = [manifest.canvas.width, manifest.canvas.height];
@@ -1670,6 +1909,7 @@ function main() {
   const s6 = runSuite6PhaseB(manifest);
   const s7 = runSuite7QaMatrix(manifest, meshes, canvasSize);
   const s8 = runSuite8MultiCharacters();
+  const s9 = runSuite9PhysicalDestruction(manifest);
 
   console.log("[QA PASS] Mesh Deform & Phase A/B/C Verification");
   console.log(
@@ -1702,6 +1942,9 @@ function main() {
       `  8  Multi-char [${r.id}]: ${r.layers} layers, ${r.poses} poses, inverted=${r.inverted}, minAreaRatio=${r.minRatio.toFixed(3)}, hipSeamErr=${r.maxHipSeamErr.toFixed(5)}px, rigid+wing=OK`
     );
   }
+  console.log(
+    `  9  Destruction    : ${s9.checks} checks (0 fake-guard, collarbone-locked rigid guard, arm+core durability, dead-black eyes, blind guard, shock clamp, brows, fuel leak, per-part status=OK)`
+  );
 }
 
 main();

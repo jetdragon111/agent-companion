@@ -24,6 +24,7 @@ const ALERT_EVENTS = new Set([
   "dmg_shock",
   "dmg_breach",
   "dmg_fault",
+  "dmg_fire",
   "dmg_repair",
 ]);
 
@@ -251,6 +252,9 @@ export class MechaSharkSFX {
       case "dmg_fault":
         this._playDmgFault(now);
         break;
+      case "dmg_fire":
+        this._playDmgFire(now);
+        break;
       case "dmg_repair":
         this._playDmgRepair(now);
         break;
@@ -467,6 +471,12 @@ export class MechaSharkSFX {
     // Short-circuit spark + dropping servo power-down whine
     this._noise(now, 0.11, "highpass", 2900, 1400, 2.0, 0.19, 0.003);
     this._tone(now + 0.02, 0.24, 520, 140, "sawtooth", 0.11, 0.008);
+  }
+
+  _playDmgFire(now) {
+    // Igniting flame whoosh + hot crackle
+    this._noise(now, 0.24, "bandpass", 620, 1450, 1.1, 0.22, 0.015);
+    this._noise(now + 0.05, 0.14, "highpass", 2400, 3200, 1.8, 0.10, 0.006);
   }
 
   _playDmgRepair(now) {

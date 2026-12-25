@@ -41,6 +41,16 @@
   </button>
 
   <div class="destruction-bar" id="destructionBar" role="toolbar" aria-label="Destruction Tools">
+    <button type="button" class="dbar-grip" id="dbarGrip" title="Drag to move (double-click to reset)" aria-label="Drag toolbar">
+      <svg viewBox="0 0 12 16" fill="currentColor" aria-hidden="true">
+        <circle cx="3.5" cy="3.5" r="1.25"></circle>
+        <circle cx="8.5" cy="3.5" r="1.25"></circle>
+        <circle cx="3.5" cy="8" r="1.25"></circle>
+        <circle cx="8.5" cy="8" r="1.25"></circle>
+        <circle cx="3.5" cy="12.5" r="1.25"></circle>
+        <circle cx="8.5" cy="12.5" r="1.25"></circle>
+      </svg>
+    </button>
     <div class="dtool-group">
       <button class="dtool-btn active" data-dtool="hammer" title="Impact Hammer" aria-label="Impact Hammer" aria-pressed="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -478,7 +488,7 @@
     import { WebGL2RigEngine } from "./engine.js";
     import { MechaSharkRig, evalTorsoDeform } from "./rig.js";
     import { MechaSharkSFX } from "./sfx.js";
-    import { DestructionController } from "./destruction.js";
+    import { DestructionController, getDestructionTool } from "./destruction.js";
 
     const canvas = document.getElementById("stage");
     const debugCanvas = document.getElementById("debugOverlay");
@@ -781,12 +791,21 @@
           toolRailgun: "Railgun Shot",
           toolShock: "Arc Taser",
           tipExitDestruction: "Exit Destruction Mode",
+          tipDragDestructionBar: "Drag to move (double-click to dock beside settings)",
           dmgBubbles: {
             guard_block: "Guard absorbed impact.",
             armor_breach: "Exterior armor breached.",
             internal_hit: "Warning: internal actuator hit.",
             arm_left_fail: "Left arm actuator offline.",
             arm_right_fail: "Right arm actuator offline.",
+            optic_left_fail: "Left optic sensor destroyed.",
+            optic_right_fail: "Right optic sensor destroyed.",
+            optics_blind: "Both optics offline — visual tracking lost.",
+            oil_leak: "Fuel tank breached — oil leak detected.",
+            fuel_rupture: "Fuel tank ruptured!",
+            part_fire: "Warning: localized thermal fire ignited!",
+            short_circuit: "Localized short circuit detected!",
+            core_offline: "Power core offline — total system shutdown.",
             repaired: "Hull integrity restored.",
           },
           secManualRig: "Manual Pose & Shader",
@@ -910,12 +929,21 @@
           toolRailgun: "관통 레일건",
           toolShock: "전기 쇼크",
           tipExitDestruction: "파괴 모드 종료",
+          tipDragDestructionBar: "드래그하여 위치 이동 (더블클릭 시 설정 옆으로 복귀)",
           dmgBubbles: {
             guard_block: "가드로 충격을 막아냈습니다.",
             armor_breach: "외장갑 손상 감지.",
             internal_hit: "경고: 내부 구동계 피격.",
             arm_left_fail: "좌측 팔 액추에이터 출력 상실.",
             arm_right_fail: "우측 팔 액추에이터 출력 상실.",
+            optic_left_fail: "좌측 광학 센서 파손.",
+            optic_right_fail: "우측 광학 센서 파손.",
+            optics_blind: "양안 광학 센서 상실 — 선제 방어 불가.",
+            oil_leak: "연료 탱크 손상 — 오일 누출 감지.",
+            fuel_rupture: "연료 탱크 파열!",
+            part_fire: "경고: 부위 화재 발생!",
+            short_circuit: "국부 합선 발생!",
+            core_offline: "동력 코어 정지 — 전체 시스템 차단.",
             repaired: "외장 및 구동계 수리 완료.",
           },
           secManualRig: "포즈 · 질감 수동 조정",
@@ -1845,6 +1873,8 @@
         });
         const btnExitD = document.getElementById("btnFloatExitDestruction");
         if (btnExitD && dict.tipExitDestruction) btnExitD.title = dict.tipExitDestruction;
+        const dbarGripEl = document.getElementById("dbarGrip");
+        if (dbarGripEl && dict.tipDragDestructionBar) dbarGripEl.title = dict.tipDragDestructionBar;
         syncStateBadgeUi(rig.stateName, currentStatusDetail);
         syncUpdateUi();
         if (persistLocal) {
@@ -2463,7 +2493,99 @@
       const btnRepairAll = document.getElementById("btnRepairAll");
       const btnFloatRepair = document.getElementById("btnFloatRepair");
       const btnFloatExitDestruction = document.getElementById("btnFloatExitDestruction");
+      const destructionBarRoot = document.getElementById("destructionBar");
+      const dbarGripBtn = document.getElementById("dbarGrip");
       const allDtoolBtns = Array.from(document.querySelectorAll("[data-dtool]"));
+
+      // Draggable Destruction Toolbar (docked right beside gear icon by default; custom position persisted)
+      const DBAR_POS_KEY = "mechaShark.destructionBarPos";
+      let draggingDestructionBar = false;
+      let dbarCustomPos = null;
+      let dbarDragPointerId = null;
+      let dbarDragOffX = 0;
+      let dbarDragOffY = 0;
+
+      function applyDestructionBarPos(pos, persist = false) {
+        if (!destructionBarRoot) return;
+        if (!pos || typeof pos.x !== "number" || typeof pos.y !== "number") {
+          dbarCustomPos = null;
+          destructionBarRoot.classList.remove("custom-pos");
+          destructionBarRoot.style.left = "";
+          destructionBarRoot.style.top = "";
+          if (persist) {
+            try { localStorage.removeItem(DBAR_POS_KEY); } catch (_) {}
+          }
+          invalidateUiRects();
+          return;
+        }
+        destructionBarRoot.classList.add("custom-pos");
+        const rect = destructionBarRoot.getBoundingClientRect();
+        const w = rect.width > 0 ? rect.width : 230;
+        const h = rect.height > 0 ? rect.height : 34;
+        const maxX = Math.max(8, window.innerWidth - w - 8);
+        const maxY = Math.max(8, window.innerHeight - h - 8);
+        const cx = Math.max(8, Math.min(maxX, Math.round(pos.x)));
+        const cy = Math.max(8, Math.min(maxY, Math.round(pos.y)));
+        dbarCustomPos = { x: cx, y: cy };
+        destructionBarRoot.style.left = `${cx}px`;
+        destructionBarRoot.style.top = `${cy}px`;
+        if (persist) {
+          try { localStorage.setItem(DBAR_POS_KEY, JSON.stringify(dbarCustomPos)); } catch (_) {}
+        }
+        invalidateUiRects();
+      }
+
+      try {
+        const rawPos = localStorage.getItem(DBAR_POS_KEY);
+        if (rawPos) {
+          const parsed = JSON.parse(rawPos);
+          if (typeof parsed?.x === "number" && typeof parsed?.y === "number") {
+            dbarCustomPos = { x: parsed.x, y: parsed.y };
+          }
+        }
+      } catch (_) {}
+
+      function startDestructionBarDrag(ev) {
+        if (ev.button !== 0 || !destructionBarRoot) return;
+        // Allow dragging from grip button OR empty toolbar background (ignore tool/action buttons)
+        if (ev.target.closest("button") && !ev.target.closest("#dbarGrip")) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const rect = destructionBarRoot.getBoundingClientRect();
+        dbarDragPointerId = ev.pointerId;
+        dbarDragOffX = ev.clientX - rect.left;
+        dbarDragOffY = ev.clientY - rect.top;
+        draggingDestructionBar = true;
+        destructionBarRoot.classList.add("dragging");
+        destruction.updateThreatPointer(0, 0, false);
+        try { destructionBarRoot.setPointerCapture(ev.pointerId); } catch (_) {}
+        bumpRenderActivity();
+      }
+
+      function moveDestructionBarDrag(ev) {
+        if (!draggingDestructionBar || ev.pointerId !== dbarDragPointerId) return;
+        ev.preventDefault();
+        applyDestructionBarPos({ x: ev.clientX - dbarDragOffX, y: ev.clientY - dbarDragOffY }, false);
+      }
+
+      function endDestructionBarDrag(ev) {
+        if (!draggingDestructionBar || (ev && ev.pointerId !== dbarDragPointerId)) return;
+        draggingDestructionBar = false;
+        dbarDragPointerId = null;
+        destructionBarRoot?.classList.remove("dragging");
+        if (dbarCustomPos) applyDestructionBarPos(dbarCustomPos, true);
+        invalidateUiRects();
+      }
+
+      destructionBarRoot?.addEventListener("pointerdown", startDestructionBarDrag);
+      destructionBarRoot?.addEventListener("pointermove", moveDestructionBarDrag);
+      destructionBarRoot?.addEventListener("pointerup", endDestructionBarDrag);
+      destructionBarRoot?.addEventListener("pointercancel", endDestructionBarDrag);
+      dbarGripBtn?.addEventListener("dblclick", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        applyDestructionBarPos(null, true);
+      });
 
       syncDestructionUi = () => {
         const on = destruction.enabled;
@@ -2476,6 +2598,9 @@
           const active = b.dataset.dtool === destruction.tool;
           b.classList.toggle("active", active);
           b.setAttribute("aria-pressed", active ? "true" : "false");
+        }
+        if (on && dbarCustomPos) {
+          requestAnimationFrame(() => applyDestructionBarPos(dbarCustomPos, false));
         }
         invalidateUiRects();
       };
@@ -2554,6 +2679,9 @@
       let winSizeTimer = null;
       window.addEventListener("resize", () => {
         engine.updateCanvasRect();
+        if (destruction.enabled && dbarCustomPos) {
+          applyDestructionBarPos(dbarCustomPos, false);
+        }
         invalidateUiRects();
         syncHudViewportLayout();
         updatePanelScrollAffordance();
@@ -2726,7 +2854,8 @@
           dragMode = "destroy";
           const cPt = engine.screenToCanvas(e.clientX, e.clientY);
           destruction.updateThreatPointer(cPt.x, cPt.y, true);
-          if (destruction.tool === "laser") {
+          const activeToolDef = getDestructionTool(destruction.tool);
+          if (activeToolDef && activeToolDef.mode === "drag") {
             destruction.applyDragTool(downHit, rig);
           } else {
             destruction.applyImpact(downHit, rig);
@@ -3411,25 +3540,26 @@
           return x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
         }
 
-        function isInteractiveAtClient(clientX, clientY) {
-          if (moveUnlocked || pointerDown) return true;
+        function isOverHudChrome(clientX, clientY) {
           const rects = getUiRects();
           const hudVisible = !document.body.classList.contains("hud-hidden");
           if (hudVisible) {
-            if (pointInRect(rects.controlPanel, clientX, clientY)) {
-              return true;
-            }
+            if (pointInRect(rects.controlPanel, clientX, clientY)) return true;
             if (pointInRect(rects.seGrip, clientX, clientY, 4)) return true;
           }
           if (pointInRect(rects.hudToggle, clientX, clientY, 4)) return true;
           if (destruction.enabled && pointInRect(rects.destructionBar, clientX, clientY, 4)) return true;
           if (rects.bubbleStack && pointInRect(rects.bubbleStack, clientX, clientY, 4)) {
             for (const br of rects.bubbleRects) {
-              if (pointInRect(br, clientX, clientY, 2)) {
-                return true;
-              }
+              if (pointInRect(br, clientX, clientY, 2)) return true;
             }
           }
+          return false;
+        }
+
+        function isInteractiveAtClient(clientX, clientY) {
+          if (moveUnlocked || pointerDown || draggingDestructionBar) return true;
+          if (isOverHudChrome(clientX, clientY)) return true;
           return engine.isOpaqueAt(clientX, clientY, 24);
         }
 
@@ -3437,6 +3567,17 @@
           const p = ev.payload;
           if (!p) return;
           rig.setGlobalPointer(p.dxNorm ?? 0, p.dyNorm ?? 0, p.distPx ?? 0);
+          // Feed real-time global cursor into Destruction Mode even over transparent desktop margins
+          // so working optics anticipate approaching weapons and move arms physically into place!
+          if (destruction.enabled && !moveUnlocked && !panViewMode && !draggingDestructionBar) {
+            if (p.insideWindow && !isOverHudChrome(p.clientX, p.clientY)) {
+              const cPt = engine.screenToCanvas(p.clientX, p.clientY);
+              destruction.updateThreatPointer(cPt.x, cPt.y, true);
+              if (destruction.threat.visionActive) bumpRenderActivity(true);
+            } else if (!pointerDown) {
+              destruction.updateThreatPointer(0, 0, false);
+            }
+          }
           const interactive = p.insideWindow
             ? isInteractiveAtClient(p.clientX, p.clientY)
             : (moveUnlocked || pointerDown);

@@ -652,57 +652,65 @@ export class MechaSharkRig {
     const ny = clamp((ev.worldY ?? H * 0.4) / H, 0, 1);
     const sideSign = nx >= 0.5 ? 1 : -1;
     const isHeavy = ev.tool === "hammer" || ev.tool === "railgun";
+    const isShock = ev.tool === "shock";
     const isContinuous = Boolean(ev.continuous);
-    const mult = isContinuous ? 0.28 : (ev.isInternalHit ? 1.45 : ev.didBreach ? 1.25 : 1.0);
+    const baseMult = isContinuous ? 0.24 : (ev.isInternalHit ? 1.35 : ev.didBreach ? 1.18 : 1.0);
+    const mult = isShock ? baseMult * 0.46 : baseMult;
 
-    // Directional recoil & spring impulses
-    this.springs.recoil.impulse((ev.guarded ? 1.8 : isHeavy ? 3.2 : 1.4) * mult);
-    this.springs.headX.impulse(-sideSign * (ev.zone === "head" ? 4.4 : 2.1) * mult);
-    this.springs.headY.impulse((ny < 0.3 ? -1.8 : 1.4) * mult);
-    this.springs.headTilt.impulse(-sideSign * (ev.zone === "head" ? 0.95 : 0.48) * mult);
-    this._impulseTail(-sideSign * 0.95 * mult);
-    if (this._hasDorsalFin) this.springs.dorsalFin.impulse(-sideSign * 0.72 * mult);
+    // Velocity-bounded spring impulse helper so rapid shock/hammer bursts NEVER spin arms 360° or destabilize springs!
+    const boundedImpulse = (spring, dv, maxAbsV) => {
+      spring.v = clamp(spring.v + dv, -maxAbsV, maxAbsV);
+    };
+
+    // Directional recoil & bounded spring impulses
+    boundedImpulse(this.springs.recoil, (ev.guarded ? 1.5 : isHeavy ? 2.8 : 1.1) * mult, 5.5);
+    boundedImpulse(this.springs.headX, -sideSign * (ev.zone === "head" ? 3.2 : 1.6) * mult, 5.2);
+    boundedImpulse(this.springs.headY, (ny < 0.3 ? -1.4 : 1.1) * mult, 3.8);
+    boundedImpulse(this.springs.headTilt, -sideSign * (ev.zone === "head" ? 0.72 : 0.38) * mult, 1.4);
+    this._impulseTail(clamp(-sideSign * 0.85 * mult, -1.3, 1.3));
+    if (this._hasDorsalFin) boundedImpulse(this.springs.dorsalFin, -sideSign * 0.62 * mult, 1.4);
     if (this._hasWings) {
-      this.springs.wingL.impulse(-0.48 * mult);
-      this.springs.wingR.impulse(-0.48 * mult);
+      boundedImpulse(this.springs.wingL, -0.40 * mult, 1.2);
+      boundedImpulse(this.springs.wingR, -0.40 * mult, 1.2);
     }
 
     if (ev.guarded) {
-      if (ev.guardSide === "left") this.springs.armL.impulse(-0.55 * mult);
-      else if (ev.guardSide === "right") this.springs.armR.impulse(0.55 * mult);
+      if (ev.guardSide === "left") boundedImpulse(this.springs.armL, -0.42 * mult, 1.6);
+      else if (ev.guardSide === "right") boundedImpulse(this.springs.armR, 0.42 * mult, 1.6);
     } else if (ev.zone === "arm_left") {
-      this.springs.armL.impulse(-0.85 * mult);
+      boundedImpulse(this.springs.armL, -0.62 * mult, 1.8);
     } else if (ev.zone === "arm_right") {
-      this.springs.armR.impulse(0.85 * mult);
+      boundedImpulse(this.springs.armR, 0.62 * mult, 1.8);
     } else {
-      this.springs.armL.impulse(-0.35 * mult);
-      this.springs.armR.impulse(0.35 * mult);
+      boundedImpulse(this.springs.armL, -0.24 * mult, 1.4);
+      boundedImpulse(this.springs.armR, 0.24 * mult, 1.4);
     }
 
     if (this.softMuscleEnabled && !isContinuous) {
-      this._impulseChest(-sideSign * 42 * mult, 58 * mult);
-      this.springs.absSoftY.impulse(46 * mult);
-      const poke = this._poke[ev.layerId];
+      this._impulseChest(-sideSign * 36 * mult, 48 * mult);
+      this.springs.absSoftY.impulse(38 * mult);
+      const poke = this.pokeSprings[ev.layerId];
       if (poke) {
-        poke.fx = clamp(ev.fracX ?? 0.5, 0.05, 0.95);
-        poke.fy = clamp(ev.fracY ?? 0.5, 0.05, 0.95);
-        poke.sx.impulse(-sideSign * 145 * mult);
-        poke.sy.impulse(95 * mult);
+        poke.fracX = clamp(ev.fracX ?? 0.5, 0.05, 0.95);
+        poke.fracY = clamp(ev.fracY ?? 0.5, 0.05, 0.95);
+        poke.sx.impulse(clamp(-sideSign * 125 * mult, -180, 180));
+        poke.sy.impulse(clamp(82 * mult, -140, 140));
       }
     }
 
-    // Facial flinch / shock reaction
+    // Facial flinch / shock reaction (skip lively expressions once power core is offline)
+    if (this.destruction?.faults?.coreOffline) return;
     const glanceX = clamp((nx - 0.5) * 1.6, -0.8, 0.8);
     const glanceY = clamp((ny - 0.35) * 1.2, -0.5, 0.6);
     if (!isContinuous || this.reaction.timer < 0.14) {
-      this._setReaction(ev.guarded ? "guard_block" : "damage_hit", {
-        duration: ev.isInternalHit ? 0.95 : ev.guarded ? 0.55 : 0.72,
+      const dur = ev.isInternalHit ? 0.95 : ev.guarded ? 0.55 : 0.72;
+      this._setReaction(ev.guarded ? "guard_block" : "damage_hit", dur, {
         browDelta: ev.isInternalHit ? 0.78 : ev.guarded ? 0.62 : 0.68,
         browAsym: sideSign * 0.34,
-        squintDelta: ev.isInternalHit || ev.tool === "shock" ? 0.52 : 0.34,
+        squintDelta: ev.blind ? 0.0 : (ev.isInternalHit || isShock ? 0.52 : 0.34),
         gazeX: glanceX,
         gazeY: glanceY,
-        jawBump: ev.isInternalHit || ev.tool === "shock" ? 0.42 : ev.guarded ? 0.08 : 0.24,
+        jawBump: ev.isInternalHit || isShock ? 0.42 : ev.guarded ? 0.08 : 0.24,
       });
     }
   }
@@ -1640,16 +1648,23 @@ export class MechaSharkRig {
     const grooveHeadFollow = Math.sin(this._audioGroovePhase * 0.5 - 0.38) * musicGroove;
 
     // 3. Continuous phases (wrapped at 4*PI to preserve sin(phase) and sin(phase*0.5) float precision indefinitely)
-    const effBreathSpeed = lerp(s.breathSpeed, 0.22, this.sleepyFactor);
-    const effBreathAmp = lerp(s.breathAmp, 1.22, this.sleepyFactor);
+    const dmgThreat = dmgCtrl ? dmgCtrl.threat : null;
+    const dmgFaults = dmgCtrl ? dmgCtrl.faults : null;
+    const coreOffline = Boolean(dmgFaults && dmgFaults.coreOffline);
+    const isBlind = Boolean(dmgFaults && dmgFaults.blind);
+    const aliveMotion = coreOffline ? 0.05 : 1.0;
+
+    const effBreathSpeed = lerp(s.breathSpeed, 0.22, this.sleepyFactor) * (coreOffline ? 0.15 : 1.0);
+    const effBreathAmp = lerp(s.breathAmp, 1.22, this.sleepyFactor) * aliveMotion;
     this.breathPhase = (this.breathPhase + safeDt * effBreathSpeed * Math.PI * 2) % (Math.PI * 4);
-    this.tailPhase = (this.tailPhase + safeDt * (s.tailWagSpeed * (1.0 + happyBoost * 0.22)) * Math.PI * 2) % (Math.PI * 4);
+    this.tailPhase = (this.tailPhase + safeDt * (s.tailWagSpeed * (1.0 + happyBoost * 0.22) * aliveMotion) * Math.PI * 2) % (Math.PI * 4);
 
     const breath = (Math.sin(this.breathPhase) * 0.5 + 0.5) * effBreathAmp;
     const breathSigned = Math.sin(this.breathPhase) * effBreathAmp;
     const bodySway =
       (Math.sin(this.time * 0.85) * 0.55 + Math.sin(this.time * 0.37) * 0.45) *
-      (1.0 - this.sleepyFactor * 0.5);
+      (1.0 - this.sleepyFactor * 0.5) *
+      aliveMotion;
 
     // Balanced anti-side-eye gaze tracking for irises (distance falloff + glance-and-return + tanh ~48% max deflection)
     // Decoupled head yaw uses wider range so 2.5D head turn & foreshortening are clearly readable without cross-eyed irises.
@@ -1708,19 +1723,28 @@ export class MechaSharkRig {
     this._smoothAutoLookX = lerp(this._smoothAutoLookX, autoLookX, kGaze);
     this._smoothAutoLookY = lerp(this._smoothAutoLookY, autoLookY, kGaze);
 
-    // Blend pointer glance (reduced when drowsy, minimal when about to fall asleep)
-    const ptrBlend =
-      this.stateName === "sleeping"
+    // Blend pointer glance (disabled completely when blind or power core offline!)
+    let ptrBlend =
+      isBlind || coreOffline
+        ? 0.0
+        : this.stateName === "sleeping"
         ? this.gazeAttention * 0.08
         : this.stateName === "drowsy"
         ? this.gazeAttention * 0.35
         : this.gazeAttention;
-    let lookX = lerp(this._smoothAutoLookX, clampedPtrX, ptrBlend);
-    let lookY = lerp(this._smoothAutoLookY, clampedPtrY, ptrBlend);
+    if (dmgFaults && !isBlind && !coreOffline) {
+      // 1-eye blind side: sluggish gaze awareness on the dead eye's side
+      if (dmgFaults.opticLBroken && this.rawPointerX > 0.12) ptrBlend *= 0.42;
+      else if (dmgFaults.opticRBroken && this.rawPointerX < -0.12) ptrBlend *= 0.42;
+    }
+    const blindDriftX = coreOffline ? 0.0 : isBlind ? Math.sin(this.time * 0.32) * 0.08 : this._smoothAutoLookX;
+    const blindDriftY = coreOffline ? 0.24 : isBlind ? 0.08 : this._smoothAutoLookY;
+    let lookX = lerp(blindDriftX, clampedPtrX, ptrBlend);
+    let lookY = lerp(blindDriftY, clampedPtrY, ptrBlend);
 
     // Expressive head yaw/pitch goal (wider turn range while eye irises stay anti-side-eye clamped)
-    let headGoalX = lerp(clamp(this._smoothAutoLookX * 1.45, -0.85, 0.85), headPtrX, ptrBlend);
-    let headGoalY = lerp(clamp(this._smoothAutoLookY * 1.25, -0.75, 0.75), headPtrY, ptrBlend);
+    let headGoalX = lerp(clamp(blindDriftX * 1.45, -0.85, 0.85), headPtrX, ptrBlend);
+    let headGoalY = lerp(clamp(blindDriftY * 1.25, -0.75, 0.75), headPtrY, ptrBlend);
 
     // Layer touch/poke glance reaction on top (immediate gaze lead)
     if (reactGazeStrength > 0.01) {
@@ -1826,10 +1850,19 @@ export class MechaSharkRig {
     const wingLGoal = wingBase - grooveBob * 0.028 + bodySway * 0.012;
     const wingRGoal = wingBase - grooveBob * 0.028 - bodySway * 0.012;
 
-    const dmgThreat = dmgCtrl ? dmgCtrl.threat : null;
-    const dmgFaults = dmgCtrl ? dmgCtrl.faults : null;
     const braceAmt = dmgThreat ? dmgThreat.braceAmt : 0;
     const braceSide = dmgThreat ? dmgThreat.braceSide : 0;
+    const partSt = dmgFaults?.partStatus || null;
+    const armLShorted = Boolean(partSt?.armLShorted);
+    const armRShorted = Boolean(partSt?.armRShorted);
+    const headShorted = Boolean(partSt?.headShorted);
+    const jawShorted = Boolean(partSt?.jawShorted);
+    const torsoShorted = Boolean(partSt?.torsoShorted);
+    const tailShorted = Boolean(partSt?.tailShorted);
+    const scTwitchL = armLShorted ? Math.sin(this.time * 74.0) * 0.075 : 0;
+    const scTwitchR = armRShorted ? Math.sin(this.time * 78.0 + 1.3) * 0.075 : 0;
+    const fireTwitchL = partSt?.burningArmL ? Math.sin(this.time * 18.0) * 0.025 : 0;
+    const fireTwitchR = partSt?.burningArmR ? Math.sin(this.time * 19.5 + 0.9) * 0.025 : 0;
 
     // Arm posture: relaxed proud posture on `done` + subtle smooth upper-body groove follow (+15% upper-body balance)
     const armStateBias =
@@ -1840,25 +1873,35 @@ export class MechaSharkRig {
         : this.stateName === "working"
         ? -0.012
         : 0.0;
-    const armScale = this.motionScale.armSwing;
+    const armScale = this.motionScale.armSwing * aliveMotion;
     const armLHasGuardSprite = Boolean(dmgThreat && dmgThreat.armLGuardPose && dmgThreat.armLGuardPose !== "normal");
     const armRHasGuardSprite = Boolean(dmgThreat && dmgThreat.armRGuardPose && dmgThreat.armRGuardPose !== "normal");
-    const guardLRot = dmgFaults?.armLDisabled
+    const armLTremor = dmgFaults && !dmgFaults.armLDisabled && dmgFaults.armLDamageFactor > 0.25 && dmgThreat?.armLGuardAmt > 0.2
+      ? Math.sin(this.time * 43.0) * 0.022 * dmgFaults.armLDamageFactor
+      : 0;
+    const armRTremor = dmgFaults && !dmgFaults.armRDisabled && dmgFaults.armRDamageFactor > 0.25 && dmgThreat?.armRGuardAmt > 0.2
+      ? Math.sin(this.time * 47.0 + 1.1) * 0.022 * dmgFaults.armRDamageFactor
+      : 0;
+    const guardLRot = dmgFaults?.armLDisabled || coreOffline
       ? -0.075
+      : armLShorted
+      ? -0.06 + scTwitchL
       : armLHasGuardSprite
-      ? dmgThreat.armLSwapPop * 0.045 - dmgThreat.armLGuardFlash * 0.085
+      ? dmgThreat.armLSwapPop * 0.040 - dmgThreat.armLGuardFlash * 0.085 + armLTremor + fireTwitchL
       : dmgThreat
-      ? dmgThreat.armLGuardAmt * 0.22 - dmgThreat.armLGuardFlash * 0.09
+      ? -dmgThreat.armLGuardFlash * 0.08 + armLTremor + fireTwitchL
       : 0;
-    const guardRRot = dmgFaults?.armRDisabled
+    const guardRRot = dmgFaults?.armRDisabled || coreOffline
       ? 0.075
+      : armRShorted
+      ? 0.06 - scTwitchR
       : armRHasGuardSprite
-      ? -dmgThreat.armRSwapPop * 0.045 + dmgThreat.armRGuardFlash * 0.085
+      ? -dmgThreat.armRSwapPop * 0.040 + dmgThreat.armRGuardFlash * 0.085 + armRTremor + fireTwitchR
       : dmgThreat
-      ? -dmgThreat.armRGuardAmt * 0.22 + dmgThreat.armRGuardFlash * 0.09
+      ? dmgThreat.armRGuardFlash * 0.08 + armRTremor + fireTwitchR
       : 0;
-    const armLBase = (-breath * 0.022 - armStateBias + bodySway * 0.010 - grooveBob * 0.019 + grooveSway * 0.014) * armScale * (armLHasGuardSprite ? 0.35 : 1.0) + guardLRot;
-    const armRBase = (breath * 0.022 + armStateBias + bodySway * 0.010 + grooveBob * 0.019 + grooveSway * 0.014) * armScale * (armRHasGuardSprite ? 0.35 : 1.0) + guardRRot;
+    const armLBase = (-breath * 0.022 - armStateBias + bodySway * 0.010 - grooveBob * 0.019 + grooveSway * 0.014) * armScale * (armLHasGuardSprite ? 0.22 : 1.0) + guardLRot;
+    const armRBase = (breath * 0.022 + armStateBias + bodySway * 0.010 + grooveBob * 0.019 + grooveSway * 0.014) * armScale * (armRHasGuardSprite ? 0.22 : 1.0) + guardRRot;
 
     // 6. Blink, Smile Eyelid Arch, & Pseudo-Viseme Jaw/Mouth targets (P2-7)
     const reactSquint = reactBrowStrength * this.reaction.squintDelta;
@@ -1908,8 +1951,9 @@ export class MechaSharkRig {
     } else if (this.stateName === "waiting") {
       mouthWidthGoal = 0.020;
     }
-    if (dmgFaults && dmgFaults.jawSlack > 0.01 && this.overrides.jaw === null) {
-      jawGoal = clamp(jawGoal + dmgFaults.jawSlack * 0.38, this.allowClosedJaw ? -0.95 : 0.0, 1.05);
+    if (dmgFaults && (dmgFaults.jawSlack > 0.01 || jawShorted) && this.overrides.jaw === null) {
+      const jawChatter = jawShorted ? Math.abs(Math.sin(this.time * 42.0)) * 0.24 : 0;
+      jawGoal = clamp(jawGoal + dmgFaults.jawSlack * 0.38 + jawChatter, this.allowClosedJaw ? -0.95 : 0.0, 1.05);
     }
     if (this.overrides.jaw !== null) jawGoal = this.overrides.jaw;
 
@@ -2003,6 +2047,11 @@ export class MechaSharkRig {
       const armImpulse = -sp.headX.v * 0.015 * physStr * this.motionScale.armSwing;
       sp.armL.stepFixed(armLBase + armImpulse, FIXED_PHYSICS_DT, 1.0);
       sp.armR.stepFixed(armRBase + armImpulse, FIXED_PHYSICS_DT, 1.0);
+      // Hard anatomical bounds so rapid shock/impact bursts NEVER spin arms 360°!
+      sp.armL.x = clamp(sp.armL.x, -0.26, 0.26);
+      sp.armR.x = clamp(sp.armR.x, -0.26, 0.26);
+      sp.armL.v = clamp(sp.armL.v, -2.8, 2.8);
+      sp.armR.v = clamp(sp.armR.v, -2.8, 2.8);
       sp.jaw.stepFixed(jawGoal, FIXED_PHYSICS_DT, 1.0);
       sp.mouthWidth.stepFixed(mouthWidthGoal, FIXED_PHYSICS_DT, 1.0);
       sp.cornerLift.stepFixed(cornerLiftGoal, FIXED_PHYSICS_DT, 1.0);
@@ -2081,11 +2130,12 @@ export class MechaSharkRig {
     const headTilt = tiltOverride ? sp.headTilt.x : clamp(sp.headTilt.x, -0.12, 0.12);
     const recoil = sp.recoil.x;
     const finLag = sp.dorsalFin.x * physStr;
-    const tailA0 = clamp(tailActive0 + sp.tailSeg0.x * physStr, -0.24, 0.24);
-    const tailA1 = clamp(tailActive1 + sp.tailSeg1.x * physStr, -0.26, 0.26);
+    const tailTwitch = tailShorted ? Math.sin(this.time * 48.0) * 0.065 : 0;
+    const tailA0 = clamp(tailActive0 + sp.tailSeg0.x * physStr + tailTwitch, -0.24, 0.24);
+    const tailA1 = clamp(tailActive1 + sp.tailSeg1.x * physStr + tailTwitch * 0.7, -0.26, 0.26);
     const tailA2 = clamp(tailActive2 + sp.tailSeg2.x * physStr, -0.28, 0.28);
-    const armLRot = sp.armL.x;
-    const armRRot = sp.armR.x;
+    const armLRot = clamp(sp.armL.x, -0.26, 0.26);
+    const armRRot = clamp(sp.armR.x, -0.26, 0.26);
     const jawOpen = clamp(sp.jaw.x, this.allowClosedJaw ? -0.95 : 0.0, 1.1);
     const mouthWidth = clamp(sp.mouthWidth.x, -0.08, 0.07);
     const cornerLift = clamp(sp.cornerLift.x, -1.0, 1.0);
@@ -2128,30 +2178,58 @@ export class MechaSharkRig {
       }
     }
 
-    if (dmgFaults && (dmgFaults.opticFlicker > 0.02 || dmgFaults.opticGlitchTimer > 0 || dmgFaults.shockTimer > 0)) {
-      const fWave = Math.sin(this.time * 53.0) * Math.sin(this.time * 23.7);
-      const glitchProb = clamp(dmgFaults.opticFlicker * 0.55 + (dmgFaults.opticGlitchTimer > 0 ? 0.35 : 0) + (dmgFaults.shockTimer > 0 ? 0.45 : 0), 0, 0.92);
-      if (fWave > 1.0 - glitchProb) {
-        pulse *= 0.22;
-        glitchX += (this._rand() - 0.5) * 6.5;
-      } else {
-        pulse *= 1.0 - dmgFaults.opticFlicker * 0.24;
+    let pulseL = pulse;
+    let pulseR = pulse;
+    let glitchXL = glitchX;
+    let glitchXR = glitchX;
+    const opticLDead = Boolean(dmgFaults && (dmgFaults.opticLBroken || dmgFaults.coreOffline));
+    const opticRDead = Boolean(dmgFaults && (dmgFaults.opticRBroken || dmgFaults.coreOffline));
+
+    if (dmgFaults) {
+      const fWaveL = Math.sin(this.time * 53.0) * Math.sin(this.time * 23.7);
+      const fWaveR = Math.sin(this.time * 49.0 + 1.4) * Math.sin(this.time * 27.1);
+      const sharedGlitch = (dmgFaults.opticGlitchTimer > 0 ? 0.32 : 0) + (dmgFaults.shockTimer > 0 ? 0.45 : 0);
+
+      if (!opticLDead && (dmgFaults.opticLFlicker > 0.02 || sharedGlitch > 0)) {
+        const probL = clamp(dmgFaults.opticLFlicker * 0.65 + sharedGlitch, 0, 0.92);
+        if (fWaveL > 1.0 - probL) {
+          pulseL *= 0.14;
+          glitchXL += (this._rand() - 0.5) * 6.5;
+        } else {
+          pulseL *= 1.0 - dmgFaults.opticLFlicker * 0.42;
+        }
+      }
+      if (!opticRDead && (dmgFaults.opticRFlicker > 0.02 || sharedGlitch > 0)) {
+        const probR = clamp(dmgFaults.opticRFlicker * 0.65 + sharedGlitch, 0, 0.92);
+        if (fWaveR > 1.0 - probR) {
+          pulseR *= 0.14;
+          glitchXR += (this._rand() - 0.5) * 6.5;
+        } else {
+          pulseR *= 1.0 - dmgFaults.opticRFlicker * 0.42;
+        }
       }
     }
 
     const sleepyDim = 1.0 - this.sleepyFactor * 0.10;
-    const eyeIntensity = s.eyeIntensity * pulse * sleepyDim * this.overrides.eyeGlow;
-    const eyeBloom = clamp(0.46 * eyeIntensity, 0.0, 0.95);
+    const eyeIntensityL = opticLDead ? 0.05 : s.eyeIntensity * pulseL * sleepyDim * this.overrides.eyeGlow;
+    const eyeIntensityR = opticRDead ? 0.05 : s.eyeIntensity * pulseR * sleepyDim * this.overrides.eyeGlow;
+    const eyeBloomL = opticLDead ? 0.0 : clamp(0.46 * eyeIntensityL, 0.0, 0.95);
+    const eyeBloomR = opticRDead ? 0.0 : clamp(0.46 * eyeIntensityR, 0.0, 0.95);
     const eyeR = s.eyeColor[0];
     const eyeG = s.eyeColor[1];
     const eyeB = s.eyeColor[2];
 
-    // 9. Error recoil micro-shake + live electric shock tremor
-    const shockTremorX = dmgFaults && dmgFaults.shockTimer > 0 ? Math.sin(this.time * 92.0) * 6.5 : 0;
+    // 9. Error recoil micro-shake + localized per-part short-circuit / shock tremors
+    const torsoTremorX = torsoShorted ? Math.sin(this.time * 78.0) * 4.5 : 0;
+    const headTremorX = headShorted ? Math.sin(this.time * 86.0) * 4.2 : 0;
+    const shockTremorX =
+      dmgFaults && dmgFaults.shockTimer > 0 && !torsoShorted && !headShorted
+        ? Math.sin(this.time * 92.0) * 3.0
+        : 0;
     const shakeX =
       (this.stateName === "error"
         ? Math.sin(this.time * 38.0) * 5.0 * Math.exp(-this.stateTime * 1.3) + recoil * 5.0 * physStr
-        : recoil * 3.2 * physStr) + shockTremorX;
+        : recoil * 3.2 * physStr) + torsoTremorX + shockTremorX;
 
     // 10. Apply poses to all layers (zero per-frame closures, Map lookups, or array allocations)
     const L = this._layers;
@@ -2162,7 +2240,8 @@ export class MechaSharkRig {
       (this.stateName === "thinking" ? 6.0 : 0) +
       this.sleepyFactor * 8.0 -
       (this.stateName === "done" ? 5.0 : 0) +
-      braceAmt * 14.0;
+      braceAmt * 12.0 +
+      (dmgThreat ? dmgThreat.braceCrouchY : 0);
     this._smoothCrouch = lerp(this._smoothCrouch, crouchTarget, kPosture);
 
     const armLiftTarget = this.stateName === "done" ? -3.5 : this.stateName === "thinking" ? 3.0 : 0;
@@ -2180,7 +2259,9 @@ export class MechaSharkRig {
         ? Math.sin(this.stateTime * Math.PI * 3.8) * 7.5 * (1.0 - this.stateTime / 1.05)
         : 0;
     const nodTarget =
-      (this.stateName === "thinking"
+      (coreOffline
+        ? 22.0
+        : this.stateName === "thinking"
         ? 7.5 + Math.sin(this.breathPhase) * 2.8
         : this.stateName === "working"
         ? 3.0 + Math.sin(this.time * 2.8) * 3.2
@@ -2197,11 +2278,11 @@ export class MechaSharkRig {
         : 0) + braceAmt * 8.5;
     this._smoothNodY = lerp(this._smoothNodY, nodTarget, kPosture);
 
-    // Root: legs_base (feet grounded; motionScale.hipSway/crouch/torsoLean keeps heavy mecha stance planted)
-    const hipSwayPx = (bodySway * 7.5 + headX * 5.0 + shakeX * 0.35 + grooveSway * 7.6 - braceSide * braceAmt * 13.0) * this.motionScale.hipSway;
+    // Root: legs_base (feet grounded; includes subtle boxing shoulder-roll sway & lean when guarding)
+    const hipSwayPx = (bodySway * 7.5 + headX * 5.0 + shakeX * 0.35 + grooveSway * 7.6 - braceSide * braceAmt * 22.0) * this.motionScale.hipSway;
     const crouchPx = (breathSigned * 2.2 + this._smoothCrouch + grooveBob * 4.7) * this.motionScale.crouch;
     const torsoLean =
-      (bodySway * 0.011 + headX * 0.016) * this.motionScale.torsoLean +
+      (bodySway * 0.011 + headX * 0.016 - braceSide * braceAmt * 0.022) * this.motionScale.torsoLean +
       grooveSway * 0.013 +
       (this.stateName === "working" ? Math.sin(this.time * 2.6) * 0.006 * Math.max(0.35, this.motionScale.torsoLean) : 0);
 
@@ -2272,36 +2353,27 @@ export class MechaSharkRig {
     const armLLayer = L.armL;
     if (armLLayer) {
       const p = armLLayer.pose;
-      const armLDroopY = dmgFaults?.armLDisabled
-        ? 12.0
-        : armLHasGuardSprite
-        ? -dmgThreat.armLGuardAmt * 4.0 - dmgThreat.armLSwapPop * 8.0 + dmgThreat.armLGuardFlash * 7.0
-        : dmgThreat
-        ? -dmgThreat.armLGuardAmt * 11.0
-        : 0.0;
-      const armLGuardTx = armLHasGuardSprite
-        ? -dmgThreat.armLSwapPop * 5.0 + dmgThreat.armLGuardFlash * 6.0
-        : 0.0;
-      p.tx = shLX + armLGuardTx; p.ty = shLY + this._smoothArmLiftY + armLDroopY; p.rot = armLRot;
-      p.deformParams[0] = sp.armL.v * 0.055 * physStr * this.motionScale.armLag * (armLHasGuardSprite ? 0.35 : 1.0); p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
+      const canSteerL = Boolean(dmgThreat && !dmgFaults?.armLDisabled && !coreOffline && !armLShorted);
+      // Clean distortion-free rigid guard rotation anchored to collarbone seam (0px collarbone gap, 0% warp)
+      const armLDroopY = dmgFaults?.armLDisabled || coreOffline ? 12.0 : 0.0;
+      p.tx = shLX + (canSteerL ? dmgThreat.armLTx : 0);
+      p.ty = shLY + this._smoothArmLiftY + armLDroopY + (canSteerL ? dmgThreat.armLTy : 0);
+      p.rot = clamp((armLHasGuardSprite ? clamp(armLRot * 0.45, -0.05, 0.05) : armLRot) + (canSteerL ? dmgThreat.armLRot : 0), -0.32, 0.32);
+      p.deformParams[0] = clamp(sp.armL.v * 0.055 * physStr * this.motionScale.armLag * (armLHasGuardSprite ? 0.16 : 1.0), -0.16, 0.16);
+      p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
       p.softJiggle[0] = armLSX; p.softJiggle[1] = armLSY; p.softJiggle[2] = 0; p.softJiggle[3] = 0;
       this._writePokeImpulse(p.softImpulse, "arm_left", physStr);
     }
     const armRLayer = L.armR;
     if (armRLayer) {
       const p = armRLayer.pose;
-      const armRDroopY = dmgFaults?.armRDisabled
-        ? 12.0
-        : armRHasGuardSprite
-        ? -dmgThreat.armRGuardAmt * 4.0 - dmgThreat.armRSwapPop * 8.0 + dmgThreat.armRGuardFlash * 7.0
-        : dmgThreat
-        ? -dmgThreat.armRGuardAmt * 11.0
-        : 0.0;
-      const armRGuardTx = armRHasGuardSprite
-        ? dmgThreat.armRSwapPop * 5.0 - dmgThreat.armRGuardFlash * 6.0
-        : 0.0;
-      p.tx = shRX + armRGuardTx; p.ty = shRY + this._smoothArmLiftY + armRDroopY; p.rot = armRRot;
-      p.deformParams[0] = sp.armR.v * 0.055 * physStr * this.motionScale.armLag * (armRHasGuardSprite ? 0.35 : 1.0); p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
+      const canSteerR = Boolean(dmgThreat && !dmgFaults?.armRDisabled && !coreOffline && !armRShorted);
+      const armRDroopY = dmgFaults?.armRDisabled || coreOffline ? 12.0 : 0.0;
+      p.tx = shRX + (canSteerR ? dmgThreat.armRTx : 0);
+      p.ty = shRY + this._smoothArmLiftY + armRDroopY + (canSteerR ? dmgThreat.armRTy : 0);
+      p.rot = clamp((armRHasGuardSprite ? clamp(armRRot * 0.45, -0.05, 0.05) : armRRot) + (canSteerR ? dmgThreat.armRRot : 0), -0.32, 0.32);
+      p.deformParams[0] = clamp(sp.armR.v * 0.055 * physStr * this.motionScale.armLag * (armRHasGuardSprite ? 0.16 : 1.0), -0.16, 0.16);
+      p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
       p.softJiggle[0] = armRSX; p.softJiggle[1] = armRSY; p.softJiggle[2] = 0; p.softJiggle[3] = 0;
       this._writePokeImpulse(p.softImpulse, "arm_right", physStr);
     }
@@ -2309,7 +2381,7 @@ export class MechaSharkRig {
     // Head base & neck collar: head follows upper body naturally without dropping abruptly on bass kicks
     const parallaxX = headX * 16.0;
     const parallaxY = headY * 9.5;
-    const headTx = clamp(parallaxX * 0.52, -9.5, 9.5) + shakeX * 0.65;
+    const headTx = clamp(parallaxX * 0.52, -9.5, 9.5) + shakeX * 0.65 + headTremorX;
     const headTy = clamp(parallaxY * 0.42, -6.5, 6.5) + this._smoothNodY - recoil * 4.0 * physStr;
 
     let nkX = 0, nkY = 0;
@@ -2433,9 +2505,10 @@ export class MechaSharkRig {
       p.sx = 1.0 - farR * scleraShrink + farL * scleraExpand;
     }
 
-    // Glowing Irises (clipped to eye_sclera_* in fragment shader!)
+    // Glowing Irises (clipped to eye_sclera_* in fragment shader; dead optics turn pitch black!)
     const irisCfg = this.rigConfig.irisTravelPx;
-    const irisX = clamp(lookX * (irisCfg?.x ?? 14.0), irisCfg?.clampX?.[0] ?? -13, irisCfg?.clampX?.[1] ?? 13) + glitchX;
+    const baseIrisX = clamp(lookX * (irisCfg?.x ?? 14.0), irisCfg?.clampX?.[0] ?? -13, irisCfg?.clampX?.[1] ?? 13);
+    const irisX = baseIrisX + glitchX;
     const irisY = clamp(lookY * (irisCfg?.y ?? 9.0), irisCfg?.clampY?.[0] ?? -7, irisCfg?.clampY?.[1] ?? 9);
     const irisScale =
       this.stateName === "error"
@@ -2453,38 +2526,49 @@ export class MechaSharkRig {
     const irisL = L.irisL;
     if (irisL) {
       const p = irisL.pose;
-      p.tx = irisX; p.ty = irisY;
+      p.tx = opticLDead ? 0 : baseIrisX + glitchXL;
+      p.ty = opticLDead ? 0 : irisY;
       p.sx = irisScale * (1.0 - farL * irisShrink + farR * irisExpand);
       p.sy = irisScale;
-      p.tint[0] = eyeR; p.tint[1] = eyeG; p.tint[2] = eyeB;
-      p.intensity = eyeIntensity;
-      p.bloom = eyeBloom;
+      if (opticLDead) {
+        p.tint[0] = 0.02; p.tint[1] = 0.024; p.tint[2] = 0.032;
+      } else {
+        p.tint[0] = eyeR; p.tint[1] = eyeG; p.tint[2] = eyeB;
+      }
+      p.intensity = eyeIntensityL;
+      p.bloom = eyeBloomL;
     }
     const irisR = L.irisR;
     if (irisR) {
       const p = irisR.pose;
-      p.tx = irisX; p.ty = irisY;
+      p.tx = opticRDead ? 0 : baseIrisX + glitchXR;
+      p.ty = opticRDead ? 0 : irisY;
       p.sx = irisScale * (1.0 - farR * irisShrink + farL * irisExpand);
       p.sy = irisScale;
-      p.tint[0] = eyeR; p.tint[1] = eyeG; p.tint[2] = eyeB;
-      p.intensity = eyeIntensity;
-      p.bloom = eyeBloom;
+      if (opticRDead) {
+        p.tint[0] = 0.02; p.tint[1] = 0.024; p.tint[2] = 0.032;
+      } else {
+        p.tint[0] = eyeR; p.tint[1] = eyeG; p.tint[2] = eyeB;
+      }
+      p.intensity = eyeIntensityR;
+      p.bloom = eyeBloomR;
     }
 
-    // Armored Eyelid shutters (clipped to eye_sclera_*; slide down from eyelidSlidePx to 0px + subtle smile arch!)
+    // Armored Eyelid shutters (keep destroyed optics visibly open & pitch black instead of hiding behind normal blinks)
     const eyelidSlidePx = this.rigConfig.eyelidSlidePx ?? -32.0;
     const lidSlideY = (1.0 - clamp(this.blinkValue, 0, 1)) * eyelidSlidePx;
     const lidOpacity = this.blinkValue > 0.015 ? 1.0 : 0.0;
+    const hideBlinkOnDead = this.stateName !== "sleeping" && this.stateName !== "drowsy";
     const lidL = L.lidL;
     if (lidL) {
       const p = lidL.pose;
-      p.tx = 0; p.ty = lidSlideY; p.opacity = lidOpacity;
+      p.tx = 0; p.ty = lidSlideY; p.opacity = opticLDead && hideBlinkOnDead ? 0.0 : lidOpacity;
       p.deformParams[0] = this._smoothSmileArch; p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
     }
     const lidR = L.lidR;
     if (lidR) {
       const p = lidR.pose;
-      p.tx = 0; p.ty = lidSlideY; p.opacity = lidOpacity;
+      p.tx = 0; p.ty = lidSlideY; p.opacity = opticRDead && hideBlinkOnDead ? 0.0 : lidOpacity;
       p.deformParams[0] = this._smoothSmileArch; p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
     }
 
@@ -2523,21 +2607,23 @@ export class MechaSharkRig {
     const browRRot = (baseMood - asym * 0.55) * browRotGain;
     const asymDropL = this.motionScale.browMaxDownPx < 4.0 ? asym * 2.2 : asym * 6.5;
 
+    const browLDmg = dmgFaults ? dmgFaults.browLDamage : 0;
+    const browRDmg = dmgFaults ? dmgFaults.browRDamage : 0;
     const browL = L.browL;
     if (browL) {
       const p = browL.pose;
       p.tx = parallaxX * (browParallax - farL * browFarParallaxDamp);
-      p.ty = Math.min(this.motionScale.browMaxDownPx, parallaxY * 0.25 + browBaseY + asymDropL);
+      p.ty = Math.min(this.motionScale.browMaxDownPx + 3.0, parallaxY * 0.25 + browBaseY + asymDropL + browLDmg * 2.5);
       p.sx = 1.0 - farL * browShrink + farR * browExpand;
-      p.rot = browLRot;
+      p.rot = browLRot - browLDmg * 0.09;
     }
     const browR = L.browR;
     if (browR) {
       const p = browR.pose;
       p.tx = parallaxX * (browParallax - farR * browFarParallaxDamp);
-      p.ty = Math.min(this.motionScale.browMaxDownPx, parallaxY * 0.25 + browBaseY - asym * 3.5);
+      p.ty = Math.min(this.motionScale.browMaxDownPx + 3.0, parallaxY * 0.25 + browBaseY - asym * 3.5 + browRDmg * 2.5);
       p.sx = 1.0 - farR * browShrink + farL * browExpand;
-      p.rot = browRRot;
+      p.rot = browRRot + browRDmg * 0.09;
     }
 
     // 11. Track actual rendered pose-delta visual speed for LTPO-style adaptive 120 fps boost
@@ -2648,8 +2734,15 @@ export class MechaSharkRig {
     if (this.reaction.timer > 0 || this.stateTime < 1.15) return true;
     if (
       this.destruction?.enabled &&
-      (this.destruction.threat.active ||
+      (this.destruction.threat.visionActive ||
+        this.destruction.threat.blindGuardActive ||
+        this.destruction.threat.blindReactionPending ||
+        this.destruction.threat.armLGuardAmt > 0.02 ||
+        this.destruction.threat.armRGuardAmt > 0.02 ||
         this.destruction.faults.shockTimer > 0 ||
+        this.destruction.faults.shortCircuitStunTimer > 0 ||
+        this.destruction.faults.partStatus?.anyFire ||
+        this.destruction.faults.partStatus?.anyShorted ||
         this.destruction.faults.opticGlitchTimer > 0 ||
         this.destruction.getHitstopActive())
     ) {
