@@ -69,8 +69,8 @@
 
 ### Built-in Characters
 
-- **Mecha-Shark**: 18-layer rig (`1752x2336`) with soft-muscle physics and procedural suit finish.
-- **Quasar**: 20-layer rig (`1784x2240`) with articulated wings and horns, plus heavier armor physics.
+- **Mecha-Shark**: A dependable mechanical shark with a black artificial muscle frame.
+- **Quasar**: A composed, white-armored mechanical dragon from the distant future, looking for ordinary company.
 
 ## Features
 

@@ -22,6 +22,7 @@ uniform vec2 uHeadPivotPx;    // Head pivot in pixel space (used by neck_soft)
 uniform vec2 uTailAxis;       // Normalized tail spine axis vector (per-character)
 uniform float uTailSegLen;    // Tail FK segment length in canonical px (per-character)
 uniform vec4 uTailBellyBulge; // Optional static bottom-belly rounding (px, centerX, radiusX, startY)
+uniform vec4 uTorsoZones;     // (topLo, topHi, chestFadeEnd, absStart) in torso_base bbox frac.y
 uniform int  uDeformMode;     // 0=rigid, 1=torso_breath, 2=tail_bend, 3=arm_pendulum, 4=legs_anchor, 5=jaw_open, 6=neck_soft, 7=eyelid_curve, 8=wing_flap
 uniform vec4 uDeformParams;   // Mode-specific deform parameters
 uniform vec4 uSoftJiggle;     // (primaryX, primaryY, secondaryX, secondaryY) in px
@@ -58,16 +59,16 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
              + (1.0 - cos(lean)) * (uPivotPx.y - pos.y) * 0.35 * upperW;
 
     float edgeSafeX = smoothstep(0.06, 0.18, frac.x) * smoothstep(0.94, 0.82, frac.x);
-    // Keep top collar insertion (y <= ~540) firmly tucked beneath neck_collar so pulling chest down never reveals the cut edge
-    float edgeSafeTop = smoothstep(0.18, 0.30, frac.y);
-    float chestZone = smoothstep(0.62, 0.30, frac.y) * edgeSafeTop * edgeSafeX;
-    float absZone = smoothstep(0.38, 0.56, frac.y) * smoothstep(0.84, 0.66, frac.y) * edgeSafeX;
+    // Keep top collar insertion softly anchored while allowing character-calibrated upper chest flex
+    float edgeSafeTop = smoothstep(uTorsoZones.x, uTorsoZones.y, frac.y);
+    float chestZone = smoothstep(uTorsoZones.z, uTorsoZones.y, frac.y) * edgeSafeTop * edgeSafeX;
+    float absZone = smoothstep(uTorsoZones.w, uTorsoZones.w + 0.18, frac.y) * smoothstep(0.84, 0.66, frac.y) * edgeSafeX;
     float groinX = smoothstep(0.24, 0.38, frac.x) * smoothstep(0.76, 0.62, frac.x);
     float groinY = smoothstep(0.70, 0.83, frac.y) * smoothstep(1.00, 0.93, frac.y);
     float groinZone = groinX * groinY;
 
-    // Extra downward guard near upper chest rim so downward chest pulls stay under neck_collar while upward pushes remain lively
-    float topDownGuard = smoothstep(0.21, 0.35, frac.y);
+    // Extra downward guard near upper chest rim so downward chest pulls stay clean while upward pushes remain lively
+    float topDownGuard = smoothstep(uTorsoZones.x + 0.03, uTorsoZones.y + 0.05, frac.y);
     // Independent left/right chest soft-body blend (screen-left = char right via uSoftJiggleAux.xy, screen-right = char left via uSoftJiggle.xy)
     float rightSide = smoothstep(0.54, 0.46, frac.x);
     vec2 rawChest = mix(uSoftJiggle.xy, uSoftJiggleAux.xy, rightSide);
@@ -77,7 +78,7 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
     );
     vec2 guardedPoke = vec2(
       poke.x,
-      min(poke.y, 0.0) + max(poke.y, 0.0) * mix(topDownGuard, 1.0, smoothstep(0.34, 0.44, frac.y))
+      min(poke.y, 0.0) + max(poke.y, 0.0) * mix(topDownGuard, 1.0, smoothstep(uTorsoZones.y + 0.04, uTorsoZones.y + 0.14, frac.y))
     );
 
     vec2 muscleJiggle = (
@@ -759,6 +760,7 @@ export class WebGL2RigEngine {
     this.tailAxis = [0.921728, 0.387837];
     this.tailSegLen = 280.0;
     this.tailBellyBulge = [0.0, 0.5, 0.25, 0.7];
+    this.torsoZones = [0.18, 0.30, 0.62, 0.38];
     this.legExtendPx = 0.0;
     this.features = {
       hipSeamFeather: true,
@@ -877,6 +879,7 @@ export class WebGL2RigEngine {
       tailAxis: gl.getUniformLocation(prog, "uTailAxis"),
       tailSegLen: gl.getUniformLocation(prog, "uTailSegLen"),
       tailBellyBulge: gl.getUniformLocation(prog, "uTailBellyBulge"),
+      torsoZones: gl.getUniformLocation(prog, "uTorsoZones"),
       deformMode: gl.getUniformLocation(prog, "uDeformMode"),
       deformParams: gl.getUniformLocation(prog, "uDeformParams"),
       softJiggle: gl.getUniformLocation(prog, "uSoftJiggle"),
@@ -1326,6 +1329,11 @@ export class WebGL2RigEngine {
           Number(tb.startY) || 0.70,
         ]
       : [0.0, 0.5, 0.25, 0.7];
+    const tz = this.manifest.rigConfig?.torsoSoftZones;
+    this.torsoZones =
+      Array.isArray(tz) && tz.length === 4
+        ? [Number(tz[0]), Number(tz[1]), Number(tz[2]), Number(tz[3])]
+        : [0.18, 0.30, 0.62, 0.38];
     this.legExtendPx = Number(this.manifest.rigConfig?.legExtendPx) || 0.0;
 
     const headDef = (this.manifest.layers || []).find((l) => l.id === "head_base");
@@ -2434,6 +2442,13 @@ export class WebGL2RigEngine {
         this.tailBellyBulge[1],
         this.tailBellyBulge[2],
         this.tailBellyBulge[3]
+      );
+      gl.uniform4f(
+        this.uniforms.torsoZones,
+        this.torsoZones[0],
+        this.torsoZones[1],
+        this.torsoZones[2],
+        this.torsoZones[3]
       );
       gl.uniform2f(this.uniforms.blushCenterR, this.blushCfg.rightCenter[0], this.blushCfg.rightCenter[1]);
       gl.uniform2f(this.uniforms.blushCenterL, this.blushCfg.leftCenter[0], this.blushCfg.leftCenter[1]);

@@ -289,12 +289,14 @@ function applyLocalDeform(
   softJiggleAux,
   pelvisSoft,
   softImpulse,
-  tailCfg = null
+  tailCfg = null,
+  torsoZones = null
 ) {
   const rawPoke = computeLocalizedPoke(fx, fy, softImpulse);
   const pokeX = rawPoke[0] * softW;
   const pokeY = rawPoke[1] * softW;
   const aux = softJiggleAux || [0, 0, 0, 0];
+  const tz = Array.isArray(torsoZones) && torsoZones.length === 4 ? torsoZones : [0.18, 0.30, 0.62, 0.38];
 
   if (mode === 1) {
     // torso_breath
@@ -311,14 +313,14 @@ function applyLocalDeform(
       (1.0 - Math.cos(lean)) * (pivotPx[1] - py) * 0.35 * upperW;
 
     const edgeSafeX = smoothstep(0.06, 0.18, fx) * smoothstep(0.94, 0.82, fx);
-    const edgeSafeTop = smoothstep(0.18, 0.30, fy);
-    const chestZone = smoothstep(0.62, 0.30, fy) * edgeSafeTop * edgeSafeX;
-    const absZone = smoothstep(0.38, 0.56, fy) * smoothstep(0.84, 0.66, fy) * edgeSafeX;
+    const edgeSafeTop = smoothstep(tz[0], tz[1], fy);
+    const chestZone = smoothstep(tz[2], tz[1], fy) * edgeSafeTop * edgeSafeX;
+    const absZone = smoothstep(tz[3], tz[3] + 0.18, fy) * smoothstep(0.84, 0.66, fy) * edgeSafeX;
     const groinX = smoothstep(0.24, 0.38, fx) * smoothstep(0.76, 0.62, fx);
     const groinY = smoothstep(0.70, 0.83, fy) * smoothstep(1.0, 0.93, fy);
     const groinZone = groinX * groinY;
 
-    const topDownGuard = smoothstep(0.21, 0.35, fy);
+    const topDownGuard = smoothstep(tz[0] + 0.03, tz[1] + 0.05, fy);
     const rightSide = smoothstep(0.54, 0.46, fx);
     const rawChestX = mix(softJiggle[0], aux[0], rightSide);
     const rawChestY = mix(softJiggle[1], aux[1], rightSide);
@@ -327,7 +329,7 @@ function applyLocalDeform(
     const guardedPokeX = pokeX;
     const guardedPokeY =
       Math.min(pokeY, 0.0) +
-      Math.max(pokeY, 0.0) * mix(topDownGuard, 1.0, smoothstep(0.34, 0.44, fy));
+      Math.max(pokeY, 0.0) * mix(topDownGuard, 1.0, smoothstep(tz[1] + 0.04, tz[1] + 0.14, fy));
 
     const mjX = (chestDispX * chestZone + softJiggle[2] * absZone + pelvisSoft[0] * groinZone) * softW;
     const mjY = (chestDispY * chestZone + softJiggle[3] * absZone + pelvisSoft[1] * groinZone) * softW;
@@ -564,11 +566,15 @@ function buildGridMesh(manifest, def, sampleMap) {
       : null,
   };
 
+  const tzRaw = manifest.rigConfig?.torsoSoftZones;
+  const torsoZones = Array.isArray(tzRaw) && tzRaw.length === 4 ? tzRaw.map(Number) : [0.18, 0.30, 0.62, 0.38];
+
   return {
     def,
     mode: DEFORM_MODE_MAP[def.mesh?.mode || "rigid"] ?? 0,
     pivotPx: [def.pivot[0] * cw, def.pivot[1] * ch],
     tailCfg,
+    torsoZones,
     verts,
     tris,
     restAreas,
@@ -576,7 +582,7 @@ function buildGridMesh(manifest, def, sampleMap) {
 }
 
 function evalMeshQuality(mesh, canvasSize, pose, uniformSoftOverride = null) {
-  const { mode, pivotPx, tailCfg, verts, tris, restAreas } = mesh;
+  const { mode, pivotPx, tailCfg, torsoZones, verts, tris, restAreas } = mesh;
   const dp = pose.deformParams || [0, 0, 0, 0];
   const sj = pose.softJiggle || [0, 0, 0, 0];
   const sjAux = pose.softJiggleAux || [0, 0, 0, 0];
@@ -587,7 +593,7 @@ function evalMeshQuality(mesh, canvasSize, pose, uniformSoftOverride = null) {
   for (let i = 0; i < verts.length; i++) {
     const v = verts[i];
     const sw = uniformSoftOverride === null ? v.sw : uniformSoftOverride;
-    out[i] = applyLocalDeform(mode, v.px, v.py, v.fx, v.fy, sw, pivotPx, canvasSize, dp, sj, sjAux, ps, si, tailCfg);
+    out[i] = applyLocalDeform(mode, v.px, v.py, v.fx, v.fy, sw, pivotPx, canvasSize, dp, sj, sjAux, ps, si, tailCfg, torsoZones);
   }
 
   let inverted = 0;
@@ -1575,6 +1581,67 @@ function runSuite8MultiCharacters() {
       !idleRig.isHighMotion(),
       `[Suite 8:${entry.id}] idle + far mouse should not trigger 120 Auto (env=${idleRig._motionEnv.toFixed(1)})`
     );
+
+    // Verify sleeping -> drowsy manual transition sticks (idleElapsed resets out of >=600s sleep band)
+    // and characters with eyelid dead-zones keep drowsy eyelids clearly lower than idle across a full cycle.
+    const restRig = new MechaSharkRig(createMockEngine(manifest), manifest, { seed: 777 });
+    restRig.blinkTimer = 999;
+    for (let i = 0; i < 60; i++) restRig.update(1 / 60, 1 / 60);
+    const idleLid = restRig.blinkValue;
+    restRig.setState("sleeping");
+    for (let i = 0; i < 60; i++) restRig.update(1 / 60, 1 / 60);
+    assert(restRig.stateName === "sleeping", `[Suite 8:${entry.id}] Expected sleeping state`);
+    restRig.setState("drowsy");
+    let minDrowsyLid = Infinity;
+    for (let i = 0; i < 480; i++) {
+      restRig.blinkTimer = 999;
+      restRig.update(1 / 60, 1 / 60);
+      if (i >= 90 && restRig.blinkValue < minDrowsyLid) {
+        minDrowsyLid = restRig.blinkValue;
+      }
+    }
+    assert(
+      restRig.stateName === "drowsy",
+      `[Suite 8:${entry.id}] sleeping -> drowsy reverted to ${restRig.stateName} (idleElapsed=${restRig.idleElapsed})`
+    );
+    assert(
+      minDrowsyLid >= idleLid + 0.20,
+      `[Suite 8:${entry.id}] drowsy eyelid lifted too close to idle: minDrowsy=${minDrowsyLid.toFixed(3)} vs idle=${idleLid.toFixed(3)}`
+    );
+
+    // Verify character-calibrated upper chest & chest/abs split physics (when softMuscle is enabled)
+    if (manifest.rigConfig?.features?.softMuscle !== false && Array.isArray(manifest.rigConfig?.torsoSoftZones)) {
+      const baseEng = createMockEngine(manifest);
+      const baseRig = new MechaSharkRig(baseEng, manifest, { seed: 888 });
+      const pokeEng = createMockEngine(manifest);
+      const pokeRig = new MechaSharkRig(pokeEng, manifest, { seed: 888 });
+      const upperChestHit = makeHit(manifest, "torso_base", "chest", "muscle", 0.64, 0.14);
+      pokeRig.handlePoke(upperChestHit, 0, 18);
+      for (let i = 0; i < 4; i++) {
+        baseRig.update(1 / 60, 1 / 60);
+        pokeRig.update(1 / 60, 1 / 60);
+      }
+      const torsoMesh = meshes.find((m) => m.def.id === "torso_base");
+      const bp = baseEng.layerMap.get("torso_base").pose;
+      const pp = pokeEng.layerMap.get("torso_base").pose;
+      const [bx, by] = applyLocalDeform(
+        1, upperChestHit.x, upperChestHit.y, 0.64, 0.14, 1.0,
+        torsoMesh.pivotPx, canvasSize, bp.deformParams, bp.softJiggle, bp.softJiggleAux, bp.pelvisSoft, bp.softImpulse,
+        torsoMesh.tailCfg, torsoMesh.torsoZones
+      );
+      const [px, py] = applyLocalDeform(
+        1, upperChestHit.x, upperChestHit.y, 0.64, 0.14, 1.0,
+        torsoMesh.pivotPx, canvasSize, pp.deformParams, pp.softJiggle, pp.softJiggleAux, pp.pelvisSoft, pp.softImpulse,
+        torsoMesh.tailCfg, torsoMesh.torsoZones
+      );
+      const upperDelta = Math.hypot(px - bx, py - by);
+      assert(
+        upperDelta > 0.8 && upperDelta < 12.0,
+        `[Suite 8:${entry.id}] Upper chest poke deflection out of expected subtle range: ${upperDelta.toFixed(3)}px`
+      );
+      const qPoke = evalMeshQuality(torsoMesh, canvasSize, pp, null);
+      assert(qPoke.inverted === 0 && qPoke.minRatio >= MIN_AREA_RATIO, `[Suite 8:${entry.id}] Upper chest poke inverted mesh`);
+    }
     reports.push({ id: entry.id, layers: manifest.layers.length, ...mat });
   }
   return reports;

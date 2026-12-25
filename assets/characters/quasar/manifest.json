@@ -1,5 +1,5 @@
 {
-  "version": "1.5.2",
+  "version": "1.5.3",
   "character": "Quasar",
   "characterId": "quasar",
   "defaultVariant": "standard",
@@ -93,6 +93,12 @@
     "eyelidSlidePx": -52.0,
     "eyelidSquintFloor": 0.18,
     "idleEyelidBase": 0.28,
+    "torsoSoftZones": [
+      0.015,
+      0.085,
+      0.42,
+      0.28
+    ],
     "legExtendPx": 115.0,
     "jawDropPx": {
       "mouthInner": 18.0,
@@ -142,8 +148,8 @@
     },
     "hitZoneSplits": {
       "armHandNormY": 0.575,
-      "torsoChestNormY": 0.415,
-      "torsoAbsNormY": 0.56,
+      "torsoChestNormY": 0.378,
+      "torsoAbsNormY": 0.55,
       "legsPelvisNormY": 0.655,
       "legsThighsNormY": 0.785
     },
@@ -154,19 +160,19 @@
       ],
       "chest": [
         0.485,
-        0.34
+        0.315
       ],
       "chestLeft": [
-        0.575,
-        0.34
+        0.59,
+        0.315
       ],
       "chestRight": [
-        0.395,
-        0.34
+        0.38,
+        0.315
       ],
       "abs": [
         0.485,
-        0.485
+        0.465
       ],
       "pelvis": [
         0.485,
@@ -671,7 +677,7 @@
       "id": "neck_collar",
       "file": "layers/neck_collar.png",
       "parent": "torso_base",
-      "z": 50,
+      "z": 28,
       "pivot": [
         0.4944,
         0.2433

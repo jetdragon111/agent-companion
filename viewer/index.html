@@ -341,7 +341,7 @@
           </svg>
           <span id="lblCheckUpdate">Check for Updates</span>
         </span>
-        <span class="update-row-ver" id="valUpdateVer">v1.5.2</span>
+        <span class="update-row-ver" id="valUpdateVer">v1.5.3</span>
       </button>
     </div>
     </div>
@@ -1242,6 +1242,42 @@
       });
       renderCharacterButtons();
 
+      const savedVariantsByChar = new Map();
+
+      function readSavedVariant(charId = currentCharId) {
+        if (charId && savedVariantsByChar.has(charId)) {
+          return savedVariantsByChar.get(charId);
+        }
+        try {
+          if (charId) {
+            const perChar = localStorage.getItem(`mechaShark.variant.${charId}`);
+            if (perChar) {
+              savedVariantsByChar.set(charId, perChar);
+              return perChar;
+            }
+          }
+          if (!charId || charId === "mecha_shark") {
+            const legacy = localStorage.getItem("mecha_shark_variant");
+            if (legacy) {
+              savedVariantsByChar.set("mecha_shark", legacy);
+              return legacy;
+            }
+          }
+        } catch (_) {}
+        return null;
+      }
+
+      function writeSavedVariant(charId, variantId) {
+        if (!charId || !variantId) return;
+        savedVariantsByChar.set(charId, variantId);
+        try {
+          localStorage.setItem(`mechaShark.variant.${charId}`, variantId);
+          if (charId === "mecha_shark") {
+            localStorage.setItem("mecha_shark_variant", variantId);
+          }
+        } catch (_) {}
+      }
+
       let pendingCharSwitch = null;
       async function applyCharacter(charId, persistBackend = true, persistLocal = true) {
         const target = characterList.find((c) => c.id === charId);
@@ -1259,6 +1295,10 @@
         bumpRenderActivity();
         const prevCharId = currentCharId;
         const prevEntry = resolveCharEntry(prevCharId);
+        const prevVariant = engine.getVariant();
+        if (prevVariant) {
+          writeSavedVariant(prevCharId, prevVariant);
+        }
         const prevState = rig.stateName;
         const prevAudioEnabled = rig.audioReactiveEnabled;
         const prevAudioSens = rig.audioSensitivity;
@@ -1307,7 +1347,8 @@
             characterSelectEl.value = currentCharId;
           }
           syncCharacterFeatureUi();
-          await syncExternalSkins(allExternalSkins, null, false);
+          const savedTargetVariant = readSavedVariant(currentCharId);
+          await syncExternalSkins(allExternalSkins, savedTargetVariant, false);
           syncStateBadgeUi(rig.stateName, currentStatusDetail);
           requestAnimationFrame(updatePanelScrollAffordance);
 
@@ -1331,6 +1372,7 @@
                   ? "../assets/"
                   : `../assets/${prevEntry.assetsBase}`;
               manifest = await engine.loadManifest(fbManifestUrl, fbAssetsBase);
+              currentCharId = prevCharId;
               rig = new MechaSharkRig(engine, manifest, {
                 onSfx: (eventName, meta) => sfx.play(eventName, meta),
                 onAutoStateChange: (nextState) => syncStateBadgeUi(nextState),
@@ -1347,6 +1389,7 @@
                 activeCustomView = { ...prevCustomView };
                 engine.setCameraView(prevCustomView.centerX, prevCustomView.centerY, prevCustomView.zoom, true);
               }
+              await syncExternalSkins(allExternalSkins, prevVariant, false);
             } catch (_) {}
           }
           return { ok: false, character: currentCharId, error: err?.message };
@@ -1430,9 +1473,7 @@
           for (const [k, b] of variantBtnMap) b.classList.toggle("active", k === res.variant);
           if (variantSelectEl.value !== res.variant) variantSelectEl.value = res.variant;
           if (persist) {
-            try {
-              localStorage.setItem("mecha_shark_variant", res.variant);
-            } catch (_) {}
+            writeSavedVariant(currentCharId, res.variant);
             if (isTauri) {
               tauriInvoke("set_active_skin", { skinId: res.variant }).catch(() => {});
             }
@@ -1469,11 +1510,9 @@
           if (mySeq !== variantApplySeq || !res.ok) return;
           for (const [k, b] of variantBtnMap) b.classList.toggle("active", k === res.variant);
           if (variantSelectEl.value !== res.variant) variantSelectEl.value = res.variant;
-          if (persistActivate && activateId && res.variant === activateId) {
-            try {
-              localStorage.setItem("mecha_shark_variant", res.variant);
-            } catch (_) {}
-            if (isTauri) {
+          if (activateId && res.variant === activateId) {
+            writeSavedVariant(currentCharId, res.variant);
+            if (persistActivate && isTauri) {
               tauriInvoke("set_active_skin", { skinId: res.variant }).catch(() => {});
             }
           }
@@ -1665,7 +1704,7 @@
       const DEFAULT_RELEASES_URL = "https://github.com/jetdragon111/agent-companion/releases/latest";
       const updateState = {
         status: "idle", // "idle" | "checking" | "available" | "up_to_date" | "error"
-        currentVersion: manifest.version || "1.5.2",
+        currentVersion: manifest.version || "1.5.3",
         latestVersion: null,
         releaseUrl: DEFAULT_RELEASES_URL,
       };
@@ -2975,21 +3014,34 @@
           : window.location.origin;
 
       const urlVariant = params.get("variant");
-      let savedVariant = null;
-      try {
-        savedVariant = localStorage.getItem("mecha_shark_variant");
-      } catch (_) {}
+
+      async function applyInitialExternalSkins(list, markerActive, persistMarker) {
+        await syncExternalSkins(list);
+        if (markerActive) {
+          const markerSkin = allExternalSkins.find((s) => s?.id === markerActive);
+          const markerChar = (markerSkin?.character || "mecha_shark").toLowerCase();
+          if (markerChar !== currentCharId && !readSavedVariant(markerChar)) {
+            savedVariantsByChar.set(markerChar, markerActive);
+          }
+        }
+        const avail = engine.getVariants();
+        const savedForChar = readSavedVariant(currentCharId);
+        const target =
+          (urlVariant && avail[urlVariant] ? urlVariant : null) ||
+          (markerActive && avail[markerActive] ? markerActive : null) ||
+          (savedForChar && avail[savedForChar] ? savedForChar : null);
+        if (target && target !== engine.getVariant()) {
+          await applyVariant(target, Boolean(persistMarker && markerActive && target === markerActive), false);
+          writeSavedVariant(currentCharId, engine.getVariant());
+        }
+      }
 
       if (isTauri) {
         tauriInvoke("list_external_skins")
           .then(async (payload) => {
             const list = Array.isArray(payload) ? payload : payload?.skins || [];
             const markerActive = Array.isArray(payload) ? null : payload?.active || null;
-            await syncExternalSkins(list);
-            const target = urlVariant || markerActive || savedVariant;
-            if (target && target !== engine.getVariant() && engine.getVariants()[target]) {
-              await applyVariant(target, Boolean(markerActive && target === markerActive), false);
-            }
+            await applyInitialExternalSkins(list, markerActive, true);
           })
           .catch(() => {});
       } else if (bridgeOrigin) {
@@ -2998,11 +3050,7 @@
           .then(async (data) => {
             const list = data?.skins || [];
             const markerActive = data?.active || null;
-            await syncExternalSkins(list);
-            const target = urlVariant || markerActive || savedVariant;
-            if (target && target !== engine.getVariant() && engine.getVariants()[target]) {
-              await applyVariant(target, false, false);
-            }
+            await applyInitialExternalSkins(list, markerActive, false);
           })
           .catch(() => {});
       } else if (urlVariant && urlVariant !== engine.getVariant() && engine.getVariants()[urlVariant]) {

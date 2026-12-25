@@ -1,7 +1,7 @@
 {
   "name": "agent-companion",
   "private": true,
-  "version": "1.5.2",
+  "version": "1.5.3",
   "description": "Agent Companion - WebGL2 2.5D Desktop Companion Overlay (Tauri v2)",
   "scripts": {
     "stage": "node scripts/stage_frontend.mjs",

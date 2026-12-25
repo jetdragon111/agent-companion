@@ -654,7 +654,10 @@ export class MechaSharkRig {
         !hasOwnAlertSfx
       );
     } else if (name === "drowsy") {
-      this.idleElapsed = Math.max(this.idleElapsed, 300);
+      this.idleElapsed =
+        prev === "sleeping" || this.idleElapsed >= 600
+          ? 300
+          : Math.max(this.idleElapsed, 300);
       this.cumulativeWorkSec = 0;
       this._overload = 0;
     } else if (name === "sleeping") {
@@ -1294,11 +1297,17 @@ export class MechaSharkRig {
       return;
     }
 
+    const lidFloor = this.eyelidSquintFloor;
     if (this.stateName === "sleeping") {
-      // On the verge of falling asleep: heavy drowsy eyelids (~54-64% = ~55-70% iris covered) keeping eyes clearly visible
+      // On the verge of falling asleep: heavy drowsy eyelids (~55-70% iris covered) keeping eyes clearly visible
       this.blinkPhase = -1;
       const nodCycle = Math.sin(this.time * 0.72) * 0.5 + 0.5;
-      const sleepLid = clamp(0.54 + Math.pow(nodCycle, 1.4) * 0.11 + reactSquint, 0.48, 0.72);
+      const sleepOff = lidFloor * 0.65;
+      const sleepLid = clamp(
+        0.54 + sleepOff + Math.pow(nodCycle, 1.4) * 0.11 + reactSquint,
+        0.48 + sleepOff,
+        0.72 + sleepOff
+      );
       this.blinkValue = lerp(this.blinkValue, sleepLid, 1 - Math.exp(-4.5 * dt));
       return;
     }
@@ -1306,22 +1315,27 @@ export class MechaSharkRig {
     // Expressive base eyelid level per state (calibrated to eyelidSlidePx = -32px linear eye opening;
     // characters with deeper eyelid dead-zones supply `eyelidSquintFloor` / `idleEyelidBase`)
     let baseLid = 0;
-    const lidFloor = this.eyelidSquintFloor;
+    const drowsyFloor = Math.max(lidFloor * 0.85, this.idleEyelidBase * 0.55);
     if (this.stateName === "thinking") baseLid = 0.28 + lidFloor * 0.55;      // focused squint
     else if (this.stateName === "working") baseLid = 0.12 + lidFloor * 0.95;  // crisp attentive gaze
     else if (this.stateName === "waiting") baseLid = 0.06;                    // bright open attentive eyes
     else if (this.stateName === "error") baseLid = 0.14 + lidFloor * 1.0;     // sharp fault glare
     else if (this.stateName === "done") baseLid = 0.34 + lidFloor * 0.35;     // satisfied smile squint
     else if (this.stateName === "drowsy") {
-      // Gently bobbing sleepy half-lids (~36-54% closed) so drowsiness reads clearly
+      // Gently bobbing sleepy half-lids so drowsiness reads clearly without lifting back to idle height
       const drowsyCycle = Math.sin(this.time * 0.85) * 0.5 + 0.5;
-      baseLid = clamp(0.36 + Math.pow(drowsyCycle, 1.25) * 0.18, 0.34, 0.55);
+      const drowsyAmp = lidFloor > 0 ? 0.12 : 0.18;
+      baseLid = clamp(
+        0.36 + drowsyFloor + Math.pow(drowsyCycle, 1.25) * drowsyAmp,
+        0.34 + drowsyFloor,
+        0.55 + drowsyFloor
+      );
     } else if (this.stateName === "idle") {
       // Composed resting lid (optional per-character) + gentle warm softness at high happiness
       baseLid = this.idleEyelidBase + smoothstep(60, 95, this._happiness) * (this.idleEyelidBase > 0 ? 0.06 : 0.14);
     }
 
-    const maxBase = this.stateName === "drowsy" ? 0.56 : 0.85;
+    const maxBase = this.stateName === "drowsy" ? 0.56 + drowsyFloor : 0.85;
     const effSquint =
       reactSquint > 0.005 && lidFloor > 0 && baseLid < lidFloor
         ? reactSquint + (lidFloor - baseLid) * smoothstep(0.0, 0.10, reactSquint)

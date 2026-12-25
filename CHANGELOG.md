@@ -2,6 +2,24 @@
 
 All notable changes to Agent Companion are documented in this file.
 
+## v1.5.3
+
+### Antigravity Live Sync & Bilingual UIA
+- Added English and Korean bilingual UI markers to `src-tauri/src/uia_watcher.rs`, restoring live streaming (`responding`) and approval/choice (`waiting`) detection on Korean Antigravity desktop UIs.
+- Upgraded Antigravity's `transcript.jsonl` watcher in `src-tauri/src/bridge.rs` to open-handle live byte-offset incremental delta tailing (`2.5s` active/idle discovery, top-6 hot conversations, `transcript_full.jsonl` single-file canonicalization, `GENERIC` `RUNNING`/`ERROR` handling, and pending Turn-0 hint support) and enriched `hook.rs` `SessionStart`/`PostToolUse` `transcriptPath` payloads.
+
+### HUD System Integration & Slim System Tray
+- Moved `Antigravity Global Hook`, `Codex Global Hook`, `Show on All Desktops`, and `Start with Windows` into the collapsed HUD `System & Integration` (`시스템 · 연동`) accordion (Tauri-only, async `spawn_blocking` IPC, fresh sync on HUD open/expand, and portable autostart exe-existence check).
+- Slimmed the System Tray right-click menu to 4 rescue actions (`Toggle HUD`, `Unlock Move & Resize`, `Reset Position & Size`, `Quit`).
+
+### Rigging, Skin Persistence & Docs Fixes
+- Fixed Quasar's `drowsy` eyelid height lifting too close to `idle` by compensating `drowsy` and `sleeping` eyelid curves for characters with deeper eyelid dead-zones (`eyelidSquintFloor` / `idleEyelidBase`) in `viewer/rig.js`, with automated regression coverage in `scripts/qa_mesh_deform.mjs`.
+- Fixed manual `sleeping -> drowsy` transitions immediately reverting to `sleeping` on the next frame by resetting `idleElapsed` back to the `300s` drowsy threshold when exiting `sleeping`.
+- Fixed Quasar's `neck_collar` covering the white diamond sternum armor plate on `torso_base` by moving `neck_collar` behind `torso_base` (`z=28` vs `z=30`) with `26px` downward behind-chest backing so downward chest motion never exposes a seam.
+- Added per-character `rigConfig.torsoSoftZones` (`uTorsoZones` in `viewer/engine.js`) and calibrated Quasar's chest/abs split (`hitZoneSplits`, `zoneCenters`, `torsoSoftZones: [0.015, 0.085, 0.42, 0.28]`) so touching Quasar's upper chest and abs flexes cleanly in separate zones at subtle armor-plate amplitude (`softMuscleScale: 0.25`).
+- Fixed selected character skins (`standard` / external variations) resetting to `standard` when switching characters: `viewer/index.html` now saves and restores per-character skin selections (`mechaShark.variant.<charId>`) before rendering resumes after character switches and across app restarts.
+- Rewrote the `Built-in Characters` descriptions in `README.md` and `README.ko.md`.
+
 ## v1.5.2
 
 ### Quasar Asset & Rigging Polish
