@@ -221,10 +221,25 @@ fn codex_sessions_root_dir() -> Option<PathBuf> {
         .map(|h| PathBuf::from(h).join(".codex").join("sessions"))
 }
 
+fn prefer_compact_transcript_path(path: &Path) -> PathBuf {
+    let is_full = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| s.eq_ignore_ascii_case("transcript_full.jsonl"))
+        .unwrap_or(false);
+    if is_full {
+        let compact = path.with_file_name("transcript.jsonl");
+        if compact.is_file() || !path.is_file() {
+            return compact;
+        }
+    }
+    path.to_path_buf()
+}
+
 fn find_transcript_files(brain_root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
+    let mut cands: Vec<(f64, PathBuf)> = Vec::new();
     let Ok(entries) = fs::read_dir(brain_root) else {
-        return out;
+        return Vec::new();
     };
     for entry in entries.flatten() {
         let cand = entry
@@ -233,10 +248,17 @@ fn find_transcript_files(brain_root: &Path) -> Vec<PathBuf> {
             .join("logs")
             .join("transcript.jsonl");
         if cand.is_file() {
-            out.push(cand);
+            let mt = fs::metadata(&cand)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            cands.push((mt, cand));
         }
     }
-    out
+    cands.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    cands.into_iter().map(|(_, p)| p).collect()
 }
 
 fn walk_codex_rollouts(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
@@ -280,10 +302,15 @@ fn find_codex_rollout_files(sessions_root: &Path) -> Vec<PathBuf> {
 }
 
 fn canonicalize_allowed_transcript(path: &Path) -> Option<(PathBuf, AgentKind)> {
-    if !path.is_file() {
+    let preferred = prefer_compact_transcript_path(path);
+    let effective = if preferred.is_file() {
+        preferred
+    } else if path.is_file() {
+        path.to_path_buf()
+    } else {
         return None;
-    }
-    let canon_p = fs::canonicalize(path).ok()?;
+    };
+    let canon_p = fs::canonicalize(&effective).ok()?;
     if let Some(brain_dir) = brain_root_dir() {
         if let Ok(canon_root) = fs::canonicalize(&brain_dir) {
             if canon_p.starts_with(&canon_root) {
@@ -497,9 +524,12 @@ fn extract_latest_reply_info(
 ) -> Option<(String, Vec<String>)> {
     if let Some(tp) = transcript_path.filter(|s| !s.trim().is_empty()) {
         if let Some((canon_p, _)) = canonicalize_allowed_transcript(Path::new(tp)) {
-            // Never fall back to a global cross-conversation scan when an explicit allowed transcript exists
             return read_latest_reply_from_file(&canon_p, max_sentences, max_chars);
         }
+        // When an explicit transcriptPath was supplied (including Turn 0 of a brand-new conversation
+        // before the file exists on disk), NEVER fall back to scanning all other conversations /
+        // Codex sessions synchronously inside the 350ms hook timeout.
+        return None;
     }
     let now = now_secs();
     let mut cands: Vec<(f64, PathBuf)> = Vec::new();
@@ -727,31 +757,80 @@ impl StateHub {
     }
 
     pub fn set_active_transcript_hint(&self, transcript_path: Option<&str>) {
-        let Some(tp) = transcript_path else { return };
-        let p = Path::new(tp);
-        if !p.is_file() {
-            return;
-        }
-        let Ok(canon_p) = fs::canonicalize(p) else {
+        let Some(tp) = transcript_path.filter(|s| !s.trim().is_empty()) else {
             return;
         };
-        if let Some(brain_dir) = brain_root_dir() {
-            if let Ok(canon_root) = fs::canonicalize(&brain_dir) {
-                if let Ok(rel) = canon_p.strip_prefix(&canon_root) {
-                    // Re-join onto non-UNC `brain_dir` so keys match `find_transcript_files(&root)` on Windows
-                    let normalized = brain_dir.join(rel);
-                    let mut g = self.lock_inner();
-                    g.active_transcript_hint = Some(normalized);
-                    return;
+        let raw_path = Path::new(tp);
+        let preferred = prefer_compact_transcript_path(raw_path);
+        let existing = if preferred.is_file() {
+            Some(preferred.as_path())
+        } else if raw_path.is_file() {
+            Some(raw_path)
+        } else {
+            None
+        };
+
+        if let Some(file_p) = existing {
+            let Ok(canon_p) = fs::canonicalize(file_p) else {
+                return;
+            };
+            if let Some(brain_dir) = brain_root_dir() {
+                if let Ok(canon_root) = fs::canonicalize(&brain_dir) {
+                    if let Ok(rel) = canon_p.strip_prefix(&canon_root) {
+                        // Re-join onto non-UNC `brain_dir` so keys match `find_transcript_files(&root)` on Windows
+                        let normalized = prefer_compact_transcript_path(&brain_dir.join(rel));
+                        let mut g = self.lock_inner();
+                        g.active_transcript_hint = Some(normalized);
+                        return;
+                    }
                 }
             }
+            if let Some(codex_dir) = codex_sessions_root_dir() {
+                if let Ok(canon_root) = fs::canonicalize(&codex_dir) {
+                    if let Ok(rel) = canon_p.strip_prefix(&canon_root) {
+                        let normalized = codex_dir.join(rel);
+                        let mut g = self.lock_inner();
+                        g.active_codex_transcript_hint = Some(normalized);
+                    }
+                }
+            }
+            return;
         }
-        if let Some(codex_dir) = codex_sessions_root_dir() {
-            if let Ok(canon_root) = fs::canonicalize(&codex_dir) {
-                if let Ok(rel) = canon_p.strip_prefix(&canon_root) {
-                    let normalized = codex_dir.join(rel);
-                    let mut g = self.lock_inner();
-                    g.active_codex_transcript_hint = Some(normalized);
+
+        // Brand-new Turn 0 conversation: transcript.jsonl may not exist on disk yet.
+        // Validate path traversal safety + canonical ancestor inside `brain_dir` so the
+        // 350ms hot loop picks it up the instant Antigravity creates the file.
+        if preferred
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return;
+        }
+        if let Some(brain_dir) = brain_root_dir() {
+            if let Ok(canon_root) = fs::canonicalize(&brain_dir) {
+                let mut cur: Option<&Path> = Some(preferred.as_path());
+                let mut rel_parts: Vec<&std::ffi::OsStr> = Vec::new();
+                while let Some(node) = cur {
+                    if node.exists() {
+                        if let Ok(canon_node) = fs::canonicalize(node) {
+                            if let Ok(existing_rel) = canon_node.strip_prefix(&canon_root) {
+                                let mut normalized = brain_dir.join(existing_rel);
+                                for part in rel_parts.into_iter().rev() {
+                                    normalized.push(part);
+                                }
+                                let normalized = prefer_compact_transcript_path(&normalized);
+                                let mut g = self.lock_inner();
+                                g.active_transcript_hint = Some(normalized);
+                            }
+                        }
+                        break;
+                    }
+                    if let Some(name) = node.file_name() {
+                        rel_parts.push(name);
+                    } else {
+                        break;
+                    }
+                    cur = node.parent();
                 }
             }
         }
@@ -1546,7 +1625,7 @@ impl StateHub {
         g.current.state == "error"
             && matches!(
                 g.current.source.as_str(),
-                "hook:PostToolUse" | "codex:hook:PostToolUse" | "codex:watcher"
+                "hook:PostToolUse" | "watcher" | "codex:hook:PostToolUse" | "codex:watcher"
             )
             && (now_secs() - g.current.updated_at) < 2.2
     }
@@ -1557,7 +1636,7 @@ impl StateHub {
             && AgentKind::from_source(&g.current.source) == kind
             && matches!(
                 g.current.source.as_str(),
-                "hook:PostToolUse" | "codex:hook:PostToolUse" | "codex:watcher"
+                "hook:PostToolUse" | "watcher" | "codex:hook:PostToolUse" | "codex:watcher"
             )
             && (now_secs() - g.current.updated_at) < 2.2
     }
@@ -2043,6 +2122,17 @@ enum TranscriptEvent {
         all_tools_done: bool,
         sig: String,
     },
+    ToolError {
+        detail: String,
+        sig: String,
+    },
+    ToolRunningKeepalive {
+        sig: String,
+    },
+    AllToolsDone {
+        mid_reply_key: Option<String>,
+        sig: String,
+    },
 }
 
 impl TranscriptEvent {
@@ -2050,11 +2140,26 @@ impl TranscriptEvent {
         match self {
             TranscriptEvent::UserPrompt { sig }
             | TranscriptEvent::SystemWake { sig }
-            | TranscriptEvent::PlannerStep { sig, .. } => sig.as_str(),
+            | TranscriptEvent::PlannerStep { sig, .. }
+            | TranscriptEvent::ToolError { sig, .. }
+            | TranscriptEvent::ToolRunningKeepalive { sig }
+            | TranscriptEvent::AllToolsDone { sig, .. } => sig.as_str(),
         }
     }
 }
 
+fn is_finished_agy_tool_status(status: &str) -> bool {
+    matches!(
+        status,
+        "DONE" | "ERROR" | "FAILED" | "CANCELED" | "CANCELLED"
+    )
+}
+
+fn is_error_agy_tool_status(status: &str) -> bool {
+    matches!(status, "ERROR" | "FAILED")
+}
+
+#[cfg(test)]
 fn parse_latest_transcript_event_from_raw(raw: &str) -> Option<TranscriptEvent> {
     let mut done_tool_results: usize = 0;
 
@@ -2090,9 +2195,17 @@ fn parse_latest_transcript_event_from_raw(raw: &str) -> Option<TranscriptEvent> 
             continue;
         }
 
-        // Count completed tool results written AFTER the latest PLANNER_RESPONSE
-        if (typ == "GENERIC" || typ == "TOOL_RESULT") && status == "DONE" {
-            done_tool_results += 1;
+        // Count completed (DONE / ERROR / CANCELED) tool results written AFTER the latest PLANNER_RESPONSE
+        if typ == "GENERIC" || typ == "TOOL_RESULT" {
+            if is_finished_agy_tool_status(status) {
+                if done_tool_results == 0 && is_error_agy_tool_status(status) {
+                    return Some(TranscriptEvent::ToolError {
+                        detail: "tool error".to_string(),
+                        sig: format!("err|{step_idx}|{created_at}"),
+                    });
+                }
+                done_tool_results += 1;
+            }
             continue;
         }
 
@@ -2121,9 +2234,10 @@ fn parse_latest_transcript_event_from_raw(raw: &str) -> Option<TranscriptEvent> 
     None
 }
 
+#[cfg(test)]
 fn read_latest_transcript_event(path: &Path) -> Option<TranscriptEvent> {
     const FAST_TAIL_BYTES: u64 = 16_384;
-    const FULL_TAIL_BYTES: u64 = 262_144;
+    const FULL_TAIL_BYTES: u64 = 524_288;
     let (fast_raw, total_len) = read_tail_utf8_with_len(path, FAST_TAIL_BYTES)?;
     if let Some(ev) = parse_latest_transcript_event_from_raw(&fast_raw) {
         return Some(ev);
@@ -2133,6 +2247,160 @@ fn read_latest_transcript_event(path: &Path) -> Option<TranscriptEvent> {
     }
     let (full_raw, _) = read_tail_utf8_with_len(path, FULL_TAIL_BYTES)?;
     parse_latest_transcript_event_from_raw(&full_raw)
+}
+
+/// Chronological incremental parser for newly appended Antigravity `transcript.jsonl` lines.
+/// Tracks `pending_tools` across poll ticks so multi-tool batches, `ERROR`/`RUNNING` statuses,
+/// and fast `<350ms` bursts never drop milestones or leave stale `working` states.
+fn parse_agy_delta_chunk(
+    path: &Path,
+    chunk: &str,
+    pending_tools: &mut usize,
+) -> Option<TranscriptEvent> {
+    let mut user_prompt: Option<TranscriptEvent> = None;
+    let mut system_wake: Option<TranscriptEvent> = None;
+    let mut final_reply: Option<TranscriptEvent> = None;
+    let mut waiting_step: Option<TranscriptEvent> = None;
+    let mut tool_error: Option<TranscriptEvent> = None;
+    let mut running_step: Option<TranscriptEvent> = None;
+    let mut all_done_step: Option<TranscriptEvent> = None;
+    let mut running_keepalive: Option<TranscriptEvent> = None;
+    let mut last_mid_reply_key: Option<String> = None;
+
+    for line in chunk.lines() {
+        let ln = line.trim();
+        if ln.is_empty() {
+            continue;
+        }
+        let Ok(obj) = serde_json::from_str::<Value>(ln) else {
+            continue;
+        };
+        let typ = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let src = obj.get("source").and_then(|v| v.as_str()).unwrap_or("");
+        let status = obj.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        let step_idx = obj.get("step_index").map(|v| v.to_string()).unwrap_or_default();
+        let created_at = obj.get("created_at").and_then(|v| v.as_str()).unwrap_or("");
+
+        if typ == "USER_INPUT" || src == "USER_EXPLICIT" {
+            *pending_tools = 0;
+            system_wake = None;
+            final_reply = None;
+            waiting_step = None;
+            tool_error = None;
+            running_step = None;
+            all_done_step = None;
+            running_keepalive = None;
+            last_mid_reply_key = None;
+            user_prompt = Some(TranscriptEvent::UserPrompt {
+                sig: format!("user|{step_idx}|{created_at}"),
+            });
+            continue;
+        }
+
+        if typ == "SYSTEM_MESSAGE" {
+            let content = obj.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            if !content.contains("was canceled") {
+                system_wake = Some(TranscriptEvent::SystemWake {
+                    sig: format!("sys|{step_idx}|{created_at}"),
+                });
+            }
+            continue;
+        }
+
+        if typ == "PLANNER_RESPONSE" {
+            tool_error = None;
+            all_done_step = None;
+            waiting_step = None;
+            running_step = None;
+            final_reply = None;
+            running_keepalive = None;
+            last_mid_reply_key = None;
+
+            let tool_calls = obj.get("tool_calls").and_then(|v| v.as_array());
+            let tc_count = tool_calls.map(|a| a.len()).unwrap_or(0);
+            let base = step_signature(&obj);
+
+            if tc_count == 0 {
+                *pending_tools = 0;
+                let content = obj
+                    .get("content")
+                    .or_else(|| obj.get("response"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !content.trim().is_empty() && !content.trim_start().starts_with("Created At:") {
+                    final_reply = Some(TranscriptEvent::PlannerStep {
+                        obj,
+                        all_tools_done: false,
+                        sig: format!("plan|reply|{base}"),
+                    });
+                }
+            } else {
+                *pending_tools = tc_count;
+                let content = obj
+                    .get("content")
+                    .or_else(|| obj.get("response"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !content.trim().is_empty() && !content.trim_start().starts_with("Created At:") {
+                    if let Some(first) = extract_reply_sentences(content, 1, 96).into_iter().next() {
+                        last_mid_reply_key = Some(build_reply_key(path, &obj, &first));
+                    }
+                }
+                let tname = pick_tool_name(tool_calls.unwrap());
+                let ev = TranscriptEvent::PlannerStep {
+                    obj,
+                    all_tools_done: false,
+                    sig: format!("plan|run|{base}"),
+                };
+                if tname == "ask_question" || tname == "request_review" {
+                    waiting_step = Some(ev);
+                } else {
+                    running_step = Some(ev);
+                }
+            }
+            continue;
+        }
+
+        if typ == "GENERIC" || typ == "TOOL_RESULT" {
+            if status == "RUNNING" {
+                if *pending_tools == 0 {
+                    *pending_tools = 1;
+                }
+                running_keepalive = Some(TranscriptEvent::ToolRunningKeepalive {
+                    sig: format!("running|{step_idx}|{created_at}"),
+                });
+                continue;
+            }
+            if is_finished_agy_tool_status(status) {
+                *pending_tools = pending_tools.saturating_sub(1);
+                if *pending_tools == 0 {
+                    waiting_step = None;
+                    running_step = None;
+                    running_keepalive = None;
+                }
+                if is_error_agy_tool_status(status) {
+                    tool_error = Some(TranscriptEvent::ToolError {
+                        detail: "tool error".to_string(),
+                        sig: format!("err|{step_idx}|{created_at}"),
+                    });
+                } else if *pending_tools == 0 {
+                    all_done_step = Some(TranscriptEvent::AllToolsDone {
+                        mid_reply_key: last_mid_reply_key.clone(),
+                        sig: format!("alldone|{step_idx}|{created_at}"),
+                    });
+                }
+            }
+        }
+    }
+
+    final_reply
+        .or(waiting_step)
+        .or(tool_error)
+        .or(running_step)
+        .or(all_done_step)
+        .or(running_keepalive)
+        .or(system_wake)
+        .or(user_prompt)
 }
 
 #[cfg(test)]
@@ -2164,6 +2432,8 @@ fn step_signature(obj: &Value) -> String {
 
 struct TranscriptPollResult {
     mtimes: HashMap<PathBuf, f64>,
+    offsets: HashMap<PathBuf, u64>,
+    pending_tools: HashMap<PathBuf, usize>,
     seen_keys: HashMap<PathBuf, String>,
     hot_paths: Vec<PathBuf>,
     initial_seeded: bool,
@@ -2174,6 +2444,8 @@ struct TranscriptPollResult {
 fn poll_transcripts_tiered(
     root: &Path,
     mut mtimes: HashMap<PathBuf, f64>,
+    mut offsets: HashMap<PathBuf, u64>,
+    mut pending_tools: HashMap<PathBuf, usize>,
     mut seen_keys: HashMap<PathBuf, String>,
     mut hot_paths: Vec<PathBuf>,
     hint: Option<PathBuf>,
@@ -2181,11 +2453,14 @@ fn poll_transcripts_tiered(
     do_full_scan: bool,
 ) -> TranscriptPollResult {
     const HOT_WINDOW_SEC: f64 = 600.0; // Keep recently active conversations (10 min) on fast cadence
-    const SEED_PARSE_WINDOW_SEC: f64 = 180.0; // On launch, only parse recent files (skip 90+ stale logs)
+    const ALWAYS_HOT_TOP_N: usize = 6;
+    const FULL_SCAN_LIVE_CHECK_TOP_N: usize = 30;
 
     if !root.is_dir() {
         return TranscriptPollResult {
             mtimes,
+            offsets,
+            pending_tools,
             seen_keys,
             hot_paths,
             initial_seeded,
@@ -2195,24 +2470,42 @@ fn poll_transcripts_tiered(
     }
 
     let now = now_secs();
-    let active_hint = hint.filter(|h| h.is_file());
+    // Canonicalize hint to compact `transcript.jsonl` when available so `transcript.jsonl` and
+    // `transcript_full.jsonl` are NEVER dual-watched for the same conversation.
+    let active_hint = hint
+        .map(|h| prefer_compact_transcript_path(&h))
+        .filter(|h| h.is_file());
     if let Some(ref h) = active_hint {
-        if !hot_paths.iter().any(|p| p == h) {
+        let h_key = normalize_transcript_key_path(h);
+        if !hot_paths.iter().any(|p| normalize_transcript_key_path(p) == h_key) {
             hot_paths.push(h.clone());
         }
     }
 
     let is_full = !initial_seeded || do_full_scan;
-    let mut scan_list: Vec<PathBuf> = if is_full {
+    let raw_scan: Vec<PathBuf> = if is_full {
         find_transcript_files(root)
     } else {
         hot_paths.clone()
     };
+
+    // Deduplicate scan list by canonical conversation log key (preferring compact `transcript.jsonl`)
+    let mut scan_list: Vec<PathBuf> = Vec::with_capacity(raw_scan.len() + 1);
+    let mut seen_norm_keys: HashSet<String> = HashSet::with_capacity(raw_scan.len() + 1);
+    for p in raw_scan {
+        let p = prefer_compact_transcript_path(&p);
+        let k = normalize_transcript_key_path(&p);
+        if seen_norm_keys.insert(k) {
+            scan_list.push(p);
+        }
+    }
     if let Some(ref h) = active_hint {
-        if !scan_list.iter().any(|p| p == h) {
+        let k = normalize_transcript_key_path(h);
+        if seen_norm_keys.insert(k) {
             scan_list.push(h.clone());
         }
     }
+
     let live_set: Option<HashSet<PathBuf>> = if is_full {
         Some(scan_list.iter().cloned().collect())
     } else {
@@ -2225,43 +2518,68 @@ fn poll_transcripts_tiered(
         refreshed_hot.push(h.clone());
     }
 
-    for path in scan_list {
+    for (idx, path) in scan_list.into_iter().enumerate() {
         let Ok(meta) = fs::metadata(&path) else { continue };
         let Ok(mt_sys) = meta.modified() else { continue };
         let Ok(mt_dur) = mt_sys.duration_since(UNIX_EPOCH) else { continue };
         let mt = mt_dur.as_secs_f64();
 
-        let is_hot = (now - mt) <= HOT_WINDOW_SEC;
-        if (do_full_scan || !initial_seeded) && is_hot && !refreshed_hot.iter().any(|p| p == &path) {
+        let prev_mt = mtimes.get(&path).copied();
+        let prev_off = offsets.get(&path).copied();
+        let is_top_hot = is_full && idx < ALWAYS_HOT_TOP_N;
+        let is_top_live = is_full && idx < FULL_SCAN_LIVE_CHECK_TOP_N;
+        let is_already_hot =
+            hot_paths.iter().any(|p| p == &path) || active_hint.as_ref() == Some(&path);
+        let is_recent_activity = (now - mt) <= HOT_WINDOW_SEC
+            || prev_mt.map(|pm| (now - pm) <= HOT_WINDOW_SEC).unwrap_or(false);
+
+        if is_full
+            && (is_top_hot || is_recent_activity)
+            && !refreshed_hot.iter().any(|p| p == &path)
+        {
             refreshed_hot.push(path.clone());
         }
 
-        let prev = mtimes.get(&path).copied();
-        if prev.is_none() && !initial_seeded {
-            mtimes.insert(path.clone(), mt);
-            // Only parse tail JSON for very recent logs; older logs only need their baseline mtime
-            if (now - mt) <= SEED_PARSE_WINDOW_SEC {
-                if let Some(ev) = read_latest_transcript_event(&path) {
-                    seen_keys.insert(path, ev.sig().to_string());
-                }
-            }
+        if prev_off.is_none() && !initial_seeded {
+            // Seed baseline open-handle byte offset without emitting historical turns
+            let init_len = if is_top_live || is_recent_activity {
+                live_file_len(&path).unwrap_or_else(|| meta.len())
+            } else {
+                meta.len()
+            };
+            mtimes.insert(path.clone(), if is_top_hot { now } else { mt });
+            offsets.insert(path, init_len);
             continue;
         }
 
-        if let Some(pm) = prev {
-            if mt <= pm + 0.005 {
-                continue;
-            }
+        // Open-handle live byte-length check + incremental delta read (immune to cached NTFS `mtime`)
+        let need_live_check = prev_off.is_none()
+            || is_already_hot
+            || is_top_live
+            || is_recent_activity
+            || prev_mt.map(|pm| mt > pm + 0.005).unwrap_or(true)
+            || prev_off.map(|po| meta.len() != po).unwrap_or(true);
+        if !need_live_check {
+            continue;
         }
-        mtimes.insert(path.clone(), mt);
+        let (chunk, next_off) = match read_appended_if_grown(&path, prev_off, 524_288) {
+            Some(AppendRead::Appended(c, o)) => (c, o),
+            _ => continue,
+        };
+        offsets.insert(path.clone(), next_off);
+        mtimes.insert(path.clone(), now.max(mt));
         if !hot_paths.iter().any(|p| p == &path) {
             hot_paths.push(path.clone());
         }
-        if (do_full_scan || !initial_seeded) && !refreshed_hot.iter().any(|p| p == &path) {
+        if is_full && !refreshed_hot.iter().any(|p| p == &path) {
             refreshed_hot.push(path.clone());
         }
 
-        let Some(ev) = read_latest_transcript_event(&path) else {
+        if chunk.trim().is_empty() {
+            continue;
+        }
+        let pending = pending_tools.entry(path.clone()).or_insert(0);
+        let Some(ev) = parse_agy_delta_chunk(&path, &chunk, pending) else {
             continue;
         };
         let sig = ev.sig().to_string();
@@ -2274,13 +2592,14 @@ fn poll_transcripts_tiered(
 
     if let Some(ref live) = live_set {
         mtimes.retain(|p, _| live.contains(p));
+        offsets.retain(|p, _| live.contains(p));
+        pending_tools.retain(|p, _| live.contains(p));
         seen_keys.retain(|p, _| live.contains(p));
     }
 
-    if do_full_scan || !initial_seeded {
+    if is_full {
         hot_paths = refreshed_hot;
     } else {
-        // Prune hot paths that have been quiet past the hot window (always retain hook hint)
         hot_paths.retain(|p| {
             active_hint.as_ref() == Some(p)
                 || mtimes
@@ -2292,10 +2611,12 @@ fn poll_transcripts_tiered(
 
     TranscriptPollResult {
         mtimes,
+        offsets,
+        pending_tools,
         seen_keys,
         hot_paths,
         initial_seeded: true,
-        did_full_scan: do_full_scan || !initial_seeded,
+        did_full_scan: is_full,
         events,
     }
 }
@@ -3376,30 +3697,32 @@ fn dispatch_codex_watcher_event(hub: &Arc<StateHub>, path: &Path, ev: CodexEvent
 
 /// Passive background transcript watcher for both Antigravity (`transcript.jsonl`) and
 /// Codex Desktop App / CLI (`~/.codex/sessions/**/rollout-*.jsonl`).
-/// Uses tiered hot/cold scanning: active/recent conversations & hook-hinted paths are checked
-/// on a fast cadence (350ms active / 1000ms idle), while full directory discovery runs every 12s
-/// off the Tokio async worker pool via `spawn_blocking`.
+/// Uses tiered hot/cold open-handle byte-offset scanning: active/recent conversations &
+/// hook-hinted paths are checked on a fast cadence (350ms active / 1000ms idle), while full
+/// directory discovery runs every 2.5s active/idle (10s resting) off the Tokio async worker
+/// pool via `spawn_blocking`.
 pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
     if let Ok(h) = tokio::runtime::Handle::try_current() {
         hub.attach_runtime(h);
     }
     tokio::spawn(async move {
-        const FULL_SCAN_INTERVAL: Duration = Duration::from_secs(12);
-        const EMPTY_HOT_SCAN_INTERVAL: Duration = Duration::from_secs(5);
+        const ACTIVE_FULL_SCAN_INTERVAL: Duration = Duration::from_millis(2500);
         const RESTING_FULL_SCAN_INTERVAL: Duration = Duration::from_secs(10);
 
         let mut mtimes: HashMap<PathBuf, f64> = HashMap::new();
+        let mut offsets: HashMap<PathBuf, u64> = HashMap::new();
+        let mut pending_tools: HashMap<PathBuf, usize> = HashMap::new();
         let mut seen_keys: HashMap<PathBuf, String> = HashMap::new();
         let mut hot_paths: Vec<PathBuf> = Vec::new();
         let mut initial_seeded = false;
-        let mut last_full_scan = Instant::now() - FULL_SCAN_INTERVAL;
+        let mut last_full_scan = Instant::now() - ACTIVE_FULL_SCAN_INTERVAL;
 
         let mut codex_mtimes: HashMap<PathBuf, f64> = HashMap::new();
         let mut codex_offsets: HashMap<PathBuf, u64> = HashMap::new();
         let mut codex_seen_keys: HashMap<PathBuf, String> = HashMap::new();
         let mut codex_hot_paths: Vec<PathBuf> = Vec::new();
         let mut codex_initial_seeded = false;
-        let mut codex_last_full_scan = Instant::now() - FULL_SCAN_INTERVAL;
+        let mut codex_last_full_scan = Instant::now() - ACTIVE_FULL_SCAN_INTERVAL;
 
         // Seed initial latest reply key asynchronously off the UI thread so startup never blocks on disk I/O
         let init_key = tokio::task::spawn_blocking(|| {
@@ -3418,16 +3741,16 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                 let hint = hub.active_transcript_hint();
                 let full_interval = if is_resting {
                     RESTING_FULL_SCAN_INTERVAL
-                } else if hot_paths.is_empty() {
-                    EMPTY_HOT_SCAN_INTERVAL
                 } else {
-                    FULL_SCAN_INTERVAL
+                    ACTIVE_FULL_SCAN_INTERVAL
                 };
                 let do_full_scan = !initial_seeded || last_full_scan.elapsed() >= full_interval;
 
                 // Skip spawning a blocking task when there are no hot files/hints and full scan is not due
                 if do_full_scan || !hot_paths.is_empty() || hint.is_some() {
                     let cur_mtimes = std::mem::take(&mut mtimes);
+                    let cur_offsets = std::mem::take(&mut offsets);
+                    let cur_pending = std::mem::take(&mut pending_tools);
                     let cur_seen = std::mem::take(&mut seen_keys);
                     let cur_hot = std::mem::take(&mut hot_paths);
 
@@ -3435,6 +3758,8 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                         poll_transcripts_tiered(
                             &root,
                             cur_mtimes,
+                            cur_offsets,
+                            cur_pending,
                             cur_seen,
                             cur_hot,
                             hint,
@@ -3446,6 +3771,8 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
 
                     if let Ok(poll) = res {
                         mtimes = poll.mtimes;
+                        offsets = poll.offsets;
+                        pending_tools = poll.pending_tools;
                         seen_keys = poll.seen_keys;
                         hot_paths = poll.hot_paths;
                         initial_seeded = poll.initial_seeded;
@@ -3483,6 +3810,60 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                                                 "thinking",
                                                 "watcher",
                                                 "processing update",
+                                                None,
+                                                Some(300.0),
+                                                "idle",
+                                                "",
+                                                Vec::new(),
+                                            );
+                                        }
+                                    }
+                                }
+                                TranscriptEvent::ToolError { detail, .. } => {
+                                    hub.mark_turn_activity(false, true);
+                                    if !hub.is_preserving_recent_tool_error_for(AgentKind::Antigravity) {
+                                        let _ = hub.set_state(
+                                            "error",
+                                            "watcher",
+                                            &detail,
+                                            None,
+                                            Some(2.5),
+                                            "thinking",
+                                            "도구 실행 오류 발생",
+                                            Vec::new(),
+                                        );
+                                    }
+                                }
+                                TranscriptEvent::ToolRunningKeepalive { .. } => {
+                                    hub.mark_turn_activity(false, false);
+                                    if !hub.is_preserving_recent_tool_error_for(AgentKind::Antigravity) {
+                                        let (cur_state, _, _, _) = hub.state_and_source();
+                                        if matches!(cur_state.as_str(), "idle" | "thinking") {
+                                            let _ = hub.set_state(
+                                                "working",
+                                                "watcher",
+                                                "tool",
+                                                None,
+                                                Some(300.0),
+                                                "idle",
+                                                "작업 진행 중...",
+                                                Vec::new(),
+                                            );
+                                        }
+                                    }
+                                }
+                                TranscriptEvent::AllToolsDone { mid_reply_key, .. } => {
+                                    hub.mark_turn_activity(false, true);
+                                    if let Some(k) = mid_reply_key {
+                                        hub.record_announced_reply_key(k);
+                                    }
+                                    if !hub.is_preserving_recent_tool_error_for(AgentKind::Antigravity) {
+                                        let (cur_state, _, _, _) = hub.state_and_source();
+                                        if cur_state != "thinking" && cur_state != "responding" && cur_state != "done" {
+                                            let _ = hub.set_state(
+                                                "thinking",
+                                                "watcher",
+                                                "analyzing results",
                                                 None,
                                                 Some(300.0),
                                                 "idle",
@@ -4248,9 +4629,11 @@ mod tests {
         )
         .unwrap();
 
-        // 1. Initial seed records mtime & puts recent log_a into hot_paths without emitting old messages
+        // 1. Initial seed records offset/mtime & puts recent log_a into hot_paths without emitting old messages
         let p1 = poll_transcripts_tiered(
             &tmp,
+            HashMap::new(),
+            HashMap::new(),
             HashMap::new(),
             HashMap::new(),
             Vec::new(),
@@ -4262,7 +4645,7 @@ mod tests {
         assert!(p1.events.is_empty(), "initial seed must not emit historical replies");
         assert!(p1.hot_paths.contains(&log_a));
 
-        // 2. Append a new step and advance mtime slightly; hot-only poll (do_full_scan = false) detects it
+        // 2. Append a new step; hot-only poll (do_full_scan = false) detects it via live byte offset
         std::thread::sleep(Duration::from_millis(30));
         fs::write(
             &log_a,
@@ -4274,6 +4657,8 @@ mod tests {
         let p2 = poll_transcripts_tiered(
             &tmp,
             p1.mtimes,
+            p1.offsets,
+            p1.pending_tools,
             p1.seen_keys,
             p1.hot_paths,
             None,
@@ -4744,9 +5129,12 @@ mod tests {
         fs::write(&compact, line).unwrap();
         fs::write(&full, line).unwrap();
 
-        // Seed with `transcript_full.jsonl` as the hook-provided active hint
+        // Seed with `transcript_full.jsonl` as the hook-provided active hint;
+        // watcher canonicalizes it to sibling compact `transcript.jsonl` (single-file watch, zero duplicates).
         let p0 = poll_transcripts_tiered(
             &tmp,
+            HashMap::new(),
+            HashMap::new(),
             HashMap::new(),
             HashMap::new(),
             Vec::new(),
@@ -4755,12 +5143,15 @@ mod tests {
             true,
         );
         assert!(p0.events.is_empty());
-        assert!(p0.mtimes.contains_key(&full), "initial full scan must retain active_hint mtime");
+        assert!(p0.mtimes.contains_key(&compact), "initial full scan must retain canonical compact transcript");
+        assert!(!p0.mtimes.contains_key(&full), "must not dual-watch transcript_full.jsonl alongside transcript.jsonl");
 
-        // Subsequent periodic full scan (12s) must NOT evict `transcript_full.jsonl` from mtimes/seen_keys
+        // Subsequent periodic full scan must NOT evict the canonical transcript or emit duplicates
         let p1 = poll_transcripts_tiered(
             &tmp,
             p0.mtimes,
+            p0.offsets,
+            p0.pending_tools,
             p0.seen_keys,
             p0.hot_paths,
             Some(full.clone()),
@@ -4768,12 +5159,14 @@ mod tests {
             true,
         );
         assert!(p1.events.is_empty());
-        assert!(p1.mtimes.contains_key(&full), "periodic full scan must not evict active_hint");
+        assert!(p1.mtimes.contains_key(&compact), "periodic full scan must retain canonical compact transcript");
 
-        // Next hot-path poll (1s later) must emit ZERO duplicate events
+        // Next hot-path poll must emit ZERO duplicate events
         let p2 = poll_transcripts_tiered(
             &tmp,
             p1.mtimes,
+            p1.offsets,
+            p1.pending_tools,
             p1.seen_keys,
             p1.hot_paths,
             Some(full.clone()),
@@ -4796,5 +5189,145 @@ mod tests {
         assert_eq!(hub.snapshot().state, "idle", "already-announced reply must not re-enter responding/done from idle");
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn agy_incremental_poller_tracks_open_handle_appends_and_deduplicates_full_hint() {
+        use std::io::Write as _;
+
+        let tmp = std::env::temp_dir().join(format!("agy_open_handle_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let logs = tmp.join("conv-live").join(".system_generated").join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let compact = logs.join("transcript.jsonl");
+        let full = logs.join("transcript_full.jsonl");
+        fs::write(&full, "").unwrap();
+
+        let mut writer = fs::OpenOptions::new().create(true).write(true).open(&compact).unwrap();
+        writeln!(
+            writer,
+            r#"{{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-25T07:00:00Z","content":"이전 질문"}}"#
+        )
+        .unwrap();
+        writer.flush().unwrap();
+
+        let p0 = poll_transcripts_tiered(
+            &tmp,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            Vec::new(),
+            Some(full.clone()),
+            false,
+            true,
+        );
+        assert!(p0.events.is_empty());
+
+        // Append PLANNER_RESPONSE (2 tool calls) on the SAME open handle -> single PlannerStep (no duplicate from `full`)
+        writeln!(
+            writer,
+            r#"{{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-25T07:00:01Z","tool_calls":[{{"name":"read_file"}},{{"name":"run_command"}}]}}"#
+        )
+        .unwrap();
+        writer.flush().unwrap();
+        // Also write to `transcript_full.jsonl` to confirm it never causes a second event
+        fs::write(
+            &full,
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-25T07:00:01Z","tool_calls":[{"name":"read_file"},{"name":"run_command"}]}"#,
+        )
+        .unwrap();
+
+        let p1 = poll_transcripts_tiered(
+            &tmp,
+            p0.mtimes,
+            p0.offsets,
+            p0.pending_tools,
+            p0.seen_keys,
+            p0.hot_paths,
+            Some(full.clone()),
+            true,
+            false,
+        );
+        assert_eq!(p1.events.len(), 1, "must emit exactly 1 event even when both compact & full updated");
+        assert!(matches!(p1.events[0].1, TranscriptEvent::PlannerStep { all_tools_done: false, .. }));
+
+        // Append tool 1 ERROR -> emits ToolError AND decrements pending_tools from 2 to 1
+        writeln!(
+            writer,
+            r#"{{"step_index":2,"source":"MODEL","type":"GENERIC","status":"ERROR","created_at":"2026-12-25T07:00:02Z","content":"file not found"}}"#
+        )
+        .unwrap();
+        writer.flush().unwrap();
+
+        let p2 = poll_transcripts_tiered(
+            &tmp,
+            p1.mtimes,
+            p1.offsets,
+            p1.pending_tools,
+            p1.seen_keys,
+            p1.hot_paths,
+            Some(full.clone()),
+            true,
+            false,
+        );
+        assert_eq!(p2.events.len(), 1);
+        assert!(matches!(p2.events[0].1, TranscriptEvent::ToolError { .. }));
+
+        // Append tool 2 DONE -> pending_tools reaches 0 -> emits AllToolsDone (thinking), never stuck working
+        writeln!(
+            writer,
+            r#"{{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-25T07:00:03Z","content":"ok"}}"#
+        )
+        .unwrap();
+        writer.flush().unwrap();
+
+        let p3 = poll_transcripts_tiered(
+            &tmp,
+            p2.mtimes,
+            p2.offsets,
+            p2.pending_tools,
+            p2.seen_keys,
+            p2.hot_paths,
+            Some(full.clone()),
+            true,
+            false,
+        );
+        assert_eq!(p3.events.len(), 1);
+        assert!(matches!(p3.events[0].1, TranscriptEvent::AllToolsDone { .. }));
+
+        // Append text-only final reply -> PlannerStep with no tools (final reply)
+        writeln!(
+            writer,
+            r#"{{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-25T07:00:04Z","content":"모든 확인을 완료했습니다."}}"#
+        )
+        .unwrap();
+        writer.flush().unwrap();
+
+        let p4 = poll_transcripts_tiered(
+            &tmp,
+            p3.mtimes,
+            p3.offsets,
+            p3.pending_tools,
+            p3.seen_keys,
+            p3.hot_paths,
+            Some(full.clone()),
+            true,
+            false,
+        );
+        assert_eq!(p4.events.len(), 1);
+        assert!(matches!(p4.events[0].1, TranscriptEvent::PlannerStep { all_tools_done: false, .. }));
+
+        drop(writer);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn explicit_missing_transcript_path_never_falls_back_to_global_scan() {
+        let missing = std::env::temp_dir().join("nonexistent_agy_turn0_transcript_999999.jsonl");
+        assert!(
+            extract_latest_reply_info(Some(&missing.to_string_lossy()), 3, 96, 240.0).is_none(),
+            "explicit Turn-0 missing transcriptPath must return None immediately without global disk scan"
+        );
     }
 }

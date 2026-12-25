@@ -402,7 +402,12 @@ fn resolve_transcript_path(event: &Value) -> String {
         .and_then(|v| v.as_str())
         .map(|s| s.trim())
         .unwrap_or("");
-    if !conv_id.is_empty() {
+    if !conv_id.is_empty()
+        && conv_id.len() <= 128
+        && conv_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         if let Some(home) = home_dir() {
             let cand = home
                 .join(".gemini")
@@ -412,9 +417,7 @@ fn resolve_transcript_path(event: &Value) -> String {
                 .join(".system_generated")
                 .join("logs")
                 .join("transcript.jsonl");
-            if cand.is_file() {
-                return cand.to_string_lossy().to_string();
-            }
+            return cand.to_string_lossy().to_string();
         }
     }
     String::new()
@@ -527,7 +530,8 @@ fn map_event(event: &Value) -> (Option<Value>, Value) {
             Some(json!({
                 "state": "idle",
                 "source": "hook:SessionStart",
-                "detail": "session ready"
+                "detail": "session ready",
+                "transcriptPath": transcript_path
             })),
             json!({}),
         ),
@@ -568,6 +572,7 @@ fn map_event(event: &Value) -> (Option<Value>, Value) {
                         "source": "hook:PostToolUse",
                         "detail": format!("{tool_name} error"),
                         "bubble": format!("{tool_name} 오류 발생"),
+                        "transcriptPath": transcript_path,
                         "ttl": 2.5,
                         "nextState": "thinking"
                     })),
@@ -579,6 +584,7 @@ fn map_event(event: &Value) -> (Option<Value>, Value) {
                         "state": "thinking",
                         "source": "hook:PostToolUse",
                         "detail": "user answered",
+                        "transcriptPath": transcript_path,
                         "ttl": 300.0,
                         "nextState": "idle"
                     })),
@@ -593,6 +599,7 @@ fn map_event(event: &Value) -> (Option<Value>, Value) {
                         "source": "hook:PostToolUse",
                         "detail": tool_name,
                         "bubble": tool_bubble(tool_name),
+                        "transcriptPath": transcript_path,
                         "ttl": 180.0,
                         "nextState": "idle"
                     })),

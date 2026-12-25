@@ -53,7 +53,7 @@ flowchart LR
 Both agents use a **two-layer design** (event hooks + passive JSONL log watching):
 
 - **Hooks** provide zero-latency lifecycle notifications (`UserPromptSubmit`, `PermissionRequest`, `PreToolUse`, `PostToolUse`, `Stop`, etc.) and fail open in `<5ms` if the widget is not running.
-- **Passive JSONL Watchers** run inside a single tiered `spawn_blocking` background loop (fast `350ms` polling only during active turns, `1000ms` idle, `2000ms` resting, full directory discovery every `12s`) so states and speech bubbles still work even when hooks are disabled or an app build skips a specific hook event.
+- **Passive JSONL Watchers** run inside a single tiered `spawn_blocking` background loop (fast `350ms` polling during active turns, `1000ms` idle, `2000ms` resting, full directory discovery every `2.5s` active/idle or `10s` resting) using open-handle live byte offsets (`File::open` handle metadata, immune to Windows NTFS cached `mtime`) and chronological incremental delta parsing, so states and speech bubbles stay fast and accurate even when hooks are disabled or an app build skips a specific hook event.
 
 ---
 
@@ -74,14 +74,17 @@ Installed via **HUD (`⚙` / `H`) > System & Integration > Antigravity Global Ho
 
 ### 3.2 Transcript Watcher (`transcript.jsonl`) & Windows UIA
 - **`~/.gemini/antigravity/brain/<conv-id>/.system_generated/logs/transcript.jsonl`**:
-  - `USER_INPUT` / `SYSTEM_MESSAGE` -> `thinking`
-  - `PLANNER_RESPONSE` with `tool_calls`:
-    - Pending tools -> `waiting` (for `ask_question` / `request_review`, extracting question text) or optional brief `responding` summary -> `working`
-    - All tool results already `DONE` -> `thinking`
-  - Text-only `PLANNER_RESPONSE` -> `responding -> done -> idle` (`on_watcher_final_reply`)
+  - **Open-Handle Byte-Offset Tailing & Canonicalization:** Like the Codex watcher, Antigravity's watcher tracks live byte offsets via `File::open` handle metadata (`read_appended_if_grown`, immune to Windows NTFS cached `mtime`), seeds the top 6 newest conversations into `hot_paths`, scans for new conversations every `2.5s` (`10s` while resting), accepts pending Turn-0 `transcriptPath` hints before the file is created on disk, and canonicalizes `transcript_full.jsonl` hook hints to sibling compact `transcript.jsonl` so a conversation is never dual-watched or truncated by large untruncated tool outputs.
+  - **Chronological Incremental Delta Parsing (`parse_agy_delta_chunk`):** Tracks per-file `pending_tools` across poll ticks:
+    - `USER_INPUT` / `SYSTEM_MESSAGE` -> `thinking`
+    - `PLANNER_RESPONSE` with `tool_calls`:
+      - Pending tools -> `waiting` (for `ask_question` / `request_review`, extracting question text) or optional brief `responding` summary -> `working`
+      - `GENERIC` / `TOOL_RESULT` with `status: "RUNNING"` keeps `working` active; `status: "ERROR"` / `"FAILED"` emits `error` (`2.5s -> thinking`) and decrements `pending_tools`; `status: "DONE"` / `"CANCELED"` decrements `pending_tools` and emits `thinking` (`AllToolsDone`) once all tool calls in the batch finish
+    - Text-only `PLANNER_RESPONSE` -> `responding -> done -> idle` (`on_watcher_final_reply`)
 - **Scoped Windows UIA (`src-tauri/src/uia_watcher.rs`)**:
   - Sleeps on a `WakeSignal` Condvar at `0%` CPU whenever no Antigravity turn is active (and is **never** woken by Codex activity).
-  - Captures live streaming text (`responding`) and approval prompts (`waiting`), deduplicating sentence heads (`announced_heads`) against hooks and transcript polling.
+  - Supports both **English** and **Korean** localized Antigravity desktop UIs (`You said` / `사용자가 말함`, `Agent working` / `에이전트 작업 중`, `Agent said` / `에이전트가 말함`, EN/KO composer footers, action bars, and permission/choice buttons).
+  - Captures live streaming text (`responding`) and approval/choice prompts (`waiting`), deduplicating sentence heads (`announced_heads`) against hooks and transcript polling.
 
 ---
 

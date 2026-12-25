@@ -48,12 +48,14 @@ struct ParserRegexes {
 fn parser_regexes() -> &'static ParserRegexes {
     static RE: OnceLock<ParserRegexes> = OnceLock::new();
     RE.get_or_init(|| ParserRegexes {
-        elapsed_timer: Regex::new(r"^(\d+h\s*)?(\d+m\s*)?\d+s$").unwrap(),
-        worked_or_thought: Regex::new(r"^(Worked|Thought) for (\d+h\s*)?(\d+m\s*)?\d+[smh]?(\s*[>›▾⌄])?$").unwrap(),
-        steps_ratio: Regex::new(r"^\d+/\d+\s+steps?$").unwrap(),
-        files_changed: Regex::new(r"^\d+\s+files?\s+changed$").unwrap(),
+        elapsed_timer: Regex::new(r"^(\d+h\s*)?(\d+m\s*)?\d+s$|^(\d+시간\s*)?(\d+분\s*)?\d+초$").unwrap(),
+        worked_or_thought: Regex::new(
+            r"^(?:(Worked|Thought) for (\d+h\s*)?(\d+m\s*)?\d+[smh]?|(?:<\s*)?(?:(\d+(?:h|시간)\s*)?(\d+(?:m|분)\s*)?\d+(?:[smh]|초|분|시간)?)\s*동안\s*(?:작업|생각)함)(\s*[>›▾⌄])?$"
+        ).unwrap(),
+        steps_ratio: Regex::new(r"^\d+/\d+\s+(?:steps?|단계|스텝)$|^\d+개\s*중\s*\d+번째\s*턴$").unwrap(),
+        files_changed: Regex::new(r"^\d+\s+files?\s+changed$|^\d+개\s*파일\s*변경됨?$").unwrap(),
         diff_count: Regex::new(r"^[+-]\d+$").unwrap(),
-        time_ago: Regex::new(r"^\d+[smhdw]\s+ago$").unwrap(),
+        time_ago: Regex::new(r"(?i)^(?:\d+[smhdw]\s+ago|just now|\d+(?:초|분|시간|일|주)\s*전|방금\s*전)$").unwrap(),
         term_punct: Regex::new(r"[.!?。！？]$").unwrap(),
         running_focus: Regex::new(
             r"^(Preparing|Generating|Analyzing|Reading|Editing|Writing|Searching|Listing|Checking|Inspecting|Building|Testing|Verifying|Compiling|Loading|Saving|Updating|Running|Thinking|Planning|Working)\b"
@@ -62,16 +64,54 @@ fn parser_regexes() -> &'static ParserRegexes {
             r"^(Analyzed|Read|Viewed|Edited|Modified|Updated|Created|Wrote|Deleted|Removed|Ran|Executed|Searched|Listed|Inspected|Checked|Found|Opened|Fetched|Relocated|Background command|Command exited|Exit code|Ran command|Ran background command)\b"
         ).unwrap(),
         ui_tooltip: Regex::new(
-            r"(?i)^(Select model|Switch model|Current model|Model:|Add Context|Conversation mode|Planning mode|Fast mode|Ask anything|Type a message|Queue message|Send message)\b"
+            r"(?i)^(Select model|Switch model|Current model|Model:|Add Context|Conversation mode|Planning mode|Fast mode|Ask anything|Type a message|Queue message|Send message|모델 선택|에이전트 권한|컨텍스트 창|대화:|무엇이든 물어보세요|메시지 입력|음성 메모|음성 모드|코드 블록 @멘션|변경\s*사항\s*검토|변경된\s*파일)"
         ).unwrap(),
         line_ref: Regex::new(r"(#L\d+|L#\d+|\bL\d+-L?\d+)").unwrap(),
     })
 }
 
+fn is_user_turn_marker(s: &str) -> bool {
+    matches!(s, "You said" | "사용자가 말함")
+}
+
+fn is_agent_working_marker(s: &str) -> bool {
+    matches!(s, "Agent working" | "에이전트 작업 중")
+}
+
+fn is_agent_said_marker(s: &str) -> bool {
+    matches!(s, "Agent said" | "에이전트가 말함")
+}
+
+fn is_agent_turn_marker(s: &str) -> bool {
+    is_agent_working_marker(s) || is_agent_said_marker(s)
+}
+
+fn find_last_user_marker_byte_pos(doc_text: &str) -> Option<usize> {
+    let en = doc_text.rfind("You said");
+    let ko = doc_text.rfind("사용자가 말함");
+    match (en, ko) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
 fn is_step_status_line(s: &str) -> bool {
     matches!(
         s,
-        "Done" | "In progress" | "Not started" | "Skipped" | "Failed" | "Pending"
+        "Done"
+            | "In progress"
+            | "Not started"
+            | "Skipped"
+            | "Failed"
+            | "Pending"
+            | "완료"
+            | "진행 중"
+            | "시작되지 않음"
+            | "건너뜀"
+            | "실패"
+            | "대기 중"
     )
 }
 
@@ -119,6 +159,7 @@ fn is_chrome_noise_line(s: &str) -> bool {
             | "Cancel"
             | "Cancel (Ctrl+D)"
             | "Just now"
+            | "just now"
             | "Message input"
             | "Add Context"
             | "Send"
@@ -133,6 +174,70 @@ fn is_chrome_noise_line(s: &str) -> bool {
             | "Reject all"
             | "View"
             | "Open"
+            // Korean localized Antigravity UI chrome
+            | "에이전트 작업 중"
+            | "에이전트가 말함"
+            | "작업 중"
+            | "생각 중"
+            | "생각 중..."
+            | "조치 필요"
+            | "작업 필요"
+            | "맨 위로 스크롤"
+            | "맨 아래로 스크롤"
+            | "검토"
+            | "복사"
+            | "코드 복사"
+            | "대화 분기"
+            | "대답이 마음에 들어요"
+            | "대답이 마음에 들지 않아요"
+            | "이 시점까지 실행취소"
+            | "더 보기"
+            | "간략히 보기"
+            | "출력 표시"
+            | "출력 숨기기"
+            | "항상 실행"
+            | "펼치기"
+            | "접기"
+            | "수락"
+            | "거부"
+            | "거절"
+            | "허용"
+            | "허용 안 함"
+            | "한 번 허용"
+            | "한 번만 허용"
+            | "이 대화에서 허용"
+            | "이 대화에 대해 허용"
+            | "항상 허용"
+            | "승인"
+            | "진행"
+            | "제출"
+            | "건너뛰기"
+            | "기타"
+            | "옵션 선택"
+            | "승인 필요"
+            | "승인 대기 중"
+            | "권한 필요"
+            | "권한 요청"
+            | "입력 대기 중"
+            | "사용자 입력 대기 중"
+            | "응답 대기 중"
+            | "취소"
+            | "취소(Ctrl+D)"
+            | "방금 전"
+            | "메시지 입력란"
+            | "컨텍스트 추가"
+            | "전송"
+            | "보내기"
+            | "대화 모드"
+            | "표 확장"
+            | "표 옵션"
+            | "더 이상 이전 메시지 없음"
+            | "대화 로그"
+            | "개요 패널 전환"
+            | "모두 수락"
+            | "모두 거부"
+            | "보기"
+            | "열기"
     ) {
         return true;
     }
@@ -142,7 +247,12 @@ fn is_chrome_noise_line(s: &str) -> bool {
         && (re.tool_activity.is_match(s) || re.line_ref.is_match(s) || re.running_focus.is_match(s));
     let is_waiting_chrome = s.starts_with("Waiting for user input")
         || s.starts_with("Other (")
-        || (s.starts_with("Asking ") && (s.ends_with(" question") || s.ends_with(" questions")));
+        || (s.starts_with("Asking ") && (s.ends_with(" question") || s.ends_with(" questions")))
+        || s.starts_with("사용자 입력 대기")
+        || s.starts_with("기타 (")
+        || s.starts_with("기타(")
+        || s.starts_with("제출 ")
+        || s.contains("개의 질문");
     re.elapsed_timer.is_match(s)
         || re.worked_or_thought.is_match(s)
         || re.steps_ratio.is_match(s)
@@ -225,13 +335,18 @@ fn normalize_inline_chips(raw_lines: &[&str]) -> Vec<String> {
 
 /// Parse the raw `DocumentRange.GetText(-1)` dump from Antigravity's chat document
 /// and extract the active turn's clean assistant response text.
+/// Supports both English and Korean localized Antigravity desktop UIs.
 pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
-    // Fast-path: slice from the final "You said" boundary when it contains an agent section
-    // so long multi-thousand-line chats avoid splitting and scanning full history every poll.
-    let effective_doc = if let Some(pos) = doc_text.rfind("You said") {
+    // Fast-path: slice from the final "You said" / "사용자가 말함" boundary when it contains an agent
+    // section so long multi-thousand-line chats avoid splitting and scanning full history every poll.
+    let effective_doc = if let Some(pos) = find_last_user_marker_byte_pos(doc_text) {
         let line_start = doc_text[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
         let tail = &doc_text[line_start..];
-        if tail.contains("Agent working") || tail.contains("Agent said") {
+        if tail.contains("Agent working")
+            || tail.contains("Agent said")
+            || tail.contains("에이전트 작업 중")
+            || tail.contains("에이전트가 말함")
+        {
             tail
         } else {
             doc_text
@@ -242,19 +357,23 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
     let raw_lines: Vec<&str> = effective_doc.lines().collect();
 
     // 1. Cut off everything from the message composer footer onward.
-    // Note: when the user types into the input box, the "Ask anything," placeholder disappears
-    // and the user's live draft sits right above "Add Context". Detect that state explicitly
-    // so live typing never leaks into assistant bubbles.
+    // Note: when the user types into the input box, the "Ask anything," / "무엇이든 물어보세요," placeholder
+    // disappears and the user's live draft sits right above "Add Context" / "컨텍스트 추가". Detect that
+    // state explicitly so live typing never leaks into assistant bubbles.
     let explicit_input_idx = raw_lines.iter().rposition(|ln| {
         let t = ln.trim();
-        t == "Message input"
+        matches!(t, "Message input" | "메시지 입력란")
             || t.starts_with("Ask anything,")
+            || t.starts_with("무엇이든 물어보세요")
             || t.starts_with("Review Changes")
             || t.starts_with("Files With Changes")
+            || t.starts_with("변경사항 검토")
+            || t.starts_with("변경 사항 검토")
+            || t.starts_with("변경된 파일")
     });
     let add_context_idx = raw_lines.iter().rposition(|ln| {
         let t = ln.trim();
-        t == "Add Context" || t == "Conversation mode"
+        matches!(t, "Add Context" | "Conversation mode" | "컨텍스트 추가" | "대화 모드")
     });
     let (end_idx, mut composer_has_draft) = match (explicit_input_idx, add_context_idx) {
         (Some(inp), Some(add)) if inp <= add => (inp, false),
@@ -265,16 +384,13 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
     };
     let chat_lines = &raw_lines[..end_idx];
 
-    // 2. Locate the most recent user prompt boundary ("You said")
-    let you_idx = chat_lines.iter().rposition(|ln| ln.trim() == "You said")?;
+    // 2. Locate the most recent user prompt boundary ("You said" / "사용자가 말함")
+    let you_idx = chat_lines.iter().rposition(|ln| is_user_turn_marker(ln.trim()))?;
     let turn_slice = &chat_lines[you_idx + 1..];
 
-    // 3. Locate the agent section header ("Agent working" or "Agent said")
-    let agent_rel = turn_slice.iter().rposition(|ln| {
-        let t = ln.trim();
-        t == "Agent working" || t == "Agent said"
-    })?;
-    let is_agent_said = turn_slice[agent_rel].trim() == "Agent said";
+    // 3. Locate the agent section header ("Agent working" / "에이전트 작업 중" or "Agent said" / "에이전트가 말함")
+    let agent_rel = turn_slice.iter().rposition(|ln| is_agent_turn_marker(ln.trim()))?;
+    let is_agent_said = is_agent_said_marker(turn_slice[agent_rel].trim());
 
     // Build a compact signature for the user prompt so we know when a new turn began
     let prompt_sig: String = turn_slice[..agent_rel]
@@ -290,9 +406,9 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
 
     let agent_raw_full = &turn_slice[agent_rel + 1..];
 
-    // If the turn contains one or more completed `Worked for ...` / `Thought for ...` blocks,
-    // anchor AFTER the latest block header so earlier mid-turn progress messages (above an older
-    // `Worked for Xm` divider) are never mixed into the final response bubbles.
+    // If the turn contains one or more completed `Worked for ...` / `Thought for ...` / `... 동안 작업함`
+    // blocks, anchor AFTER the latest block header so earlier mid-turn progress messages are never
+    // mixed into the final response bubbles.
     let re = parser_regexes();
     let latest_work_idx = agent_raw_full
         .iter()
@@ -302,12 +418,19 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
         None => agent_raw_full,
     };
 
-    // For a completed `Agent said` turn, everything from the trailing message action bar
-    // (`Good response` / `Bad response` / `Fork Conversation`) onward is composer/footer UI
-    // (including any user draft text typed above `Add Context`), never assistant speech.
+    // For a completed `Agent said` / `에이전트가 말함` turn, everything from the trailing message action bar
+    // onward is composer/footer UI (including any user draft text typed above `Add Context`), never assistant speech.
     let agent_raw = if is_agent_said {
         if let Some(fb_idx) = agent_raw.iter().rposition(|ln| {
-            matches!(ln.trim(), "Good response" | "Bad response" | "Fork Conversation")
+            matches!(
+                ln.trim(),
+                "Good response"
+                    | "Bad response"
+                    | "Fork Conversation"
+                    | "대답이 마음에 들어요"
+                    | "대답이 마음에 들지 않아요"
+                    | "대화 분기"
+            )
         }) {
             composer_has_draft = false;
             &agent_raw[..fb_idx]
@@ -318,7 +441,7 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
         agent_raw
     };
 
-    // Detect active permission-approval or multiple-choice prompts waiting for user input
+    // Detect active permission-approval or multiple-choice prompts waiting for user input (EN + KO)
     let mut waiting_kind: Option<WaitingKind> = None;
     if !is_agent_said {
         let mut has_allow = false;
@@ -331,22 +454,39 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
             let t = raw_ln.trim();
             match t {
                 "Allow" | "Always Allow" | "Allow Once" | "Allow for this conversation"
-                | "Approve" | "Accept" | "Proceed" => has_allow = true,
-                "Deny" | "Reject" => has_deny = true,
-                "Action required" | "Needs approval" | "Waiting for approval" => explicit_perm = true,
-                "Submit" => has_submit = true,
-                "Skip" | "Other" | "Select an option" => has_choice_aux = true,
-                "Waiting for input" | "Waiting for your response" => explicit_choice = true,
+                | "Approve" | "Accept" | "Proceed"
+                | "허용" | "항상 허용" | "한 번 허용" | "한 번만 허용"
+                | "이 대화에서 허용" | "이 대화에 대해 허용" | "승인" | "수락" | "진행" => {
+                    has_allow = true;
+                }
+                "Deny" | "Reject" | "거부" | "거절" | "허용 안 함" => has_deny = true,
+                "Action required" | "Needs approval" | "Waiting for approval"
+                | "조치 필요" | "작업 필요" | "승인 필요" | "승인 대기 중" | "권한 필요" | "권한 요청" => {
+                    explicit_perm = true;
+                }
+                "Submit" | "제출" => has_submit = true,
+                "Skip" | "Other" | "Select an option" | "건너뛰기" | "기타" | "옵션 선택" => {
+                    has_choice_aux = true;
+                }
+                "Waiting for input" | "Waiting for your response"
+                | "입력 대기 중" | "사용자 입력 대기 중" | "응답 대기 중" => {
+                    explicit_choice = true;
+                }
                 _ => {
                     if t.starts_with("Waiting for user input")
                         || t.starts_with("Waiting for input")
+                        || t.starts_with("사용자 입력 대기")
                         || (t.starts_with("Asking ")
                             && (t.ends_with(" question") || t.ends_with(" questions")))
+                        || t.contains("개의 질문")
                     {
                         explicit_choice = true;
-                    } else if t.starts_with("Submit ") {
+                    } else if t.starts_with("Submit ") || t.starts_with("제출 ") {
                         has_submit = true;
-                    } else if t.starts_with("Other (") {
+                    } else if t.starts_with("Other (")
+                        || t.starts_with("기타 (")
+                        || t.starts_with("기타(")
+                    {
                         has_choice_aux = true;
                     }
                 }
@@ -355,7 +495,7 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
         // Also check Antigravity's sidebar status badge below `Message input` for active "Action required"
         let has_sidebar_action_req = raw_lines[end_idx..]
             .iter()
-            .any(|ln| ln.trim() == "Action required");
+            .any(|ln| matches!(ln.trim(), "Action required" | "조치 필요" | "작업 필요"));
 
         if explicit_choice || (has_submit && has_choice_aux) {
             waiting_kind = Some(WaitingKind::Choice);
@@ -1310,5 +1450,103 @@ Message input";
             "계속해줘",
             true
         ));
+    }
+
+    #[test]
+    fn parses_korean_localized_antigravity_ui_turns_and_waiting_prompts() {
+        // 1. Working turn with Korean checklist statuses, elapsed timer, and composer footer
+        let ko_working = "\
+사용자가 말함
+상태 연동 원인을 분석해주세요.
+just now
+복사
+이 시점까지 실행취소
+에이전트 작업 중
+Inspect Korean UIA markers
+진행 중
+Upgrade Antigravity watcher
+시작되지 않음
+Probing live Korean UIA markers
+21s
+메시지 입력란
+대화: Codex And Agy Integration Analysis
+무엇이든 물어보세요, @로 멘션, /로 작업
+컨텍스트 추가
+모델 선택, 현재: Gemini Neon 높음.
+취소(Ctrl+D)";
+        let pw = parse_active_agent_turn(ko_working).expect("Korean working turn must parse");
+        assert!(!pw.is_agent_said);
+        assert!(!pw.composer_has_draft);
+        assert!(pw.clean_text.is_empty(), "working chrome leaked: {:?}", pw.clean_text);
+
+        // 2. Completed turn (`에이전트가 말함` + `7m 동안 작업함` + action bar + user draft)
+        let ko_done = "\
+사용자가 말함
+원인을 분석해주세요.
+13m ago
+복사
+이 시점까지 실행취소
+에이전트가 말함
+7m 동안 작업함
+한국어 UI 로케일 변경 때문에 UIA 파서가 동작하지 않았습니다.
+복사
+대화 분기
+대답이 마음에 들어요
+대답이 마음에 들지 않아요
+추가 질문 작성 중
+컨텍스트 추가";
+        let pd = parse_active_agent_turn(ko_done).expect("Korean completed turn must parse");
+        assert!(pd.is_agent_said);
+        assert!(!pd.composer_has_draft);
+        assert_eq!(
+            pd.clean_text,
+            "한국어 UI 로케일 변경 때문에 UIA 파서가 동작하지 않았습니다."
+        );
+
+        // 3. Korean permission approval prompt
+        let ko_perm = "\
+사용자가 말함
+빌드해줘
+1분 전
+에이전트 작업 중
+명령 실행 승인 요청
+허용
+항상 허용
+거부
+메시지 입력란
+무엇이든 물어보세요, @로 멘션, /로 작업";
+        let pp = parse_active_agent_turn(ko_perm).expect("Korean permission prompt must parse");
+        assert_eq!(pp.waiting_kind, Some(WaitingKind::Permission));
+
+        // 4. Korean multiple-choice prompt
+        let ko_choice = "\
+사용자가 말함
+어떤 방식이 좋을까?
+방금 전
+에이전트 작업 중
+사용자 입력 대기 중...
+어떤 방식으로 진행할까요?
+1 옵션 A
+2 기타 (직접 입력)
+건너뛰기
+제출 ↵
+메시지 입력란";
+        let pc = parse_active_agent_turn(ko_choice).expect("Korean choice prompt must parse");
+        assert_eq!(pc.waiting_kind, Some(WaitingKind::Choice));
+        assert!(extract_waiting_question(&pc.clean_text, WaitingKind::Choice)
+            .contains("어떤 방식으로 진행할까요?"));
+
+        // 5. Korean composer live draft while working (no `메시지 입력란` placeholder)
+        let ko_draft = "\
+사용자가 말함
+확인해줘
+에이전트 작업 중
+파일 확인 중
+12초
+다음 질문 입력 중
+컨텍스트 추가
+모델 선택, 현재: Gemini Neon 높음.";
+        let pdr = parse_active_agent_turn(ko_draft).expect("Korean draft turn must parse");
+        assert!(pdr.composer_has_draft);
     }
 }
