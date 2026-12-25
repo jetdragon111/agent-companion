@@ -325,12 +325,15 @@ fn normalize_transcript_key_path(path: &Path) -> String {
         .or_else(|| raw.strip_prefix(r"\\?\").map(|s| s.to_string()))
         .unwrap_or_else(|| raw.into_owned());
     #[cfg(windows)]
-    {
-        stripped.replace('/', "\\").to_ascii_lowercase()
-    }
+    let normalized = stripped.replace('/', "\\").to_ascii_lowercase();
     #[cfg(not(windows))]
-    {
-        stripped
+    let normalized = stripped;
+    // Unify `transcript_full.jsonl` and `transcript.jsonl` into one canonical key so
+    // hooks and the watcher never double-announce the same turn.
+    if let Some(prefix) = normalized.strip_suffix("transcript_full.jsonl") {
+        format!("{prefix}transcript.jsonl")
+    } else {
+        normalized
     }
 }
 
@@ -1401,6 +1404,7 @@ impl StateHub {
         }
         g.reply_cursor_seeded = true;
         g.last_reply_key = Some(key);
+        let _ = Self::prune_and_filter_announced(&mut g, sents.clone());
         sents
     }
 
@@ -1442,6 +1446,10 @@ impl StateHub {
             if Self::should_ignore_for_arbitration(&g, watcher_source, incoming_preview_state, now) {
                 return;
             }
+            let already_same_key = g.last_reply_key.as_deref() == Some(reply_key.as_str());
+            if already_same_key && !is_active_agent_state(&g.current.state) {
+                return;
+            }
             if kind == AgentKind::Antigravity {
                 g.turn_active = false;
             } else if kind == AgentKind::Codex {
@@ -1449,7 +1457,11 @@ impl StateHub {
             }
             g.reply_cursor_seeded = true;
             g.last_reply_key = Some(reply_key);
-            let fresh = Self::prune_and_filter_announced(&mut g, sentences);
+            let fresh = if already_same_key {
+                Vec::new()
+            } else {
+                Self::prune_and_filter_announced(&mut g, sentences)
+            };
             let fin = (g.current.state == "done" && AgentKind::from_source(&g.current.source) == kind)
                 || (g.current.state == "responding"
                     && (g.current.source == stop_src
@@ -2191,11 +2203,16 @@ fn poll_transcripts_tiered(
     }
 
     let is_full = !initial_seeded || do_full_scan;
-    let scan_list: Vec<PathBuf> = if is_full {
+    let mut scan_list: Vec<PathBuf> = if is_full {
         find_transcript_files(root)
     } else {
         hot_paths.clone()
     };
+    if let Some(ref h) = active_hint {
+        if !scan_list.iter().any(|p| p == h) {
+            scan_list.push(h.clone());
+        }
+    }
     let live_set: Option<HashSet<PathBuf>> = if is_full {
         Some(scan_list.iter().cloned().collect())
     } else {
@@ -3042,11 +3059,16 @@ fn poll_codex_rollouts_tiered(
     // `find_codex_rollout_files` returns files sorted newest-first by timestamped filename,
     // independent of Windows NTFS `mtime` caching on long-lived open handles.
     let is_full = !initial_seeded || do_full_scan;
-    let scan_list: Vec<PathBuf> = if is_full {
+    let mut scan_list: Vec<PathBuf> = if is_full {
         find_codex_rollout_files(root)
     } else {
         hot_paths.clone()
     };
+    if let Some(ref h) = active_hint {
+        if !scan_list.iter().any(|p| p == h) {
+            scan_list.push(h.clone());
+        }
+    }
     let live_set: Option<HashSet<PathBuf>> = if is_full {
         Some(scan_list.iter().cloned().collect())
     } else {
@@ -4702,6 +4724,72 @@ mod tests {
         assert!(matches!(p1.events[0].1, CodexEvent::UserPrompt { .. }));
 
         drop(writer);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn full_scan_preserves_hint_and_prevents_idle_responding_done_loop() {
+        let tmp = std::env::temp_dir().join(format!("agy_hint_loop_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let logs = tmp.join("conv-loop").join(".system_generated").join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let compact = logs.join("transcript.jsonl");
+        let full = logs.join("transcript_full.jsonl");
+        let line = "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":7,\"created_at\":\"2026-12-25T12:00:00Z\",\"content\":\"작업이 모두 완료되었습니다.\"}\n";
+        fs::write(&compact, line).unwrap();
+        fs::write(&full, line).unwrap();
+
+        // Seed with `transcript_full.jsonl` as the hook-provided active hint
+        let p0 = poll_transcripts_tiered(
+            &tmp,
+            HashMap::new(),
+            HashMap::new(),
+            Vec::new(),
+            Some(full.clone()),
+            false,
+            true,
+        );
+        assert!(p0.events.is_empty());
+        assert!(p0.mtimes.contains_key(&full), "initial full scan must retain active_hint mtime");
+
+        // Subsequent periodic full scan (12s) must NOT evict `transcript_full.jsonl` from mtimes/seen_keys
+        let p1 = poll_transcripts_tiered(
+            &tmp,
+            p0.mtimes,
+            p0.seen_keys,
+            p0.hot_paths,
+            Some(full.clone()),
+            true,
+            true,
+        );
+        assert!(p1.events.is_empty());
+        assert!(p1.mtimes.contains_key(&full), "periodic full scan must not evict active_hint");
+
+        // Next hot-path poll (1s later) must emit ZERO duplicate events
+        let p2 = poll_transcripts_tiered(
+            &tmp,
+            p1.mtimes,
+            p1.seen_keys,
+            p1.hot_paths,
+            Some(full.clone()),
+            true,
+            false,
+        );
+        assert!(p2.events.is_empty(), "must not re-emit final reply after full scan");
+
+        // Even if on_watcher_final_reply is invoked again with the same reply key while idle, it must stay idle
+        assert_eq!(
+            normalize_transcript_key_path(&compact),
+            normalize_transcript_key_path(&full),
+            "compact and full transcript paths must normalize to the same reply key"
+        );
+        let hub = StateHub::new();
+        let key = format!("{}#7:2026-12-25T12:00:00Z:작업이 모두 완료되었습니다.", normalize_transcript_key_path(&full));
+        hub.record_announced_reply_key(key.clone());
+        let _ = hub.set_state("idle", "auto-decay", "", None, None, "idle", "", Vec::new());
+        hub.on_watcher_final_reply(key, vec!["작업이 모두 완료되었습니다.".to_string()], None);
+        assert_eq!(hub.snapshot().state, "idle", "already-announced reply must not re-enter responding/done from idle");
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

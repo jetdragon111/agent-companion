@@ -142,13 +142,27 @@ function rand(lo, hi) {
   return lo + Math.random() * (hi - lo);
 }
 
-/** Organic soft-edge elliptical sample written into `out` (zero allocation). */
+/**
+ * Organic silhouette-framing elliptical aura sample written into `out` (zero allocation).
+ * Uses asymmetric canvas-safe vertical radii and an outer-weighted radial profile so `done`
+ * sparkles frame the whole character (head, shoulders/wings, sides, body) instead of clumping
+ * on the torso center or piling up on top-edge clamp boundaries.
+ */
 function randOrganicAuraInto(cx, cy, rx, ry, canvasW, canvasH, out) {
   const ang = Math.random() * Math.PI * 2;
-  // Bell-like radial distribution avoids any visible hard box or ring boundary
-  const r = Math.pow(Math.random(), 0.72) * (0.35 + 0.65 * Math.random());
-  out[0] = Math.max(40, Math.min(canvasW - 40, cx + Math.cos(ang) * rx * r));
-  out[1] = Math.max(40, Math.min(canvasH - 110, cy + Math.sin(ang) * ry * r));
+  const sinA = Math.sin(ang);
+  const cosA = Math.cos(ang);
+  const rxSafe = Math.max(80, Math.min(rx, cx - 50, canvasW - 50 - cx));
+  const rySafe = sinA < 0
+    ? Math.max(80, Math.min(ry, cy - 55))
+    : Math.max(80, Math.min(ry, canvasH - 120 - cy));
+  const radial =
+    Math.random() < 0.16
+      ? Math.sqrt(Math.random()) * 0.42
+      : 0.38 + 0.62 * Math.pow(Math.random(), 0.58);
+  const r = radial * (0.90 + 0.16 * Math.random());
+  out[0] = Math.max(40, Math.min(canvasW - 40, cx + cosA * rxSafe * r));
+  out[1] = Math.max(40, Math.min(canvasH - 110, cy + sinA * rySafe * r));
 }
 
 export class WebGL2ParticleVFX {
@@ -349,8 +363,9 @@ export class WebGL2ParticleVFX {
       const b = isQuasar ? (isDeep ? 0.98 : 1.0) : (isDeep ? 0.96 : 0.54);
       randOrganicAuraInto(ax, ay, rx, ry, this.canvasWidth, this.canvasHeight, pt);
       const sz = rand(32, 68);
+      const outVx = (pt[0] - ax) * 0.08 + rand(-36, 36);
       this._allocSlot(
-        pt[0], pt[1], rand(-55, 55), rand(-150, -45), 16, 0.96, sz, sz, 0.30,
+        pt[0], pt[1], outVx, rand(-150, -45), 16, 0.96, sz, sz, 0.30,
         rand(0, Math.PI * 0.5), false, rand(-1.3, 1.3), rand(0.75, 1.55),
         r, g, b, rand(0.88, 1.0), 2, !isQuasar, rand(6, 12)
       );

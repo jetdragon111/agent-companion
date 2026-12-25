@@ -21,6 +21,7 @@ uniform vec2 uPivotPx;        // Layer pivot in pixel space
 uniform vec2 uHeadPivotPx;    // Head pivot in pixel space (used by neck_soft)
 uniform vec2 uTailAxis;       // Normalized tail spine axis vector (per-character)
 uniform float uTailSegLen;    // Tail FK segment length in canonical px (per-character)
+uniform vec4 uTailBellyBulge; // Optional static bottom-belly rounding (px, centerX, radiusX, startY)
 uniform int  uDeformMode;     // 0=rigid, 1=torso_breath, 2=tail_bend, 3=arm_pendulum, 4=legs_anchor, 5=jaw_open, 6=neck_soft, 7=eyelid_curve, 8=wing_flap
 uniform vec4 uDeformParams;   // Mode-specific deform parameters
 uniform vec4 uSoftJiggle;     // (primaryX, primaryY, secondaryX, secondaryY) in px
@@ -88,8 +89,15 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
     return pos + vec2(dx, dy) + muscleJiggle + guardedPoke * pokeGate;
   }
   if (uDeformMode == 2) {
-    // tail_bend: arc-length-preserving 3-segment spine FK + smooth LBS (zero shear, locked pelvic root)
+    // tail_bend: optional non-destructive bottom-belly fullness correction followed by
+    // arc-length-preserving 3-segment spine FK + smooth LBS (zero shear, locked pelvic root)
     // uDeformParams.xyz = (a0, a1, a2) incremental segment bend angles in radians
+    if (uTailBellyBulge.x > 0.01) {
+      float dxNorm = clamp((frac.x - uTailBellyBulge.y) / max(0.05, uTailBellyBulge.z), -1.0, 1.0);
+      float bx = 0.5 + 0.5 * cos(dxNorm * 3.14159265);
+      float by = smoothstep(uTailBellyBulge.w, 0.98, frac.y);
+      pos.y += uTailBellyBulge.x * bx * by;
+    }
     vec2 axis = normalize(uTailAxis);
     vec2 perp = vec2(-axis.y, axis.x);
     float segL = max(80.0, uTailSegLen);
@@ -750,6 +758,7 @@ export class WebGL2RigEngine {
     this.headPivotPx = [876.0, 385.0];
     this.tailAxis = [0.921728, 0.387837];
     this.tailSegLen = 280.0;
+    this.tailBellyBulge = [0.0, 0.5, 0.25, 0.7];
     this.legExtendPx = 0.0;
     this.features = {
       hipSeamFeather: true,
@@ -769,6 +778,7 @@ export class WebGL2RigEngine {
     this.cameraTarget = { centerX: 0.5, centerY: 0.505, zoom: 1.0 };
     this.viewBottomInset = 0.0;
     this.viewBottomInsetTarget = 0.0;
+    this.viewBottomInsetVel = 0.0;
     this.suitSmooth = 0.78;
     this.suitPattern = 0.65;
     this.rimEnabled = true;
@@ -866,6 +876,7 @@ export class WebGL2RigEngine {
       headPivotPx: gl.getUniformLocation(prog, "uHeadPivotPx"),
       tailAxis: gl.getUniformLocation(prog, "uTailAxis"),
       tailSegLen: gl.getUniformLocation(prog, "uTailSegLen"),
+      tailBellyBulge: gl.getUniformLocation(prog, "uTailBellyBulge"),
       deformMode: gl.getUniformLocation(prog, "uDeformMode"),
       deformParams: gl.getUniformLocation(prog, "uDeformParams"),
       softJiggle: gl.getUniformLocation(prog, "uSoftJiggle"),
@@ -1306,6 +1317,15 @@ export class WebGL2RigEngine {
       ? [Number(tailCfg.axis[0]) || 0.921728, Number(tailCfg.axis[1]) || 0.387837]
       : [0.921728, 0.387837];
     this.tailSegLen = typeof tailCfg.segLength === "number" ? tailCfg.segLength : 280.0;
+    const tb = tailCfg.bellyBulge;
+    this.tailBellyBulge = tb && Number(tb.px) > 0
+      ? [
+          Number(tb.px) || 0.0,
+          Number(tb.centerX) || 0.58,
+          Math.max(0.05, Number(tb.radiusX) || 0.30),
+          Number(tb.startY) || 0.70,
+        ]
+      : [0.0, 0.5, 0.25, 0.7];
     this.legExtendPx = Number(this.manifest.rigConfig?.legExtendPx) || 0.0;
 
     const headDef = (this.manifest.layers || []).find((l) => l.id === "head_base");
@@ -2019,27 +2039,56 @@ export class WebGL2RigEngine {
     return layer.invWorldMat;
   }
 
-  _unwarpLegY(layer, ly) {
-    const ext = this.legExtendPx;
-    if (ext <= 0.01 || layer.id !== "legs_base") return ly;
-    const bb = layer.def.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
-    const y0 = Math.max(0, bb[1] - 16);
-    const y1 = Math.min(this.canvasHeight, bb[3] + 16);
-    const span = Math.max(1, y1 - y0);
-    if (ly <= y0 + span * 0.32) return ly;
-    if (ly >= y1 + ext) return ly - ext;
-    let lo = y0;
-    let hi = y1;
-    for (let i = 0; i < 8; i++) {
-      const mid = (lo + hi) * 0.5;
-      const fy = (mid - y0) / span;
-      const s1 = smoothstepJS(0.32, 0.60, fy);
-      const s2 = smoothstepJS(0.65, 0.86, fy);
-      const warped = mid + ext * (0.46 * s1 + 0.54 * s2);
-      if (warped < ly) lo = mid;
-      else hi = mid;
+  _unwarpLocalY(layer, lx, ly) {
+    if (layer.id === "legs_base") {
+      const ext = this.legExtendPx;
+      if (ext <= 0.01) return ly;
+      const bb = layer.def.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
+      const y0 = Math.max(0, bb[1] - 16);
+      const y1 = Math.min(this.canvasHeight, bb[3] + 16);
+      const span = Math.max(1, y1 - y0);
+      if (ly <= y0 + span * 0.32) return ly;
+      if (ly >= y1 + ext) return ly - ext;
+      let lo = y0;
+      let hi = y1;
+      for (let i = 0; i < 8; i++) {
+        const mid = (lo + hi) * 0.5;
+        const fy = (mid - y0) / span;
+        const s1 = smoothstepJS(0.32, 0.60, fy);
+        const s2 = smoothstepJS(0.65, 0.86, fy);
+        const warped = mid + ext * (0.46 * s1 + 0.54 * s2);
+        if (warped < ly) lo = mid;
+        else hi = mid;
+      }
+      return (lo + hi) * 0.5;
     }
-    return (lo + hi) * 0.5;
+    if (layer.id === "tail_back" && this.tailBellyBulge[0] > 0.01) {
+      const [bulgePx, cx, rx, sy] = this.tailBellyBulge;
+      const bb = layer.def.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
+      const x0 = Math.max(0, bb[0] - 16);
+      const y0 = Math.max(0, bb[1] - 16);
+      const x1 = Math.min(this.canvasWidth, bb[2] + 16);
+      const y1 = Math.min(this.canvasHeight, bb[3] + 16);
+      const spanX = Math.max(1, x1 - x0);
+      const spanY = Math.max(1, y1 - y0);
+      const fx = (lx - x0) / spanX;
+      const dxNorm = Math.max(-1, Math.min(1, (fx - cx) / Math.max(0.05, rx)));
+      const bx = 0.5 + 0.5 * Math.cos(dxNorm * Math.PI);
+      if (bx <= 1e-4 || ly <= y0 + spanY * sy) return ly;
+      const maxBulge = bulgePx * bx;
+      if (ly >= y1 + maxBulge) return ly - maxBulge;
+      let lo = y0 + spanY * sy;
+      let hi = Math.min(y1, ly);
+      for (let i = 0; i < 8; i++) {
+        const mid = (lo + hi) * 0.5;
+        const fy = (mid - y0) / spanY;
+        const warped = mid + maxBulge * smoothstepJS(sy, 0.98, fy);
+        if (warped < ly) lo = mid;
+        else hi = mid;
+      }
+      return (lo + hi) * 0.5;
+    }
+    return ly;
   }
 
   /**
@@ -2056,7 +2105,7 @@ export class WebGL2RigEngine {
       if (layer.pose.opacity <= 0.02 || !layer.sampleMap) continue;
       const m = this._getInvWorldMat(layer);
       const lx = m[0] * pt.x + m[3] * pt.y + m[6];
-      const ly = this._unwarpLegY(layer, m[1] * pt.x + m[4] * pt.y + m[7]);
+      const ly = this._unwarpLocalY(layer, lx, m[1] * pt.x + m[4] * pt.y + m[7]);
       const sm = layer.sampleMap;
       const sx = Math.round((lx - (sm.offsetX || 0)) / sm.scale);
       const sy = Math.round((ly - (sm.offsetY || 0)) / sm.scale);
@@ -2090,7 +2139,7 @@ export class WebGL2RigEngine {
       if (layer.pose.opacity <= 0.02 || !layer.sampleMap) continue;
       const m = this._getInvWorldMat(layer);
       const lx = m[0] * pt.x + m[3] * pt.y + m[6];
-      const ly = this._unwarpLegY(layer, m[1] * pt.x + m[4] * pt.y + m[7]);
+      const ly = this._unwarpLocalY(layer, lx, m[1] * pt.x + m[4] * pt.y + m[7]);
       const sm = layer.sampleMap;
       const sx = Math.round((lx - (sm.offsetX || 0)) / sm.scale);
       const sy = Math.round((ly - (sm.offsetY || 0)) / sm.scale);
@@ -2340,7 +2389,21 @@ export class WebGL2RigEngine {
     this.camera.centerX += (this.cameraTarget.centerX - this.camera.centerX) * k;
     this.camera.centerY += (this.cameraTarget.centerY - this.camera.centerY) * k;
     this.camera.zoom += (this.cameraTarget.zoom - this.camera.zoom) * k;
-    this.viewBottomInset += (this.viewBottomInsetTarget - this.viewBottomInset) * k;
+
+    // Critically damped 2nd-order spring for HUD bottom-sheet lift:
+    // starts at zero velocity (no jarring frame-1 snap) and glides gently without overshoot
+    const insetDiff = this.viewBottomInset - this.viewBottomInsetTarget;
+    if (Math.abs(insetDiff) > 0.0004 || Math.abs(this.viewBottomInsetVel) > 0.0008) {
+      const insetDt = Math.min(safeDt, 0.025);
+      const insetOmega = 9.5;
+      const insetExp = Math.exp(-insetOmega * insetDt);
+      const insetTemp = (this.viewBottomInsetVel + insetOmega * insetDiff) * insetDt;
+      this.viewBottomInsetVel = (this.viewBottomInsetVel - insetOmega * insetTemp) * insetExp;
+      this.viewBottomInset = this.viewBottomInsetTarget + (insetDiff + insetTemp) * insetExp;
+    } else {
+      this.viewBottomInset = this.viewBottomInsetTarget;
+      this.viewBottomInsetVel = 0.0;
+    }
     const kRim = 1 - Math.exp(-4.5 * safeDt);
     this.rimColor[0] += (this.rimColorTarget[0] - this.rimColor[0]) * kRim;
     this.rimColor[1] += (this.rimColorTarget[1] - this.rimColor[1]) * kRim;
@@ -2365,6 +2428,13 @@ export class WebGL2RigEngine {
       gl.uniform2f(this.uniforms.headPivotPx, this.headPivotPx[0], this.headPivotPx[1]);
       gl.uniform2f(this.uniforms.tailAxis, this.tailAxis[0], this.tailAxis[1]);
       gl.uniform1f(this.uniforms.tailSegLen, this.tailSegLen);
+      gl.uniform4f(
+        this.uniforms.tailBellyBulge,
+        this.tailBellyBulge[0],
+        this.tailBellyBulge[1],
+        this.tailBellyBulge[2],
+        this.tailBellyBulge[3]
+      );
       gl.uniform2f(this.uniforms.blushCenterR, this.blushCfg.rightCenter[0], this.blushCfg.rightCenter[1]);
       gl.uniform2f(this.uniforms.blushCenterL, this.blushCfg.leftCenter[0], this.blushCfg.leftCenter[1]);
       gl.uniform2f(this.uniforms.blushRadius, this.blushCfg.radius[0], this.blushCfg.radius[1]);

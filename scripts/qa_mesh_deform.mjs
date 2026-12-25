@@ -288,7 +288,8 @@ function applyLocalDeform(
   softJiggle,
   softJiggleAux,
   pelvisSoft,
-  softImpulse
+  softImpulse,
+  tailCfg = null
 ) {
   const rawPoke = computeLocalizedPoke(fx, fy, softImpulse);
   const pokeX = rawPoke[0] * softW;
@@ -334,15 +335,26 @@ function applyLocalDeform(
     return [px + dx + mjX + guardedPokeX * pokeGate, py + dy + mjY + guardedPokeY * pokeGate];
   }
   if (mode === 2) {
-    // tail_bend: arc-length-preserving 3-segment spine FK + smooth LBS
-    const axisX = 0.921728;
-    const axisY = 0.387837;
-    const perpX = -0.387837;
-    const perpY = 0.921728;
-    const segL = 280.0;
+    // tail_bend: optional static belly rounding + arc-length-preserving 3-segment spine FK + smooth LBS
+    let basePy = py;
+    const tb = tailCfg?.bellyBulge;
+    if (tb && tb[0] > 0.01) {
+      const dxNorm = clamp((fx - tb[1]) / Math.max(0.05, tb[2]), -1.0, 1.0);
+      const bxB = 0.5 + 0.5 * Math.cos(dxNorm * Math.PI);
+      const byB = smoothstep(tb[3], 0.98, fy);
+      basePy += tb[0] * bxB * byB;
+    }
+    const rawAx = tailCfg?.axis?.[0] ?? 0.921728;
+    const rawAy = tailCfg?.axis?.[1] ?? 0.387837;
+    const aLen = Math.hypot(rawAx, rawAy) || 1.0;
+    const axisX = rawAx / aLen;
+    const axisY = rawAy / aLen;
+    const perpX = -axisY;
+    const perpY = axisX;
+    const segL = Math.max(80.0, tailCfg?.segLen ?? 280.0);
 
     const rx = px - pivotPx[0];
-    const ry = py - pivotPx[1];
+    const ry = basePy - pivotPx[1];
     const along = rx * axisX + ry * axisY;
     const across = rx * perpX + ry * perpY;
 
@@ -542,10 +554,21 @@ function buildGridMesh(manifest, def, sampleMap) {
     return (p1.px - p0.px) * (p2.py - p0.py) - (p2.px - p0.px) * (p1.py - p0.py);
   });
 
+  const tCfgRaw = manifest.rigConfig?.tail || {};
+  const tbRaw = tCfgRaw.bellyBulge;
+  const tailCfg = {
+    axis: Array.isArray(tCfgRaw.axis) && tCfgRaw.axis.length === 2 ? tCfgRaw.axis : [0.921728, 0.387837],
+    segLen: typeof tCfgRaw.segLength === "number" ? tCfgRaw.segLength : 280.0,
+    bellyBulge: tbRaw && Number(tbRaw.px) > 0
+      ? [Number(tbRaw.px), Number(tbRaw.centerX) || 0.58, Math.max(0.05, Number(tbRaw.radiusX) || 0.30), Number(tbRaw.startY) || 0.70]
+      : null,
+  };
+
   return {
     def,
     mode: DEFORM_MODE_MAP[def.mesh?.mode || "rigid"] ?? 0,
     pivotPx: [def.pivot[0] * cw, def.pivot[1] * ch],
+    tailCfg,
     verts,
     tris,
     restAreas,
@@ -553,7 +576,7 @@ function buildGridMesh(manifest, def, sampleMap) {
 }
 
 function evalMeshQuality(mesh, canvasSize, pose, uniformSoftOverride = null) {
-  const { mode, pivotPx, verts, tris, restAreas } = mesh;
+  const { mode, pivotPx, tailCfg, verts, tris, restAreas } = mesh;
   const dp = pose.deformParams || [0, 0, 0, 0];
   const sj = pose.softJiggle || [0, 0, 0, 0];
   const sjAux = pose.softJiggleAux || [0, 0, 0, 0];
@@ -564,7 +587,7 @@ function evalMeshQuality(mesh, canvasSize, pose, uniformSoftOverride = null) {
   for (let i = 0; i < verts.length; i++) {
     const v = verts[i];
     const sw = uniformSoftOverride === null ? v.sw : uniformSoftOverride;
-    out[i] = applyLocalDeform(mode, v.px, v.py, v.fx, v.fy, sw, pivotPx, canvasSize, dp, sj, sjAux, ps, si);
+    out[i] = applyLocalDeform(mode, v.px, v.py, v.fx, v.fy, sw, pivotPx, canvasSize, dp, sj, sjAux, ps, si, tailCfg);
   }
 
   let inverted = 0;

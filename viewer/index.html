@@ -3104,7 +3104,9 @@
         const camSettling =
           Math.abs(engine.camera.zoom - engine.cameraTarget.zoom) > 0.002 ||
           Math.abs(engine.camera.centerX - engine.cameraTarget.centerX) > 0.001 ||
-          Math.abs(engine.camera.centerY - engine.cameraTarget.centerY) > 0.001;
+          Math.abs(engine.camera.centerY - engine.cameraTarget.centerY) > 0.001 ||
+          Math.abs(engine.viewBottomInset - engine.viewBottomInsetTarget) > 0.001 ||
+          Math.abs(engine.viewBottomInsetVel) > 0.005;
         const activeState =
           rig.stateName !== "idle" && rig.stateName !== "drowsy" && rig.stateName !== "sleeping";
         const recentlyInteracted = now - lastInteractionAt < 2500;

@@ -60,7 +60,13 @@
         0.76,
         0.65
       ],
-      "segLength": 420.0
+      "segLength": 420.0,
+      "bellyBulge": {
+        "px": 36.0,
+        "centerX": 0.58,
+        "radiusX": 0.31,
+        "startY": 0.7
+      }
     },
     "sockets": {
       "shoulderLeft": [
@@ -501,8 +507,8 @@
         2131
       ],
       "mesh": {
-        "cols": 8,
-        "rows": 8,
+        "cols": 12,
+        "rows": 10,
         "mode": "tail_bend"
       },
       "physics": {
