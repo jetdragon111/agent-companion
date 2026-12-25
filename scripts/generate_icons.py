@@ -48,7 +48,10 @@ def main():
     os.makedirs(ICONS_DIR, exist_ok=True)
     master = make_square_icon(512)
 
-    master.resize((32, 32), Image.LANCZOS).save(os.path.join(ICONS_DIR, "32x32.png"))
+    tray_32 = master.resize((32, 32), Image.LANCZOS).convert("RGBA")
+    tray_32.save(os.path.join(ICONS_DIR, "32x32.png"))
+    with open(os.path.join(ICONS_DIR, "tray_32x32.rgba"), "wb") as rf:
+        rf.write(tray_32.tobytes())
     master.resize((128, 128), Image.LANCZOS).save(os.path.join(ICONS_DIR, "128x128.png"))
     master.resize((256, 256), Image.LANCZOS).save(os.path.join(ICONS_DIR, "128x128@2x.png"))
     master.save(os.path.join(ICONS_DIR, "icon.png"))

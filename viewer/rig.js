@@ -2378,4 +2378,48 @@ export class MechaSharkRig {
       this.engine.vfx.update(safeDt, vc);
     }
   }
+
+  /**
+   * Zero-allocation motion detector for LTPO-style adaptive 120 fps boost.
+   * Returns true during active touch reactions, state transitions, rapid spring motion,
+   * localized soft-body jiggle, or strong audio beat pulses; false during calm idle/steady cycles.
+   */
+  isHighMotion() {
+    if (this.reaction.timer > 0 || this.stateTime < 1.35) return true;
+    const sp = this.springs;
+    if (
+      Math.abs(sp.headX.v) > 0.22 ||
+      Math.abs(sp.headY.v) > 0.22 ||
+      Math.abs(sp.headTilt.v) > 0.28 ||
+      Math.abs(sp.recoil.v) > 0.18 ||
+      Math.abs(sp.chestPuff.v) > 0.22 ||
+      Math.abs(sp.armL.v) > 0.24 ||
+      Math.abs(sp.armR.v) > 0.24 ||
+      Math.abs(sp.wingL.v) > 0.24 ||
+      Math.abs(sp.wingR.v) > 0.24 ||
+      Math.abs(sp.tailSeg0.v) > 0.45 ||
+      Math.abs(sp.tailSeg1.v) > 0.55 ||
+      Math.abs(sp.tailSeg2.v) > 0.65 ||
+      Math.abs(sp.jaw.v) > 0.45
+    ) {
+      return true;
+    }
+    if (this.softMuscleEnabled) {
+      const softVel =
+        Math.abs(sp.neckSoftX.v) + Math.abs(sp.neckSoftY.v) +
+        Math.abs(sp.chestLSoftX.v) + Math.abs(sp.chestLSoftY.v) +
+        Math.abs(sp.chestRSoftX.v) + Math.abs(sp.chestRSoftY.v) +
+        Math.abs(sp.absSoftX.v) + Math.abs(sp.absSoftY.v) +
+        Math.abs(sp.pelvisSoftX.v) + Math.abs(sp.pelvisSoftY.v) +
+        Math.abs(sp.thighLSoftX.v) + Math.abs(sp.thighLSoftY.v) +
+        Math.abs(sp.thighRSoftX.v) + Math.abs(sp.thighRSoftY.v);
+      if (softVel > 8.0) return true;
+      for (let i = 0; i < this._pokeList.length; i++) {
+        const ps = this._pokeList[i];
+        if (Math.abs(ps.sx.v) + Math.abs(ps.sy.v) > 4.0) return true;
+      }
+    }
+    if (this.audioReactiveEnabled && this._smoothAudioBeat > 0.28) return true;
+    return false;
+  }
 }

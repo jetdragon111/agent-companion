@@ -163,10 +163,11 @@
               <button class="seg-btn active" data-bg="studio" data-i18n="bgStudio">Studio</button>
               <button class="seg-btn" data-bg="checker" data-i18n="bgChecker">Checker</button>
             </div>
-            <button class="switch-row" id="swFpsEco" role="switch" aria-checked="false" title="Cap frame rate at 30 fps to save GPU/battery">
-              <span data-i18n="fps30">30 fps Eco</span>
-              <span class="switch-pill" aria-hidden="true"></span>
-            </button>
+            <div class="segmented" id="fpsButtons" role="group" aria-label="Frame Rate">
+              <button class="seg-btn" data-fps="30" data-i18n="fps30" title="Cap frame rate at 30 fps to save GPU/battery">30 Eco</button>
+              <button class="seg-btn active" data-fps="60" data-i18n="fps60" title="Smooth 60 fps cap with idle power saving">60 fps</button>
+              <button class="seg-btn" data-fps="120" data-i18n="fps120" title="Runs at 60 fps normally and boosts to 120 fps during interaction or big motion">120 Auto</button>
+            </div>
           </div>
         </details>
 
@@ -458,13 +459,16 @@
           const raw = await tauriInvoke("read_skin_layer", { skinId, filename });
           if (!raw) throw new Error(`Empty skin bytes for ${skinUrl}`);
           const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
-          return new Blob([bytes], { type: "image/png" });
+          const mime = filename.toLowerCase().endsWith(".webp") ? "image/webp" : "image/png";
+          return new Blob([bytes], { type: mime });
         });
       }
 
       let desktopVisible = true;
       let wakeRenderLoop = null;
       let lastInteractionAt = performance.now();
+      let lastBoostAt = 0;
+      let boostHoldUntil = 0;
 
       if (isTauri) {
         tauriListen("window:visibility", (ev) => {
@@ -592,7 +596,12 @@
           bgTransparent: "Transparent",
           bgStudio: "Studio",
           bgChecker: "Checker",
-          fps30: "30 fps Eco",
+          fps30: "30 Eco",
+          fps60: "60 fps",
+          fps120: "120 Auto",
+          tipFps30: "Cap frame rate at 30 fps to save GPU/battery",
+          tipFps60: "Smooth 60 fps cap with idle power saving",
+          tipFps120: "Runs at 60 fps normally and boosts to 120 fps during interaction or big motion",
           secReactivity: "Screen & Audio",
           ambientRim: "Screen Rim Light",
           slRimIntensity: "Rim Light Intensity",
@@ -678,7 +687,12 @@
           bgTransparent: "투명 배경",
           bgStudio: "스튜디오",
           bgChecker: "체커보드",
-          fps30: "30 fps 절전",
+          fps30: "30 절전",
+          fps60: "60 fps",
+          fps120: "120 자동",
+          tipFps30: "GPU/배터리 절약을 위해 최대 30 fps로 제한",
+          tipFps60: "기본 60 fps 제한 + 유휴 시 자동 절전",
+          tipFps120: "평소 60 fps로 유지하고 상호작용·큰 움직임 시에만 120 fps로 가변 부스트",
           secReactivity: "화면 · 사운드 연동",
           ambientRim: "화면 빛 반사",
           slRimIntensity: "빛 반사 강도",
@@ -805,8 +819,10 @@
       let syncClickThroughOnMoveToggle = () => {};
       let resetManualPoseSlidersUi = () => {};
 
-      function bumpRenderActivity() {
-        lastInteractionAt = performance.now();
+      function bumpRenderActivity(boost = false) {
+        const now = performance.now();
+        lastInteractionAt = now;
+        if (boost === true) lastBoostAt = now;
         if (desktopVisible && !document.hidden && typeof wakeRenderLoop === "function") {
           wakeRenderLoop(false);
         }
@@ -1517,6 +1533,10 @@
         if (btnThemeDark && dict.tipThemeDark) btnThemeDark.title = dict.tipThemeDark;
         if (btnAgentAgy && dict.tipAgentAgy) btnAgentAgy.title = dict.tipAgentAgy;
         if (btnAgentCodex && dict.tipAgentCodex) btnAgentCodex.title = dict.tipAgentCodex;
+        document.querySelectorAll("[data-fps]").forEach((b) => {
+          const tipKey = b.dataset.fps === "30" ? "tipFps30" : b.dataset.fps === "120" ? "tipFps120" : "tipFps60";
+          if (dict[tipKey]) b.title = dict[tipKey];
+        });
         for (const [k, btn] of stateBtnMap) {
           const lbl = btn.querySelector(".tile-label");
           if (lbl && dict.states[k]) lbl.textContent = dict.states[k];
@@ -1681,7 +1701,8 @@
           clearTimeout(bubbleTestReturnTimer);
           bubbleTestReturnTimer = null;
         }
-        bumpRenderActivity();
+        const changed = rig.stateName !== key || forceEffects;
+        bumpRenderActivity(changed);
         rig.setState(key, { forceEffects });
         syncStateBadgeUi(key, detail);
         syncCompanionTestUi();
@@ -1739,7 +1760,7 @@
 
       function applyCamera(key, immediate = false, clearCustom = true) {
         if (!manifest.cameraPresets[key]) return;
-        bumpRenderActivity();
+        bumpRenderActivity(!immediate);
         currentCamPreset = key;
         engine.setCameraPreset(key, immediate);
         if (clearCustom) clearCustomCameraView();
@@ -1782,7 +1803,7 @@
       });
 
       document.getElementById("btnBlink").addEventListener("click", () => {
-        bumpRenderActivity();
+        bumpRenderActivity(true);
         rig.triggerBlink();
       });
       function syncHudViewportLayout() {
@@ -1802,7 +1823,7 @@
       }
 
       function toggleHudVisibility() {
-        bumpRenderActivity();
+        bumpRenderActivity(true);
         const hidden = document.body.classList.toggle("hud-hidden");
         if (controlPanelRootEl) controlPanelRootEl.inert = hidden;
         invalidateUiRects();
@@ -1816,8 +1837,8 @@
       }
       document.getElementById("hudToggle").addEventListener("click", toggleHudVisibility);
       if (controlPanelRootEl) {
-        controlPanelRootEl.addEventListener("pointerdown", bumpRenderActivity, { passive: true });
-        controlPanelRootEl.addEventListener("input", bumpRenderActivity, { passive: true });
+        controlPanelRootEl.addEventListener("pointerdown", () => bumpRenderActivity(true), { passive: true });
+        controlPanelRootEl.addEventListener("input", () => bumpRenderActivity(true), { passive: true });
       }
 
       // Keep expanded accordion content visible inside scrollable HUD on small windows
@@ -2172,7 +2193,7 @@
         }
 
         if (!pointerDown) return;
-        bumpRenderActivity();
+        bumpRenderActivity(true);
 
         const dxPx = e.clientX - lastX;
         const dyPx = e.clientY - lastY;
@@ -2231,7 +2252,7 @@
 
       canvas.addEventListener("pointerdown", (e) => {
         sfx.unlock();
-        bumpRenderActivity();
+        bumpRenderActivity(true);
 
         if (e.button === 2 || e.button === 1 || (e.button === 0 && (e.ctrlKey || panViewMode))) {
           e.preventDefault();
@@ -2282,7 +2303,7 @@
         "wheel",
         (e) => {
           e.preventDefault();
-          bumpRenderActivity();
+          bumpRenderActivity(true);
           engine.zoomCamera(e.deltaY < 0 ? 1.12 : 0.89);
           saveCustomCameraView();
         },
@@ -2313,21 +2334,31 @@
         }
       });
 
-      // Performance / FPS cap (60 default, optional 30 Eco switch)
+      // Performance / FPS mode (30 Eco, 60 default, 120 Auto LTPO-style boost)
       let targetFps = 60;
-      const swFpsEco = document.getElementById("swFpsEco");
+      const fpsBtns = Array.from(document.querySelectorAll("[data-fps]"));
       function applyFpsCap(fps, persist = true) {
-        targetFps = fps <= 30 ? 30 : 60;
-        swFpsEco.setAttribute("aria-checked", targetFps <= 30 ? "true" : "false");
+        const prev = targetFps;
+        targetFps = fps >= 100 ? 120 : fps <= 30 ? 30 : 60;
+        for (const b of fpsBtns) {
+          const active = Number(b.dataset.fps) === targetFps;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-pressed", active ? "true" : "false");
+        }
+        if (targetFps > prev) {
+          bumpRenderActivity(targetFps >= 120);
+        }
         if (persist) {
           try {
             localStorage.setItem("mecha_shark_fps", String(targetFps));
           } catch (_) {}
         }
       }
-      swFpsEco.addEventListener("click", () => {
-        applyFpsCap(targetFps <= 30 ? 60 : 30, true);
-      });
+      for (const btn of fpsBtns) {
+        btn.addEventListener("click", () => {
+          applyFpsCap(Number(btn.dataset.fps), true);
+        });
+      }
 
       // Ambient Screen-Edge Rim Lighting (Phase 7-1: UI_GUIDELINES.md compliant toggle + intensity slider)
       const swAmbientRim = document.getElementById("swAmbientRim");
@@ -2464,7 +2495,7 @@
       let savedFps = 60;
       try {
         const rawFps = Number(localStorage.getItem("mecha_shark_fps"));
-        if (rawFps === 30 || rawFps === 60) savedFps = rawFps;
+        if (rawFps === 30 || rawFps === 60 || rawFps === 120) savedFps = rawFps;
       } catch (_) {}
       applyFpsCap(savedFps, false);
 
@@ -3053,6 +3084,7 @@
       let lastTime = performance.now();
       let lastWallTime = Date.now();
       let nextFrameDue = lastTime;
+      let lastEffFps = 60;
       let fpsFrames = 0;
       let fpsAccum = 0;
       let frameDelayTimer = null;
@@ -3107,6 +3139,24 @@
           Math.abs(engine.camera.centerY - engine.cameraTarget.centerY) > 0.001 ||
           Math.abs(engine.viewBottomInset - engine.viewBottomInsetTarget) > 0.001 ||
           Math.abs(engine.viewBottomInsetVel) > 0.005;
+
+        if (targetFps >= 120) {
+          const boostTrigger =
+            pointerDown ||
+            camSettling ||
+            now - lastBoostAt < 1100 ||
+            rig.isHighMotion();
+          if (boostTrigger) {
+            boostHoldUntil = Math.max(boostHoldUntil, now + 850);
+          }
+          if (boostTrigger || now < boostHoldUntil) {
+            return 120;
+          }
+          if (rig.stateName === "sleeping") return 15;
+          if (rig.stateName === "drowsy") return 30;
+          return 60;
+        }
+
         const activeState =
           rig.stateName !== "idle" && rig.stateName !== "drowsy" && rig.stateName !== "sleeping";
         const recentlyInteracted = now - lastInteractionAt < 2500;
@@ -3139,8 +3189,15 @@
         }
 
         const effFps = computeEffectiveFps(now);
-        // Cap rendering to targetFps (e.g. 60fps) on 120/144/240Hz monitors without dropping 60Hz frames
-        if (now + 2.5 < nextFrameDue) {
+        // Immediately unlock pacing when ramping up (e.g. 60 -> 120 fps boost) so there is zero ramp lag
+        if (effFps > lastEffFps && nextFrameDue > now) {
+          nextFrameDue = now;
+        }
+        lastEffFps = effFps;
+        const targetMs = 1000 / Math.max(10, effFps);
+        const tol = Math.min(2.5, targetMs * 0.22);
+        // Cap rendering to effFps (e.g. 60/120 fps) on 60/120/144/240Hz monitors without dropping frames
+        if (now + tol < nextFrameDue) {
           if (effFps >= 58) {
             scheduleNextFrame();
           } else {
@@ -3173,7 +3230,6 @@
           fpsAccum = 0;
         }
 
-        const targetMs = 1000 / Math.max(10, effFps);
         nextFrameDue = now - nextFrameDue > targetMs * 2 ? now + targetMs : nextFrameDue + targetMs;
         // Timer-paced wakeups for <=30fps eco/idle/sleeping avoid 60-144Hz VSync wakeups
         if (effFps >= 58) {

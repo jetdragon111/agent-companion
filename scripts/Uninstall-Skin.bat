@@ -11,7 +11,10 @@ set "SKINS_ROOT=%APPDATA%\AgentCompanion\skins"
 set "REMOVED=0"
 
 for /D %%D in ("%~dp0*") do (
-  if exist "%%~fD\*.png" (
+  set "HAS_IMG=0"
+  if exist "%%~fD\*.png" set "HAS_IMG=1"
+  if exist "%%~fD\*.webp" set "HAS_IMG=1"
+  if "!HAS_IMG!"=="1" (
     set "SKIN_NAME=%%~nxD"
     set "TARGET=%SKINS_ROOT%\!SKIN_NAME!"
     if exist "!TARGET!" (

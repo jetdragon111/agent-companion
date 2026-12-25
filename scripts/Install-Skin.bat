@@ -4,7 +4,7 @@ setlocal EnableDelayedExpansion
 
 REM Agent Companion: External Skin Pack Installer
 REM Official source: https://github.com/jetdragon111/agent-companion/blob/main/scripts/Install-Skin.bat
-REM Copies any skin subfolder (containing *.png) next to this script into:
+REM Copies any skin subfolder (containing *.png or *.webp) next to this script into:
 REM   %APPDATA%\AgentCompanion\skins\<skin_name>\
 
 set "SKINS_ROOT=%APPDATA%\AgentCompanion\skins"
@@ -14,25 +14,38 @@ set "INSTALLED=0"
 set "LAST_SKIN="
 
 for /D %%D in ("%~dp0*") do (
-  if exist "%%~fD\*.png" (
+  set "HAS_IMG=0"
+  if exist "%%~fD\*.png" set "HAS_IMG=1"
+  if exist "%%~fD\*.webp" set "HAS_IMG=1"
+  if "!HAS_IMG!"=="1" (
     set "SKIN_NAME=%%~nxD"
     set "TARGET=%SKINS_ROOT%\!SKIN_NAME!"
     echo [Agent Companion] Installing skin "!SKIN_NAME!"...
     if not exist "!TARGET!" mkdir "!TARGET!"
-    copy /Y "%%~fD\*.png" "!TARGET!\" >nul
-    if exist "%%~fD\skin.json" copy /Y "%%~fD\skin.json" "!TARGET!\" >nul
-    if errorlevel 1 (
-      echo [ERROR] Failed to copy files for "!SKIN_NAME!". Please extract the ZIP first.
-      pause
-      exit /b 1
+    if exist "%%~fD\*.png" (
+      copy /Y "%%~fD\*.png" "!TARGET!\" >nul
+      if errorlevel 1 (
+        echo [ERROR] Failed to copy PNG files for "!SKIN_NAME!". Please extract the ZIP first.
+        pause
+        exit /b 1
+      )
     )
+    if exist "%%~fD\*.webp" (
+      copy /Y "%%~fD\*.webp" "!TARGET!\" >nul
+      if errorlevel 1 (
+        echo [ERROR] Failed to copy WebP files for "!SKIN_NAME!". Please extract the ZIP first.
+        pause
+        exit /b 1
+      )
+    )
+    if exist "%%~fD\skin.json" copy /Y "%%~fD\skin.json" "!TARGET!\" >nul
     set /a INSTALLED+=1
     set "LAST_SKIN=!SKIN_NAME!"
   )
 )
 
 if "!INSTALLED!"=="0" (
-  echo [ERROR] No skin folder containing PNG files was found next to this script.
+  echo [ERROR] No skin folder containing PNG or WebP files was found next to this script.
   echo         Please extract the entire ZIP archive before running this script.
   pause
   exit /b 1

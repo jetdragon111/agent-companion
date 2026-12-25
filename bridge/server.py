@@ -1697,14 +1697,19 @@ def discover_external_skins() -> list[dict]:
                 if not _is_safe_skin_id(sid) or sid in found:
                     continue
                 layers: dict[str, str] = {}
-                for fn in os.listdir(full):
-                    if not fn.lower().endswith(".png"):
+                for fn in sorted(os.listdir(full)):
+                    low = fn.lower()
+                    if low.endswith(".webp"):
+                        stem, ext = fn[:-5], "webp"
+                    elif low.endswith(".png"):
+                        stem, ext = fn[:-4], "png"
+                    else:
                         continue
-                    stem = fn[:-4]
                     if stem in VALID_SKIN_LAYERS:
                         p = os.path.join(full, fn)
                         ver = int(os.path.getmtime(p)) if os.path.isfile(p) else 0
-                        layers[stem] = f"/api/skins/{sid}/{stem}.png?v={ver}"
+                        if ext == "webp" or stem not in layers:
+                            layers[stem] = f"/api/skins/{sid}/{stem}.{ext}?v={ver}"
                 if not layers:
                     continue
                 label = sid
@@ -1723,8 +1728,9 @@ def discover_external_skins() -> list[dict]:
                     except Exception:
                         pass
                 found[sid] = {"id": sid, "label": label, "character": character, "layers": layers}
-            elif os.path.isfile(full) and name.lower().endswith(".png"):
-                stem = name[:-4]
+            elif os.path.isfile(full) and (name.lower().endswith(".png") or name.lower().endswith(".webp")):
+                ext = "webp" if name.lower().endswith(".webp") else "png"
+                stem = name[: -(len(ext) + 1)]
                 sid = stem.lower()
                 if not _is_safe_skin_id(sid) or sid in found:
                     continue
@@ -1733,20 +1739,25 @@ def discover_external_skins() -> list[dict]:
                     "id": sid,
                     "label": stem,
                     "character": "mecha_shark",
-                    "layers": {"torso_base": f"/api/skins/{sid}/torso_base.png?v={ver}"},
+                    "layers": {"torso_base": f"/api/skins/{sid}/torso_base.{ext}?v={ver}"},
                 }
     return list(found.values())
 
 
 def resolve_external_skin_png(skin_id: str, filename: str) -> str | None:
     sid = skin_id.lower()
-    if not _is_safe_skin_id(sid) or not filename.endswith(".png"):
+    if not _is_safe_skin_id(sid):
         return None
-    stem = filename[:-4]
+    if filename.endswith(".webp"):
+        stem, ext = filename[:-5], "webp"
+    elif filename.endswith(".png"):
+        stem, ext = filename[:-4], "png"
+    else:
+        return None
     if stem not in VALID_SKIN_LAYERS:
         return None
-    target_file = f"{stem}.png"
-    single_file = f"{sid}.png"
+    target_file = f"{stem}.{ext}"
+    single_file = f"{sid}.{ext}"
     for root in _skin_roots():
         if not os.path.isdir(root):
             continue
@@ -1890,7 +1901,8 @@ def make_handler(hub: StateHub, directory: str):
                         with open(png_path, "rb") as f:
                             data = f.read()
                         self.send_response(HTTPStatus.OK)
-                        self.send_header("Content-Type", "image/png")
+                        ctype = "image/webp" if fn.lower().endswith(".webp") else "image/png"
+                        self.send_header("Content-Type", ctype)
                         self.send_header("Content-Length", str(len(data)))
                         self.send_header("Cache-Control", "no-store")
                         self._send_cors_headers()

@@ -33,6 +33,15 @@ jobs:
       - name: Install Tauri CLI
         run: npm install
 
+      - name: Install Pillow for lossless WebP asset staging
+        run: python -m pip install --disable-pip-version-check --no-input pillow
+
+      - name: Cache staged lossless WebP layers
+        uses: actions/cache@v4
+        with:
+          path: .cache/staged_webp
+          key: staged-webp-v1-${{ hashFiles('assets/characters/*/layers/*.png', 'assets/characters/*/manifest.json', 'scripts/stage_frontend.mjs') }}
+
       - name: Stage runtime frontend & assets
         run: node scripts/stage_frontend.mjs
 

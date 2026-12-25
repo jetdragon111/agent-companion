@@ -1381,9 +1381,11 @@ pub fn run() {
                 &[&sfx_mute, &sfx_alerts, &sfx_all],
             )?;
 
+            let fps_120 = MenuItem::with_id(app, "fps_120", "120 fps Auto", true, None::<&str>)?;
             let fps_60 = MenuItem::with_id(app, "fps_60", "60 fps Smooth", true, None::<&str>)?;
             let fps_30 = MenuItem::with_id(app, "fps_30", "30 fps Eco", true, None::<&str>)?;
-            let sub_fps = Submenu::with_items(app, "Performance", true, &[&fps_60, &fps_30])?;
+            let sub_fps =
+                Submenu::with_items(app, "Performance", true, &[&fps_120, &fps_60, &fps_30])?;
 
             let lang_en = MenuItem::with_id(app, "lang_en", "English", true, None::<&str>)?;
             let lang_ko_item = MenuItem::with_id(app, "lang_ko", "한국어", true, None::<&str>)?;
@@ -1528,8 +1530,7 @@ pub fn run() {
                 ],
             )?;
 
-            let tray_icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))
-                .expect("valid tray PNG");
+            let tray_icon = Image::new(include_bytes!("../icons/tray_32x32.rgba"), 32, 32);
 
             TrayIconBuilder::with_id("agent-companion-tray")
                 .icon(tray_icon)
@@ -1602,6 +1603,7 @@ pub fn run() {
                         "sfx_all" => emit_tray_cmd(app, json!({"type": "sfx", "value": "all"})),
                         "fps_30" => emit_tray_cmd(app, json!({"type": "fps", "value": 30})),
                         "fps_60" => emit_tray_cmd(app, json!({"type": "fps", "value": 60})),
+                        "fps_120" => emit_tray_cmd(app, json!({"type": "fps", "value": 120})),
                         "toggle_hud" => emit_tray_cmd(app, json!({"type": "toggle_hud"})),
                         "toggle_move" => {
                             let st = app.state::<AppState>();

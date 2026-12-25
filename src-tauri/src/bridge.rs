@@ -3960,8 +3960,13 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<StateHub>) {
             .flatten();
             if let Some(bytes) = png_bytes {
                 let cors = cors_header_block(origin_ref);
+                let content_type = if filename.split('?').next().unwrap_or(filename).ends_with(".webp") {
+                    "image/webp"
+                } else {
+                    "image/png"
+                };
                 let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{cors}Connection: close\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{cors}Connection: close\r\n\r\n",
                     bytes.len()
                 );
                 let _ = stream.write_all(header.as_bytes()).await;

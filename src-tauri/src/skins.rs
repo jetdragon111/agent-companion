@@ -120,17 +120,29 @@ fn mtime_tag(meta: &fs::Metadata) -> String {
     format!("{secs}_{nanos}_{}", meta.len())
 }
 
-fn format_layer_url(prefix: &str, id: &str, stem: &str, ver: &str) -> String {
+fn format_layer_url(prefix: &str, id: &str, stem: &str, ext: &str, ver: &str) -> String {
     if prefix == "skin://" {
-        format!("skin://{id}/{stem}.png?v={ver}")
+        format!("skin://{id}/{stem}.{ext}?v={ver}")
     } else {
-        format!("{prefix}/api/skins/{id}/{stem}.png?v={ver}")
+        format!("{prefix}/api/skins/{id}/{stem}.{ext}?v={ver}")
+    }
+}
+
+fn normalized_skin_ext(path: &Path) -> Option<&'static str> {
+    let ext = path.extension().and_then(|e| e.to_str())?;
+    if ext.eq_ignore_ascii_case("webp") {
+        Some("webp")
+    } else if ext.eq_ignore_ascii_case("png") {
+        Some("png")
+    } else {
+        None
     }
 }
 
 fn scan_skin_folder(id: &str, folder: &Path, url_prefix: &str) -> Option<ExternalSkin> {
     let mut layers = BTreeMap::new();
     let entries = fs::read_dir(folder).ok()?;
+    let mut found_files: Vec<(PathBuf, fs::Metadata, &'static str)> = Vec::new();
     for entry in entries.flatten() {
         let Ok(meta) = entry.metadata() else {
             continue;
@@ -139,17 +151,21 @@ fn scan_skin_folder(id: &str, folder: &Path, url_prefix: &str) -> Option<Externa
             continue;
         }
         let path = entry.path();
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if !ext.eq_ignore_ascii_case("png") {
+        let Some(ext) = normalized_skin_ext(&path) else {
             continue;
-        }
+        };
+        found_files.push((path, meta, ext));
+    }
+    // Sort deterministically so `.webp` takes precedence if both `.webp` and `.png` exist for one layer
+    found_files.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, meta, ext) in found_files {
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         if VALID_LAYERS.contains(&stem) {
             let ver = mtime_tag(&meta);
-            layers.insert(
-                stem.to_string(),
-                format_layer_url(url_prefix, id, stem, &ver),
-            );
+            let url = format_layer_url(url_prefix, id, stem, ext, &ver);
+            if ext == "webp" || !layers.contains_key(stem) {
+                layers.insert(stem.to_string(), url);
+            }
         }
     }
     if layers.is_empty() {
@@ -222,12 +238,11 @@ pub fn discover_skins(url_prefix: &str) -> Vec<ExternalSkin> {
                 map.entry(id).or_insert(skin);
             }
         }
-        // Pass 2: Single-file shorthand skins (`<id>.png`)
+        // Pass 2: Single-file shorthand skins (`<id>.webp` or `<id>.png`)
         for (path, meta) in files {
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !ext.eq_ignore_ascii_case("png") {
+            let Some(ext) = normalized_skin_ext(&path) else {
                 continue;
-            }
+            };
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
@@ -239,7 +254,7 @@ pub fn discover_skins(url_prefix: &str) -> Vec<ExternalSkin> {
             let mut layers = BTreeMap::new();
             layers.insert(
                 "torso_base".to_string(),
-                format_layer_url(url_prefix, &id, "torso_base", &ver),
+                format_layer_url(url_prefix, &id, "torso_base", ext, &ver),
             );
             map.entry(id.clone()).or_insert(ExternalSkin {
                 id,
@@ -292,14 +307,20 @@ pub fn skins_fingerprint() -> String {
     fp
 }
 
-/// Resolve a requested `(skin_id, layer_name)` safely to an on-disk PNG path.
+/// Resolve a requested `(skin_id, layer_name)` safely to an on-disk PNG or WebP path.
 pub fn resolve_skin_png(skin_id: &str, filename: &str) -> Option<PathBuf> {
     let id = skin_id.to_ascii_lowercase();
     if !is_safe_segment(&id) {
         return None;
     }
     let clean_name = filename.split('?').next().unwrap_or(filename);
-    let layer_stem = clean_name.strip_suffix(".png")?;
+    let (layer_stem, ext) = if let Some(s) = clean_name.strip_suffix(".webp") {
+        (s, "webp")
+    } else if let Some(s) = clean_name.strip_suffix(".png") {
+        (s, "png")
+    } else {
+        return None;
+    };
     if !VALID_LAYERS.contains(&layer_stem) {
         return None;
     }
@@ -308,8 +329,8 @@ pub fn resolve_skin_png(skin_id: &str, filename: &str) -> Option<PathBuf> {
         let Ok(canon_root) = fs::canonicalize(&root) else {
             continue;
         };
-        // 1. Folder form: skins/<id>/<layer>.png
-        let folder_cand = root.join(&id).join(format!("{layer_stem}.png"));
+        // 1. Folder form: skins/<id>/<layer>.(png|webp)
+        let folder_cand = root.join(&id).join(format!("{layer_stem}.{ext}"));
         if folder_cand.is_file() {
             if let Ok(canon_cand) = fs::canonicalize(&folder_cand) {
                 if canon_cand.starts_with(&canon_root) {
@@ -317,9 +338,9 @@ pub fn resolve_skin_png(skin_id: &str, filename: &str) -> Option<PathBuf> {
                 }
             }
         }
-        // 2. Single-file shorthand for torso_base: skins/<id>.png
+        // 2. Single-file shorthand for torso_base: skins/<id>.(png|webp)
         if layer_stem == "torso_base" {
-            let file_cand = root.join(format!("{id}.png"));
+            let file_cand = root.join(format!("{id}.{ext}"));
             if file_cand.is_file() {
                 if let Ok(canon_cand) = fs::canonicalize(&file_cand) {
                     if canon_cand.starts_with(&canon_root) {

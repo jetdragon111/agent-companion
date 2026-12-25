@@ -9,6 +9,7 @@
  * while keeping all rigging math and mask projections anchored to 1752x2336 space.
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -18,8 +19,10 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.dirname(__dirname);
 const DIST = path.join(ROOT, "dist");
+const CACHE_DIR = path.join(ROOT, ".cache", "staged_webp");
 const VIEWER_SRC = path.join(ROOT, "viewer");
 const ASSETS_SRC = path.join(ROOT, "assets");
+const WEBP_CACHE_VERSION = "webp-lossless-q100-m6-v1";
 
 const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -308,7 +311,116 @@ function hasOxipng() {
   }
 }
 
-function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxipng = false) {
+function detectPythonWebp() {
+  if (process.env.AGY_STAGE_PNG_ONLY === "1") return null;
+  for (const py of ["python", "python3"]) {
+    try {
+      const res = spawnSync(
+        py,
+        ["-X", "utf8", "-c", "from PIL import Image, features; assert features.check('webp')"],
+        { stdio: "ignore" }
+      );
+      if (res.status === 0) return py;
+    } catch (_) {}
+  }
+  return null;
+}
+
+const PY_WEBP_WORKER = `
+import concurrent.futures, json, os, shutil, sys
+from PIL import Image
+
+jobs = json.load(sys.stdin)
+
+def process_one(job):
+    src = job["srcPath"]
+    dst = job["dstWebpPath"]
+    cache_webp = job["cacheWebp"]
+    cache_meta = job["cacheMeta"]
+    exp_w = int(job["canvasW"])
+    exp_h = int(job["canvasH"])
+    pad = int(job["pad"])
+    exact = bool(job["exact"])
+    fixed_crop = job.get("fixedCrop")
+    def_bbox = job.get("defBbox")
+
+    with Image.open(src) as im:
+        rgba = im.convert("RGBA")
+        w, h = rgba.size
+        crop_rect = None
+        if w == exp_w and h == exp_h:
+            if fixed_crop and len(fixed_crop) == 4:
+                crop_rect = [int(v) for v in fixed_crop]
+            else:
+                alpha_bb = rgba.getchannel("A").getbbox()
+                if alpha_bb is not None:
+                    min_x, min_y, max_x_ex, max_y_ex = alpha_bb
+                    max_x = max_x_ex - 1
+                    max_y = max_y_ex - 1
+                    if def_bbox and len(def_bbox) == 4:
+                        min_x = min(min_x, int(def_bbox[0]))
+                        min_y = min(min_y, int(def_bbox[1]))
+                        max_x = max(max_x, int(def_bbox[2]))
+                        max_y = max(max_y, int(def_bbox[3]))
+                    rx0 = max(0, min_x - pad)
+                    ry0 = max(0, min_y - pad)
+                    rx1 = min(w, max_x + 1 + pad)
+                    ry1 = min(h, max_y + 1 + pad)
+                    crop_rect = [rx0, ry0, max(1, rx1 - rx0), max(1, ry1 - ry0)]
+        if crop_rect is not None:
+            rx0, ry0, rw, rh = crop_rect
+            out_im = rgba.crop((rx0, ry0, rx0 + rw, ry0 + rh))
+        else:
+            out_im = rgba
+
+        os.makedirs(os.path.dirname(cache_webp), exist_ok=True)
+        tmp_webp = cache_webp + f".{os.getpid()}.tmp"
+        out_im.save(tmp_webp, format="WEBP", lossless=True, quality=100, method=6, exact=exact)
+        os.replace(tmp_webp, cache_webp)
+        webp_bytes = os.path.getsize(cache_webp)
+        meta = {
+            "cropRect": crop_rect,
+            "origW": w,
+            "origH": h,
+            "webpBytes": webp_bytes,
+        }
+        tmp_meta = cache_meta + f".{os.getpid()}.tmp"
+        with open(tmp_meta, "w", encoding="utf-8") as mf:
+            json.dump(meta, mf)
+        os.replace(tmp_meta, cache_meta)
+        shutil.copyfile(cache_webp, dst)
+        return {"idx": job["idx"], **meta}
+
+max_workers = max(1, min(os.cpu_count() or 4, len(jobs)))
+results = []
+with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+    for r in pool.map(process_one, jobs):
+        results.append(r)
+
+json.dump(results, sys.stdout)
+`;
+
+function computeWebpCacheKey(srcBuf, def, pad, exact, fixedCrop) {
+  const h = crypto.createHash("sha256");
+  h.update(WEBP_CACHE_VERSION);
+  h.update("|");
+  h.update(String(pad));
+  h.update("|");
+  h.update(exact ? "1" : "0");
+  h.update("|");
+  h.update(JSON.stringify(fixedCrop || def?.bbox || null));
+  h.update("|");
+  h.update(srcBuf);
+  return h.digest("hex");
+}
+
+function shouldKeepExactTransparentRgb(def) {
+  const id = def?.id || "";
+  // Preserve deliberate 3px white-on-white edge-bleed on Quasar head_base / jaw_lower
+  return id === "head_base" || id === "jaw_lower";
+}
+
+function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxipng = false, pythonWebpBin = null) {
   const manifestPath = path.join(srcDir, manifestRel);
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
   const layersSrc = path.join(srcDir, "layers");
@@ -346,6 +458,160 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
   let croppedPixels = 0;
   let fullBytes = 0;
   let croppedBytes = 0;
+  let cacheHits = 0;
+  let encodedWebp = 0;
+  const stagedExtByName = new Map();
+
+  if (pythonWebpBin) {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    // Process base layers first so any variant layers inherit base `def.cropRect`
+    const orderedTargets = [
+      ...stageTargets.filter((t) => !t.isVariant),
+      ...stageTargets.filter((t) => t.isVariant),
+    ];
+
+    const runPhase = (targets) => {
+      const pendingJobs = [];
+      for (const target of targets) {
+        const { name, def, isVariant } = target;
+        const srcPath = path.join(layersSrc, name);
+        if (!fs.existsSync(srcPath)) {
+          if (!isVariant) throw new Error(`Missing manifest layer PNG: ${srcPath}`);
+          continue;
+        }
+        const srcBuf = fs.readFileSync(srcPath);
+        fullBytes += srcBuf.length;
+
+        const webpName = name.replace(/\.png$/i, ".webp");
+        const dstWebpPath = path.join(layersDst, webpName);
+        const pad = computeLayerCropPad(def);
+        const exact = shouldKeepExactTransparentRgb(def);
+        const fixedCrop = isVariant && Array.isArray(def?.cropRect) && def.cropRect.length === 4 ? def.cropRect : null;
+        const cacheKey = computeWebpCacheKey(srcBuf, def, pad, exact, fixedCrop);
+        const cacheWebp = path.join(CACHE_DIR, `${cacheKey}.webp`);
+        const cacheMeta = path.join(CACHE_DIR, `${cacheKey}.json`);
+
+        if (fs.existsSync(cacheWebp) && fs.existsSync(cacheMeta)) {
+          try {
+            const meta = JSON.parse(fs.readFileSync(cacheMeta, "utf-8"));
+            fs.copyFileSync(cacheWebp, dstWebpPath);
+            if (!isVariant && Array.isArray(meta.cropRect) && meta.cropRect.length === 4) {
+              def.cropRect = meta.cropRect;
+            }
+            if (meta.origW === manifest.canvas.width && meta.origH === manifest.canvas.height) {
+              fullPixels += meta.origW * meta.origH;
+              croppedPixels += meta.cropRect ? meta.cropRect[2] * meta.cropRect[3] : meta.origW * meta.origH;
+            }
+            croppedBytes += fs.statSync(dstWebpPath).size;
+            stagedExtByName.set(name.toLowerCase(), webpName);
+            copiedLayers++;
+            cacheHits++;
+            continue;
+          } catch (_) {}
+        }
+
+        pendingJobs.push({
+          idx: pendingJobs.length,
+          target,
+          webpName,
+          srcPath,
+          dstWebpPath,
+          cacheWebp,
+          cacheMeta,
+          canvasW: manifest.canvas.width,
+          canvasH: manifest.canvas.height,
+          pad,
+          exact,
+          fixedCrop,
+          defBbox: def?.bbox || null,
+        });
+      }
+
+      if (pendingJobs.length > 0) {
+        const pyPayload = pendingJobs.map((j) => ({
+          idx: j.idx,
+          srcPath: j.srcPath,
+          dstWebpPath: j.dstWebpPath,
+          cacheWebp: j.cacheWebp,
+          cacheMeta: j.cacheMeta,
+          canvasW: j.canvasW,
+          canvasH: j.canvasH,
+          pad: j.pad,
+          exact: j.exact,
+          fixedCrop: j.fixedCrop,
+          defBbox: j.defBbox,
+        }));
+        const res = spawnSync(pythonWebpBin, ["-X", "utf8", "-c", PY_WEBP_WORKER], {
+          input: JSON.stringify(pyPayload),
+          encoding: "utf-8",
+          maxBuffer: 16 * 1024 * 1024,
+        });
+        if (res.status !== 0) {
+          throw new Error(`Python lossless WebP staging failed: ${res.stderr || res.stdout}`);
+        }
+        const results = JSON.parse(res.stdout);
+        for (const r of results) {
+          const job = pendingJobs[r.idx];
+          const { name, def, isVariant } = job.target;
+          if (!isVariant && Array.isArray(r.cropRect) && r.cropRect.length === 4) {
+            def.cropRect = r.cropRect;
+          }
+          if (r.origW === manifest.canvas.width && r.origH === manifest.canvas.height) {
+            fullPixels += r.origW * r.origH;
+            croppedPixels += r.cropRect ? r.cropRect[2] * r.cropRect[3] : r.origW * r.origH;
+          }
+          croppedBytes += r.webpBytes;
+          stagedExtByName.set(name.toLowerCase(), job.webpName);
+          copiedLayers++;
+          encodedWebp++;
+        }
+      }
+    };
+
+    runPhase(orderedTargets.filter((t) => !t.isVariant));
+    runPhase(orderedTargets.filter((t) => t.isVariant));
+
+    // Point staged dist/ manifest entries to their lossless .webp filenames
+    for (const layer of manifest.layers || []) {
+      if (!layer.file) continue;
+      const base = path.basename(layer.file).toLowerCase();
+      const mapped = stagedExtByName.get(base);
+      if (mapped) {
+        const dir = path.posix.dirname(layer.file.replace(/\\/g, "/"));
+        layer.file = dir === "." ? mapped : `${dir}/${mapped}`;
+      }
+    }
+    for (const spec of Object.values(manifest.variants || {})) {
+      if (!spec?.layers) continue;
+      for (const [layerId, relFile] of Object.entries(spec.layers)) {
+        if (typeof relFile !== "string") continue;
+        const base = path.basename(relFile).toLowerCase();
+        const mapped = stagedExtByName.get(base);
+        if (mapped) {
+          const dir = path.posix.dirname(relFile.replace(/\\/g, "/"));
+          spec.layers[layerId] = dir === "." ? mapped : `${dir}/${mapped}`;
+        }
+      }
+    }
+
+    fs.writeFileSync(
+      path.join(dstDir, manifestRel),
+      JSON.stringify(manifest) + "\n",
+      "utf-8"
+    );
+
+    return {
+      name: manifest.character || path.basename(srcDir),
+      copiedLayers,
+      fullPixels,
+      croppedPixels,
+      fullBytes,
+      croppedBytes,
+      format: "WebP",
+      cacheHits,
+      encodedWebp,
+    };
+  }
 
   for (const { name, def, isVariant } of stageTargets) {
     const srcPath = path.join(layersSrc, name);
@@ -452,6 +718,9 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
     croppedPixels,
     fullBytes,
     croppedBytes: optimizedBytes,
+    format: "PNG",
+    cacheHits: 0,
+    encodedWebp: 0,
   };
 }
 
@@ -471,7 +740,8 @@ for (const name of fs.readdirSync(VIEWER_SRC)) {
   }
 }
 
-const useOxipng = hasOxipng();
+const pythonWebpBin = detectPythonWebp();
+const useOxipng = pythonWebpBin ? false : hasOxipng();
 const stats = [];
 // Stage all characters registered in `assets/characters/registry.json` (plus legacy root fallback if present)
 const regSrc = path.join(ASSETS_SRC, "characters", "registry.json");
@@ -486,11 +756,11 @@ if (fs.existsSync(regSrc)) {
     const charSrc = isRoot ? ASSETS_SRC : path.join(ASSETS_SRC, "characters", entry.id);
     const charDst = isRoot ? distAssets : path.join(distChars, entry.id);
     if (fs.existsSync(path.join(charSrc, "manifest.json"))) {
-      stats.push(stageCharacterDir(charSrc, charDst, "manifest.json", useOxipng));
+      stats.push(stageCharacterDir(charSrc, charDst, "manifest.json", useOxipng, pythonWebpBin));
     }
   }
 } else if (fs.existsSync(path.join(ASSETS_SRC, "manifest.json"))) {
-  stats.push(stageCharacterDir(ASSETS_SRC, distAssets, "manifest.json", useOxipng));
+  stats.push(stageCharacterDir(ASSETS_SRC, distAssets, "manifest.json", useOxipng, pythonWebpBin));
 }
 
 const sfxSrc = path.join(ASSETS_SRC, "sfx");
@@ -510,9 +780,14 @@ for (const st of stats) {
   const fullMb = ((st.fullPixels * 4) / (1024 * 1024)).toFixed(1);
   const cropMb = ((st.croppedPixels * 4) / (1024 * 1024)).toFixed(1);
   const pct = st.fullPixels > 0 ? (100 * (1 - st.croppedPixels / st.fullPixels)).toFixed(1) : "0.0";
-  const oxiTag = useOxipng ? " [oxipng]" : "";
+  const tag =
+    st.format === "WebP"
+      ? ` [lossless WebP m6: ${st.cacheHits} cached, ${st.encodedWebp} encoded]`
+      : useOxipng
+      ? " [oxipng]"
+      : "";
   console.log(
-    `[stage] ${st.name}: ${st.copiedLayers} tight-cropped layer PNGs${oxiTag} ` +
-      `(GPU RGBA: ${fullMb} MB -> ${cropMb} MB, -${pct}%; PNGs: ${(st.fullBytes / 1048576).toFixed(2)} MB -> ${(st.croppedBytes / 1048576).toFixed(2)} MB)`
+    `[stage] ${st.name}: ${st.copiedLayers} tight-cropped layers${tag} ` +
+      `(GPU RGBA: ${fullMb} MB -> ${cropMb} MB, -${pct}%; Disk: ${(st.fullBytes / 1048576).toFixed(2)} MB -> ${(st.croppedBytes / 1048576).toFixed(2)} MB)`
   );
 }
