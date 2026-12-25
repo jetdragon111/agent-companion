@@ -488,7 +488,42 @@
     import { WebGL2RigEngine } from "./engine.js";
     import { MechaSharkRig, evalTorsoDeform } from "./rig.js";
     import { MechaSharkSFX } from "./sfx.js";
-    import { DestructionController, getDestructionTool } from "./destruction.js";
+
+    const DESTRUCTION_FEATURE_ENABLED = window.__AGY_ENABLE_DESTRUCTION__ !== false;
+
+    function createDisabledDestructionStub() {
+      return {
+        enabled: false,
+        tool: "hammer",
+        autoGuard: false,
+        threat: {
+          active: false,
+          visionActive: false,
+          armLGuardAmt: 0,
+          armRGuardAmt: 0,
+          blindGuardActive: false,
+          blindReactionPending: false,
+        },
+        faults: {
+          shockTimer: 0,
+          shortCircuitStunTimer: 0,
+          opticGlitchTimer: 0,
+          partStatus: null,
+        },
+        setEnabled() {},
+        setTool() {},
+        setAutoGuard() {},
+        repairAll() {},
+        updateThreatPointer() {},
+        applyImpact() { return null; },
+        applyDragTool() { return null; },
+        endDragTool() {},
+        onCharacterLoaded() {},
+        getHitstopActive() { return false; },
+        getLayerDamageTexture() { return null; },
+        getSnapshot() { return { enabled: false, supported: false }; },
+      };
+    }
 
     const canvas = document.getElementById("stage");
     const debugCanvas = document.getElementById("debugOverlay");
@@ -706,22 +741,33 @@
       });
 
       let syncDestructionUi = () => {};
-      const destruction = new DestructionController(engine, {
-        onSfx: (eventName, meta) => sfx.play(eventName, meta),
-        onBubble: (kind) => {
-          const line = tr().dmgBubbles?.[kind];
-          if (line) {
-            showBubble(line, {
-              statusStyle: true,
-              accentColor: kind === "repaired" ? "var(--status-done)" : kind === "guard_block" ? "var(--accent-active)" : "var(--status-error)",
-              durationMs: 3000,
-            });
-          }
-        },
-        onStateChange: () => syncDestructionUi(),
-      });
-      engine.setDestructionController(destruction);
-      rig.setDestructionController(destruction);
+      let getDestructionTool = () => null;
+      let destruction = createDisabledDestructionStub();
+      if (DESTRUCTION_FEATURE_ENABLED) {
+        const dMod = await import("./destruction.js");
+        getDestructionTool = dMod.getDestructionTool;
+        destruction = new dMod.DestructionController(engine, {
+          onSfx: (eventName, meta) => sfx.play(eventName, meta),
+          onBubble: (kind) => {
+            const line = tr().dmgBubbles?.[kind];
+            if (line) {
+              showBubble(line, {
+                statusStyle: true,
+                accentColor: kind === "repaired" ? "var(--status-done)" : kind === "guard_block" ? "var(--accent-active)" : "var(--status-error)",
+                durationMs: 3000,
+              });
+            }
+          },
+          onStateChange: () => syncDestructionUi(),
+        });
+        engine.setDestructionController(destruction);
+        rig.setDestructionController(destruction);
+      } else {
+        const secDestructionEl = document.getElementById("secDestruction");
+        const destructionBarHideEl = document.getElementById("destructionBar");
+        if (secDestructionEl) secDestructionEl.style.display = "none";
+        if (destructionBarHideEl) destructionBarHideEl.style.display = "none";
+      }
 
       const unlockAudio = () => sfx.unlock();
       window.addEventListener("pointerdown", unlockAudio, { once: true });

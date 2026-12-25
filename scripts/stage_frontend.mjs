@@ -24,6 +24,35 @@ const VIEWER_SRC = path.join(ROOT, "viewer");
 const ASSETS_SRC = path.join(ROOT, "assets");
 const WEBP_CACHE_VERSION = "webp-lossless-q100-m6-v1";
 
+// Single-codebase edition selector:
+//   - "full" (default): includes opt-in 2.5D Destruction Mode (modules + internal/guard layers)
+//   - "lite": strips Destruction Mode modules, UI flag, internal anatomy, and guard pose assets
+function resolveEdition() {
+  const args = process.argv.slice(2);
+  let raw = (process.env.AGY_EDITION || "full").trim().toLowerCase();
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i].toLowerCase();
+    if (a === "--lite" || a === "--no-destruction" || a === "--companion-only") {
+      raw = "lite";
+    } else if (a === "--full") {
+      raw = "full";
+    } else if (a.startsWith("--edition=")) {
+      raw = a.slice("--edition=".length).trim();
+    } else if (a === "--edition" && args[i + 1]) {
+      raw = args[++i].trim().toLowerCase();
+    }
+  }
+  return raw === "lite" || raw === "companion" || raw === "standard" ? "lite" : "full";
+}
+
+const EDITION = resolveEdition();
+const INCLUDE_DESTRUCTION = EDITION !== "lite";
+const LITE_EXCLUDED_VIEWER_FILES = new Set([
+  "destruction.js",
+  "destruction-tools.js",
+  "destruction-status.js",
+]);
+
 const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
 // Precomputed CRC32 table for PNG chunk writing
@@ -431,6 +460,17 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
   const stageTargets = [];
   const seenFiles = new Set();
 
+  if (!INCLUDE_DESTRUCTION) {
+    // Strip Destruction Mode assets & metadata from staged Lite manifest (canonical source untouched)
+    if (manifest.rigConfig && typeof manifest.rigConfig === "object") {
+      delete manifest.rigConfig.destruction;
+    }
+    for (const layer of manifest.layers || []) {
+      delete layer.internalFile;
+      delete layer.poses;
+    }
+  }
+
   for (const layer of manifest.layers || []) {
     if (!layer.file) continue;
     layerDefById.set(layer.id, layer);
@@ -778,7 +818,24 @@ for (const name of fs.readdirSync(VIEWER_SRC)) {
   const src = path.join(VIEWER_SRC, name);
   const st = fs.statSync(src);
   if (st.isFile() && !name.endsWith(".bak")) {
-    fs.copyFileSync(src, path.join(distViewer, name));
+    if (!INCLUDE_DESTRUCTION && LITE_EXCLUDED_VIEWER_FILES.has(name.toLowerCase())) {
+      continue;
+    }
+    if (!INCLUDE_DESTRUCTION && name === "index.html") {
+      let html = fs.readFileSync(src, "utf-8");
+      const marker = "<script>";
+      const idx = html.indexOf(marker);
+      if (idx === -1) {
+        throw new Error("Could not find head <script> tag in viewer/index.html for Lite feature flag injection");
+      }
+      html =
+        html.slice(0, idx + marker.length) +
+        "\n    window.__AGY_ENABLE_DESTRUCTION__ = false;" +
+        html.slice(idx + marker.length);
+      fs.writeFileSync(path.join(distViewer, name), html, "utf-8");
+    } else {
+      fs.copyFileSync(src, path.join(distViewer, name));
+    }
   } else if (st.isDirectory() && name === "fonts") {
     fs.cpSync(src, path.join(distViewer, name), { recursive: true });
   }
@@ -820,6 +877,9 @@ fs.writeFileSync(
   "utf-8"
 );
 
+console.log(
+  `[stage] Edition: ${EDITION} (${INCLUDE_DESTRUCTION ? "Destruction Mode enabled" : "Companion-only, Destruction Mode stripped"})`
+);
 for (const st of stats) {
   const fullMb = ((st.fullPixels * 4) / (1024 * 1024)).toFixed(1);
   const cropMb = ((st.croppedPixels * 4) / (1024 * 1024)).toFixed(1);

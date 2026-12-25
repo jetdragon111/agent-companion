@@ -5,10 +5,12 @@
   "description": "Agent Companion - WebGL2 2.5D Desktop Companion Overlay (Tauri v2)",
   "scripts": {
     "stage": "node scripts/stage_frontend.mjs",
+    "stage:lite": "node scripts/stage_frontend.mjs --lite",
     "icons": "python -X utf8 scripts/generate_icons.py",
     "tauri": "tauri",
     "dev": "tauri dev",
-    "build": "tauri build"
+    "build": "tauri build",
+    "build:lite": "node -e \"const {spawnSync}=require('child_process');const r=spawnSync('npx',['tauri','build'],{stdio:'inherit',shell:true,env:{...process.env,AGY_EDITION:'lite'}});process.exit(r.status??1)\""
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.5.0"

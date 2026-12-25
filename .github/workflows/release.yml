@@ -42,18 +42,17 @@ jobs:
           path: .cache/staged_webp
           key: staged-webp-v1-${{ hashFiles('assets/characters/*/layers/*.png', 'assets/characters/*/manifest.json', 'scripts/stage_frontend.mjs') }}
 
-      - name: Stage runtime frontend & assets
-        run: node scripts/stage_frontend.mjs
-
-      - name: Build Tauri v2 desktop overlay
+      - name: Build Companion-Only (Lite) edition
+        env:
+          AGY_EDITION: lite
         run: npx tauri build --no-bundle
 
-      - name: Package Release ZIP
+      - name: Package Companion-Only (Lite) Release ZIP
         shell: pwsh
         run: |
           $readmeLines = @(
-            "Agent Companion (Portable)",
-            "==========================",
+            "Agent Companion (Portable - Companion Edition)",
+            "==============================================",
             "1. Extract this folder anywhere.",
             "2. Run Agent-Companion.exe.",
             "3. Press H (or click the top-right gear icon) for character, language, theme, skins, camera, SFX, hooks, and startup settings.",
@@ -61,7 +60,7 @@ jobs:
             "5. Hold Shift + Drag (or Alt + Drag) on the character to move the window."
           )
 
-          $stageDir = "release_portable"
+          $stageDir = "release_portable_lite"
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
           Copy-Item "src-tauri\target\release\agent-companion.exe" "$stageDir\Agent-Companion.exe"
           Copy-Item "LICENSE" "$stageDir\LICENSE.txt"
@@ -70,12 +69,41 @@ jobs:
           ($readmeLines -join "`r`n") | Set-Content -Encoding UTF8 "$stageDir\README-PORTABLE.txt"
           Compress-Archive -Path "$stageDir\*" -DestinationPath "Agent-Companion-windows-x64.zip" -Force
 
+      - name: Build Full (Destruction Mode) edition
+        env:
+          AGY_EDITION: full
+        run: npx tauri build --no-bundle
+
+      - name: Package Full (Destruction Mode) Release ZIP
+        shell: pwsh
+        run: |
+          $readmeLines = @(
+            "Agent Companion (Portable - Full Edition with Destruction Mode)",
+            "===============================================================",
+            "1. Extract this folder anywhere.",
+            "2. Run Agent-Companion.exe.",
+            "3. Press H (or click the top-right gear icon) for character, language, theme, skins, camera, SFX, hooks, startup, and Destruction Mode settings.",
+            "4. Destruction Mode is OFF by default (0 MB extra VRAM until turned on in HUD > Destruction Mode).",
+            "5. Right-click the system tray icon to toggle HUD, unlock move/resize, reset window position, or quit.",
+            "6. Hold Shift + Drag (or Alt + Drag) on the character to move the window."
+          )
+
+          $stageDir = "release_portable_full"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item "src-tauri\target\release\agent-companion.exe" "$stageDir\Agent-Companion.exe"
+          Copy-Item "LICENSE" "$stageDir\LICENSE.txt"
+          Copy-Item "LICENSE-ASSETS" "$stageDir\LICENSE-ASSETS.txt"
+          Copy-Item "CREDITS.md" "$stageDir\CREDITS.md"
+          ($readmeLines -join "`r`n") | Set-Content -Encoding UTF8 "$stageDir\README-PORTABLE.txt"
+          Compress-Archive -Path "$stageDir\*" -DestinationPath "Agent-Companion-Destruction-windows-x64.zip" -Force
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: agent-companion-windows-x64
           path: |
             Agent-Companion-windows-x64.zip
+            Agent-Companion-Destruction-windows-x64.zip
 
       - name: Remove stale release assets if re-publishing tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -85,7 +113,8 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           $keep = @(
-            "Agent-Companion-windows-x64.zip"
+            "Agent-Companion-windows-x64.zip",
+            "Agent-Companion-Destruction-windows-x64.zip"
           )
           $existing = gh release view "${{ github.ref_name }}" --json assets --jq ".assets[].name" 2>$null
           if ($LASTEXITCODE -ne 0) {
@@ -107,7 +136,8 @@ jobs:
         run: |
           @'
           ### Downloads
-          - **`Agent-Companion-windows-x64.zip`**: Portable Windows 10/11 build (Tauri v2 + WebView2).
+          - **`Agent-Companion-windows-x64.zip`**: Lightweight Companion-only Windows 10/11 portable build (Tauri v2 + WebView2, smallest footprint).
+          - **`Agent-Companion-Destruction-windows-x64.zip`**: Full Windows 10/11 portable build including opt-in 2.5D Mechanical Destruction Mode for Mecha-Shark (OFF by default).
 
           > Unsigned open-source build. If Windows SmartScreen appears, click **More info > Run anyway**.
           '@ | Set-Content -Encoding UTF8 "release_notes.md"
@@ -122,6 +152,7 @@ jobs:
           body_path: release_notes.md
           files: |
             Agent-Companion-windows-x64.zip
+            Agent-Companion-Destruction-windows-x64.zip
 
       - name: Sync release description on tag re-publish
         if: startsWith(github.ref, 'refs/tags/v')
