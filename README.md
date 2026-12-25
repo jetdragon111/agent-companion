@@ -78,7 +78,7 @@
 - **Low Resource Usage**: Uses around 220 MB RAM during normal use, scales frame rate down when idle, and pauses rendering when hidden or on another virtual desktop.
 - **Click-Through Overlay**: Clicks outside the character silhouette pass directly through to windows underneath.
 - **Screen Rim Light & Audio Reactive**: Optional desktop-edge color reflection and system audio beat/speech reactivity (audio reactive is off by default).
-- **Custom Skins**: Swap character layer PNGs at runtime without rebuilding the app.
+- **Custom Skins**: Swap character layer PNG/WebP files at runtime without rebuilding the app.
 - **Update Notifications**: Non-intrusive read-only check against GitHub Releases notifies you when a new version is available and opens the release page on click (never downloads or runs binaries automatically).
 
 ## Getting Started
@@ -99,12 +99,12 @@ Because this is an unsigned open-source build, Windows SmartScreen may warn on f
 | Move / resize window | <kbd>Shift</kbd> + <kbd>Drag</kbd> or <kbd>Alt</kbd> + <kbd>Drag</kbd>; toggle HUD **Move / Resize Window** (or tray **Unlock Move & Resize**) |
 | Shortcuts | <kbd>H</kbd> toggle HUD, <kbd>1</kbd>-<kbd>9</kbd> preview states, <kbd>Esc</kbd> lock move/pan |
 
-Open the HUD gear menu (`⚙`) or right-click the system tray icon to switch characters (`Mecha-Shark` / `Quasar`), language (`EN` / `한국어`), HUD theme (`Light` / `Dark`), skins, camera presets, SFX, FPS cap, screen rim light, audio reactivity, update checks, and virtual desktop visibility.
+Open the HUD gear menu (`⚙`) or right-click the system tray icon to switch characters (`Mecha-Shark` / `Quasar`), language (`EN` / `한국어`), HUD theme (`Light` / `Dark`), skins, camera presets, SFX, FPS mode (`30 Eco` / `60 fps` / `120 Auto`), screen rim light, audio reactivity, update checks, and virtual desktop visibility.
 
 ## Custom Skins
 
 1. Right-click the tray icon > **Character Variant** > **Open Skins Folder...** (`%APPDATA%\AgentCompanion\skins\`, or `./skins/` next to a portable `.exe`).
-2. Add a folder containing transparent RGBA PNGs aligned to the target canvas (`1752x2336` for Mecha-Shark, `1784x2240` for Quasar; for example `skins/my-skin/torso_base.png` and an optional `skin.json` such as `{"label": "my-skin", "character": "mecha_shark"}`).
+2. Add a folder containing transparent RGBA PNG or WebP layers aligned to the target canvas (`1752x2336` for Mecha-Shark, `1784x2240` for Quasar; for example `skins/my-skin/torso_base.png` or `.webp` and an optional `skin.json` such as `{"label": "my-skin", "character": "mecha_shark"}`).
 3. New or updated files reload automatically, or you can refresh manually from the HUD or tray (**Reload Skins**).
 
 Batch helpers for skin packs are included in [scripts/Install-Skin.bat](scripts/Install-Skin.bat) and [scripts/Uninstall-Skin.bat](scripts/Uninstall-Skin.bat).

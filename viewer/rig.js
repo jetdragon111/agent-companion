@@ -381,6 +381,27 @@ export class MechaSharkRig {
       sleepy: 0,
       happiness: 25,
     };
+
+    // Actual rendered pose-delta motion tracker for LTPO-style adaptive 120 fps boost
+    this._motionInit = false;
+    this._motionEnv = 0;
+    this._motionHigh = false;
+    this._mpTail0 = 0;
+    this._mpTail1 = 0;
+    this._mpTail2 = 0;
+    this._mpHeadX = 0;
+    this._mpHeadY = 0;
+    this._mpHeadTilt = 0;
+    this._mpIrisX = 0;
+    this._mpIrisY = 0;
+    this._mpJaw = 0;
+    this._mpArmL = 0;
+    this._mpArmR = 0;
+    this._mpWingL = 0;
+    this._mpWingR = 0;
+    this._mpHipX = 0;
+    this._mpCrouchY = 0;
+    this._mpSoftSum = 0;
   }
 
   setDeterministicSeed(seed) {
@@ -733,8 +754,9 @@ export class MechaSharkRig {
     this.pointerDistNorm = distNorm !== null ? distNorm : Math.hypot(cx, cy);
     this.pointerActive = true;
 
-    if (move > 0.008) {
-      this.gazeAttention = clamp(this.gazeAttention + Math.min(1.0, move * 5.0), 0, 1);
+    if (move > 0.008 && this.pointerDistNorm <= 1.75) {
+      const distGain = 1.0 / (1.0 + Math.pow(Math.max(0, this.pointerDistNorm - 0.55) * 0.65, 2));
+      this.gazeAttention = clamp(this.gazeAttention + Math.min(1.0, move * 5.0) * distGain, 0, 1);
       this.gazeStillTimer = 0;
     }
   }
@@ -2367,7 +2389,93 @@ export class MechaSharkRig {
       p.rot = browRRot;
     }
 
-    // 11. Step 2D WebGL2 Particle VFX system (reuse ctx object to avoid per-frame GC)
+    // 11. Track actual rendered pose-delta visual speed for LTPO-style adaptive 120 fps boost
+    if (safeDt >= 0.003) {
+      const wingLVal = this._hasWings ? clamp(sp.wingL.x * physStr, -0.16, 0.16) : 0;
+      const wingRVal = this._hasWings ? clamp(sp.wingR.x * physStr, -0.16, 0.16) : 0;
+      let softSum =
+        Math.abs(chestLSX) + Math.abs(chestLSY) +
+        Math.abs(chestRSX) + Math.abs(chestRSY) +
+        Math.abs(absSX) + Math.abs(absSY) +
+        Math.abs(pelvisSX) + Math.abs(pelvisSY) +
+        Math.abs(thighLSX) + Math.abs(thighLSY) +
+        Math.abs(thighRSX) + Math.abs(thighRSY);
+      if (this.softMuscleEnabled && physStr > 0.001) {
+        const pokeMul = physStr * this.softMuscleScale;
+        for (let i = 0; i < pokeList.length; i++) {
+          softSum += (Math.abs(pokeList[i].sx.x) + Math.abs(pokeList[i].sy.x)) * pokeMul;
+        }
+      }
+
+      if (this._motionInit) {
+        const invDt = 1.0 / safeDt;
+        const tailLenScale = (this.rigConfig.tail?.segLength || 300) / 300;
+        const tailSpeed =
+          (Math.abs(tailA0 - this._mpTail0) * 230 +
+            Math.abs(tailA1 - this._mpTail1) * 270 +
+            Math.abs(tailA2 - this._mpTail2) * 310) *
+          tailLenScale *
+          invDt;
+        const headSpeed =
+          (Math.hypot(headTx - this._mpHeadX, headTy - this._mpHeadY) * 1.45 +
+            Math.abs(headTilt - this._mpHeadTilt) * 240 +
+            Math.hypot(irisX - this._mpIrisX, irisY - this._mpIrisY) * 1.15) *
+          invDt;
+        const jawSpeed = Math.abs(jawOpen - this._mpJaw) * 75 * invDt;
+        const limbSpeed =
+          ((Math.abs(armLRot - this._mpArmL) + Math.abs(armRRot - this._mpArmR)) * 320 +
+            (Math.abs(wingLVal - this._mpWingL) + Math.abs(wingRVal - this._mpWingR)) * 420) *
+          invDt;
+        const bodySpeed = Math.hypot(hipSwayPx - this._mpHipX, crouchPx - this._mpCrouchY) * invDt;
+        const softSpeed = Math.abs(softSum - this._mpSoftSum) * invDt;
+
+        const peak = Math.max(
+          tailSpeed,
+          headSpeed,
+          jawSpeed * 1.15,
+          limbSpeed,
+          bodySpeed * 1.6,
+          softSpeed * 0.45
+        );
+        const rawMotion =
+          peak + (headSpeed + jawSpeed + limbSpeed + bodySpeed + tailSpeed * 0.35) * 0.20;
+
+        // Asymmetric envelope: fast attack rejects 1-frame glitches, slow release bridges sine turnarounds
+        const alpha =
+          rawMotion > this._motionEnv
+            ? 1 - Math.exp(-12.5 * safeDt)
+            : 1 - Math.exp(-1.45 * safeDt);
+        this._motionEnv = lerp(this._motionEnv, rawMotion, alpha);
+
+        // Schmitt-trigger hysteresis prevents 60 <-> 120 ping-pong on borderline motion
+        if (this._motionHigh) {
+          if (this._motionEnv < 150) this._motionHigh = false;
+        } else if (this._motionEnv >= 205) {
+          this._motionHigh = true;
+        }
+      } else {
+        this._motionInit = true;
+      }
+
+      this._mpTail0 = tailA0;
+      this._mpTail1 = tailA1;
+      this._mpTail2 = tailA2;
+      this._mpHeadX = headTx;
+      this._mpHeadY = headTy;
+      this._mpHeadTilt = headTilt;
+      this._mpIrisX = irisX;
+      this._mpIrisY = irisY;
+      this._mpJaw = jawOpen;
+      this._mpArmL = armLRot;
+      this._mpArmR = armRRot;
+      this._mpWingL = wingLVal;
+      this._mpWingR = wingRVal;
+      this._mpHipX = hipSwayPx;
+      this._mpCrouchY = crouchPx;
+      this._mpSoftSum = softSum;
+    }
+
+    // 12. Step 2D WebGL2 Particle VFX system (reuse ctx object to avoid per-frame GC)
     if (this.engine.vfx) {
       const vc = this._vfxCtx;
       vc.state = this.stateName;
@@ -2381,45 +2489,11 @@ export class MechaSharkRig {
 
   /**
    * Zero-allocation motion detector for LTPO-style adaptive 120 fps boost.
-   * Returns true during active touch reactions, state transitions, rapid spring motion,
-   * localized soft-body jiggle, or strong audio beat pulses; false during calm idle/steady cycles.
+   * Driven by actual rendered character pose displacement speed (with attack/release envelope
+   * and Schmitt hysteresis), active touch reactions, and state transition crossfades.
    */
   isHighMotion() {
-    if (this.reaction.timer > 0 || this.stateTime < 1.35) return true;
-    const sp = this.springs;
-    if (
-      Math.abs(sp.headX.v) > 0.22 ||
-      Math.abs(sp.headY.v) > 0.22 ||
-      Math.abs(sp.headTilt.v) > 0.28 ||
-      Math.abs(sp.recoil.v) > 0.18 ||
-      Math.abs(sp.chestPuff.v) > 0.22 ||
-      Math.abs(sp.armL.v) > 0.24 ||
-      Math.abs(sp.armR.v) > 0.24 ||
-      Math.abs(sp.wingL.v) > 0.24 ||
-      Math.abs(sp.wingR.v) > 0.24 ||
-      Math.abs(sp.tailSeg0.v) > 0.45 ||
-      Math.abs(sp.tailSeg1.v) > 0.55 ||
-      Math.abs(sp.tailSeg2.v) > 0.65 ||
-      Math.abs(sp.jaw.v) > 0.45
-    ) {
-      return true;
-    }
-    if (this.softMuscleEnabled) {
-      const softVel =
-        Math.abs(sp.neckSoftX.v) + Math.abs(sp.neckSoftY.v) +
-        Math.abs(sp.chestLSoftX.v) + Math.abs(sp.chestLSoftY.v) +
-        Math.abs(sp.chestRSoftX.v) + Math.abs(sp.chestRSoftY.v) +
-        Math.abs(sp.absSoftX.v) + Math.abs(sp.absSoftY.v) +
-        Math.abs(sp.pelvisSoftX.v) + Math.abs(sp.pelvisSoftY.v) +
-        Math.abs(sp.thighLSoftX.v) + Math.abs(sp.thighLSoftY.v) +
-        Math.abs(sp.thighRSoftX.v) + Math.abs(sp.thighRSoftY.v);
-      if (softVel > 8.0) return true;
-      for (let i = 0; i < this._pokeList.length; i++) {
-        const ps = this._pokeList[i];
-        if (Math.abs(ps.sx.v) + Math.abs(ps.sy.v) > 4.0) return true;
-      }
-    }
-    if (this.audioReactiveEnabled && this._smoothAudioBeat > 0.28) return true;
-    return false;
+    if (this.reaction.timer > 0 || this.stateTime < 1.15) return true;
+    return this._motionHigh;
   }
 }

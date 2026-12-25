@@ -1559,6 +1559,22 @@ function runSuite8MultiCharacters() {
     if (wingLPose) {
       assert(wingLPose.deformParams[2] < -0.1, `[Suite 8:${entry.id}] Wing did not spread on done: fold=${wingLPose.deformParams[2]}`);
     }
+    // Verify LTPO-style motion envelope: `done` stays high-motion without mouse input; `idle` + far mouse stays calm
+    for (let i = 0; i < 120; i++) rig.update(1 / 60, 1 / 60);
+    assert(
+      rig.isHighMotion(),
+      `[Suite 8:${entry.id}] done should remain high-motion for 120 Auto (env=${rig._motionEnv.toFixed(1)})`
+    );
+    const idleRig = new MechaSharkRig(createMockEngine(manifest), manifest, { seed: 777 });
+    for (let i = 0; i < 150; i++) idleRig.update(1 / 60, 1 / 60);
+    for (let i = 0; i < 60; i++) {
+      idleRig.setGlobalPointer(1.8 * Math.sin(i * 0.08), 0.4 * Math.cos(i * 0.08), 1100);
+      idleRig.update(1 / 60, 1 / 60);
+    }
+    assert(
+      !idleRig.isHighMotion(),
+      `[Suite 8:${entry.id}] idle + far mouse should not trigger 120 Auto (env=${idleRig._motionEnv.toFixed(1)})`
+    );
     reports.push({ id: entry.id, layers: manifest.layers.length, ...mat });
   }
   return reports;

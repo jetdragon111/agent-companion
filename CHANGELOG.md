@@ -2,6 +2,23 @@
 
 All notable changes to Agent Companion are documented in this file.
 
+## v1.5.1
+
+### Adaptive 120 Auto FPS & Motion-Based Pacing
+- Replaced the single 30 fps switch in `Backdrop & Performance` (and Tray `Performance`) with a 3-mode frame rate control: `30 Eco | 60 fps | 120 Auto` (`30 절전 | 60 fps | 120 자동`).
+- `120 Auto` runs at 60 fps normally and boosts automatically to 120 fps based on actual rendered character pose-delta speed (with fast-attack/slow-release envelope and Schmitt hysteresis), covering energetic states (`done`, `responding`, `waiting`), touch reactions, brisk near-cursor head/eye turns, music groove, and HUD/camera transitions, while staying at 60 fps during calm `idle`/`working` or far-away cursor movement and throttling to 30/15/0 fps when resting or hidden.
+- Gated `setPointerNormalized` `gazeAttention` updates by distance (`pointerDistNorm <= 1.75`) so far-away mouse movement no longer causes micro-oscillation or unintended 120 fps wakeups.
+
+### Binary & Bundle Size Diet (~29% Smaller)
+- Upgraded `scripts/stage_frontend.mjs` with parallel SHA-256-cached lossless WebP (`method=6`, `exact=true` on edge-bleed face layers `head_base`/`jaw_lower`, zero-dependency PNG fallback), shrinking staged character textures by ~44%.
+- Added `.png` and `.webp` external skin support across Tauri binary IPC (`skins.rs`), `bridge.rs`, `bridge/server.py`, `viewer/index.html`, and `scripts/Install-Skin.bat` / `scripts/Uninstall-Skin.bat`.
+- Switched the System Tray icon to a raw 32x32 RGBA asset (`src-tauri/icons/tray_32x32.rgba`, dropping `tauri` `image-png`), removed the unused `Pretendard-Regular.subset.woff2` font subset (-261 KB), and switched release builds to `opt-level = "z"` (`agent-companion.exe` 13.86 MB -> 9.89 MB, NSIS 10.74 MB -> 7.22 MB).
+
+### Bug Fixes & Visual Polish
+- Fixed post-reply `idle -> responding -> done` loops in `src-tauri/src/bridge.rs` caused by periodic 12s full scans evicting `active_hint` (`transcript_full.jsonl`), normalized `transcript_full.jsonl` reply keys, and guarded `on_watcher_final_reply_from` against re-announcing already-announced keys while idle.
+- Replaced the bottom-sheet HUD character lift with a critically damped 2nd-order spring (`omega = 9.5`) and removed live-WebGL `backdrop-filter` blur on `<= 680px` bottom-sheet panels so opening Settings stays smooth.
+- Refreshed Quasar's `head_base.png` to remove an eyebrow-erasure artifact while preserving cheek-seam feathering and 3px RGB edge-bleed, added non-destructive shader belly rounding (`rigConfig.tail.bellyBulge`) to Quasar's tail, and updated `done` sparkle VFX distribution (`randOrganicAuraInto`) so sparkles frame the full silhouette instead of clustering on the torso.
+
 ## v1.5.0
 
 ### OpenAI Codex Integration & Multi-Agent Arbitration

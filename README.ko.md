@@ -78,7 +78,7 @@
 - **낮은 리소스 점유**: Windows 기준 평상시 약 220MB RAM을 사용하며, 유휴 상태이거나 창이 가려지면 자동으로 프레임과 백그라운드 작업을 줄입니다.
 - **투명 클릭 통과**: 캐릭터 바깥의 투명한 영역을 클릭하면 뒤에 있는 창으로 입력이 그대로 전달됩니다.
 - **화면 빛 반사 및 사운드 연동**: 화면 주변 색상을 캐릭터 테두리에 자연스럽게 반사하는 기능과, 시스템 음악·음성에 연동하는 옵션을 지원합니다(사운드 연동은 기본 꺼짐).
-- **커스텀 스킨**: 앱을 다시 빌드하지 않고도 투명 PNG 레이어 폴더만 넣으면 외형을 바로 바꿀 수 있습니다.
+- **커스텀 스킨**: 앱을 다시 빌드하지 않고도 투명 PNG/WebP 레이어 폴더만 넣으면 외형을 바로 바꿀 수 있습니다.
 - **업데이트 알림**: 실행 시 GitHub Releases에서 새 버전 여부만 가볍게 확인해 말풍선과 설정창으로 알려주며, 클릭하면 릴리즈 페이지를 열어 수동 다운로드할 수 있습니다(자동 다운로드/실행 없음).
 
 ## 설치 및 실행
@@ -99,12 +99,12 @@
 | 창 이동 / 크기 조절 | <kbd>Shift</kbd> + <kbd>드래그</kbd> 또는 <kbd>Alt</kbd> + <kbd>드래그</kbd> / HUD **창 이동/크기** (또는 트레이 **창 이동/크기 잠금 해제**) |
 | 단축키 | <kbd>H</kbd> HUD 열기/닫기, <kbd>1</kbd>-<kbd>9</kbd> 상태 미리보기, <kbd>Esc</kbd> 이동·팬 잠금 |
 
-우측 상단 톱니(`⚙`)나 시스템 트레이 메뉴에서 캐릭터(`Mecha-Shark` / `Quasar`), 언어(`EN` / `한국어`), HUD 테마(`라이트` / `다크`), 스킨, 카메라 구도, 효과음, FPS 제한, 화면 빛 반사, 사운드 연동, 업데이트 확인, 모든 가상 데스크톱 표시 여부를 바꿀 수 있습니다.
+우측 상단 톱니(`⚙`)나 시스템 트레이 메뉴에서 캐릭터(`Mecha-Shark` / `Quasar`), 언어(`EN` / `한국어`), HUD 테마(`라이트` / `다크`), 스킨, 카메라 구도, 효과음, FPS 모드(`30 절전` / `60 fps` / `120 자동`), 화면 빛 반사, 사운드 연동, 업데이트 확인, 모든 가상 데스크톱 표시 여부를 바꿀 수 있습니다.
 
 ## 커스텀 스킨
 
 1. 트레이 아이콘 우클릭 > **Character Variant** > **Open Skins Folder...** (`%APPDATA%\AgentCompanion\skins\` 또는 포터블 `.exe` 옆 `./skins/`).
-2. 대상 캐릭터 캔버스 크기에 맞춘 투명 RGBA PNG 폴더를 넣습니다 (Mecha-Shark `1752x2336`, Quasar `1784x2240`; 예: `skins/my-skin/torso_base.png`, 선택 `skin.json`: `{"label": "my-skin", "character": "mecha_shark"}`).
+2. 대상 캐릭터 캔버스 크기에 맞춘 투명 RGBA PNG 또는 WebP 폴더를 넣습니다 (Mecha-Shark `1752x2336`, Quasar `1784x2240`; 예: `skins/my-skin/torso_base.png` 또는 `.webp`, 선택 `skin.json`: `{"label": "my-skin", "character": "mecha_shark"}`).
 3. 실행 중인 앱이 파일 변경을 감지해 바로 반영하며, HUD 새로고침 버튼이나 트레이 **Reload Skins**로 수동 새로고침도 가능합니다.
 
 원클릭 설치/삭제 스크립트는 [scripts/Install-Skin.bat](scripts/Install-Skin.bat)과 [scripts/Uninstall-Skin.bat](scripts/Uninstall-Skin.bat)에 포함되어 있습니다.
