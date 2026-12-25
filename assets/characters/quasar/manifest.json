@@ -1,5 +1,5 @@
 {
-  "version": "1.5.1",
+  "version": "1.5.2",
   "character": "Quasar",
   "characterId": "quasar",
   "defaultVariant": "standard",
@@ -710,9 +710,9 @@
         "mode": "rigid"
       },
       "physics": {
-        "stiffness": 95.0,
-        "damping": 11.0,
-        "mass": 0.8
+        "stiffness": 150.0,
+        "damping": 20.0,
+        "mass": 0.75
       }
     },
     {

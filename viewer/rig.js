@@ -326,7 +326,7 @@ export class MechaSharkRig {
       headY: new Spring(46, 9.2, 1.0),
       headTilt: new Spring(42, 8.2, 1.0),
       dorsalFin: getPhys("dorsal_fin", 65, 7.5, 0.7),
-      horns: getPhys("horns", 95, 11.0, 0.8),
+      horns: getPhys("horns", 150, 20.0, 0.75),
       wingL: getPhys("wing_left", 26, 4.8, 1.25),
       wingR: getPhys("wing_right", 26, 4.8, 1.25),
       wingFold: new Spring(18, 5.2, 1.0),
@@ -923,7 +923,7 @@ export class MechaSharkRig {
 
     if (zone === "head" || zone === "dorsal_fin" || zone === "horns") {
       if (this._hasDorsalFin) this.springs.dorsalFin.impulse(sideSign * 0.85);
-      if (this._hasHorns) this.springs.horns.impulse(sideSign * 0.25);
+      if (this._hasHorns) this.springs.horns.impulse(sideSign * 0.16);
       this.springs.headTilt.impulse(sideSign * 0.28);
       this.springs.headY.impulse(-0.32);
       if (!wasDrowsy) {
@@ -1856,7 +1856,7 @@ export class MechaSharkRig {
       }
       if (this._hasHorns) {
         sp.horns.stepFixed(
-          -sp.headTilt.v * 0.018 - sp.headX.v * 0.008,
+          -sp.headTilt.v * 0.008 - sp.headX.v * 0.0035,
           FIXED_PHYSICS_DT,
           1.0
         );
@@ -2226,9 +2226,9 @@ export class MechaSharkRig {
     const hornsLayer = L.horns;
     if (hornsLayer) {
       const p = hornsLayer.pose;
-      p.tx = -parallaxX * 0.30;
-      p.ty = -parallaxY * 0.18;
-      p.rot = clamp(sp.horns.x * physStr, -0.05, 0.05);
+      p.tx = -parallaxX * 0.16;
+      p.ty = -parallaxY * 0.10;
+      p.rot = clamp(sp.horns.x * physStr, -0.024, 0.024);
     }
 
     // Mouth inner & Jaw lower: locked cheek hinges + expressive jaw speech drop + pseudo-viseme width & corner lift (P2-7)

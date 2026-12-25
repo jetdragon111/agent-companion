@@ -2,12 +2,16 @@
 
 All notable changes to Agent Companion are documented in this file.
 
-## Unreleased
+## v1.5.2
 
-### Quasar Asset Polish
+### Quasar Asset & Rigging Polish
 - Added subtle under-brow ridge shading beneath `brow_l` to match `brow_r` while preserving the crisp brow stroke and existing glabella shadow.
 - Balanced the character-left lower shin width on `legs_base` to match the right shin (within +/-1-2px) using edge-preserving horizontal resampling so the outer ink lines stay razor-sharp without making the left leg wider than the right.
 - Neutralized the cool-blue color cast on the thin curled tip of `tail_back` (luminance-preserving chroma correction) so the tip plates blend cleanly with the neutral metallic grey of the mid-tail.
+- Tightened Quasar `horns` counter-parallax and near-critical spring damping (`stiffness: 150`, `damping: 20`, `mass: 0.75`, reduced head-velocity drive and rotation clamp) so the horns feel solidly mounted to the skull with subtle 2.5D depth instead of wobbling excessively with body motion.
+
+### Camera Persistence Fix
+- Fixed custom camera zoom and pan position resetting to the base preset whenever switching characters: `viewer/index.html` now tracks and persists per-character custom camera views (with shared fallback for first-time switches) and restores them immediately after `loadManifest()` with zero 1-frame reset flash.
 
 ## v1.5.1
 

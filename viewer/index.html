@@ -314,7 +314,7 @@
           </svg>
           <span id="lblCheckUpdate">Check for Updates</span>
         </span>
-        <span class="update-row-ver" id="valUpdateVer">v1.5.1</span>
+        <span class="update-row-ver" id="valUpdateVer">v1.5.2</span>
       </button>
     </div>
     </div>
@@ -1198,6 +1198,12 @@
         const prevOverrides = { ...rig.overrides };
         const prevWorkSec = rig.cumulativeWorkSec;
         const prevIdleSec = rig.idleElapsed;
+        const prevCustomView = activeCustomView
+          ? { ...activeCustomView }
+          : readSavedCustomCameraView(prevCharId);
+        if (activeCustomView) {
+          saveCustomCameraView(true);
+        }
         try {
           const manifestUrl = `../assets/${target.manifest}`;
           const assetsBase =
@@ -1220,13 +1226,21 @@
           resetManualPoseSlidersUi();
           rig.setState(manifest.states[prevState] ? prevState : "idle", { forceEffects: false });
 
+          // Restore camera immediately after manifest load (before async skin sync) so
+          // custom zoom/pan is preserved with zero 1-frame reset flash.
+          applyCamera(currentCamPreset || (isTauri ? "upper" : "full"), true, false);
+          const restoredView = readSavedCustomCameraView(currentCharId) || prevCustomView;
+          if (restoredView) {
+            activeCustomView = { ...restoredView };
+            engine.setCameraView(restoredView.centerX, restoredView.centerY, restoredView.zoom, true);
+          }
+
           for (const [id, b] of charBtnMap) b.classList.toggle("active", id === currentCharId);
           if (characterSelectEl && characterSelectEl.value !== currentCharId) {
             characterSelectEl.value = currentCharId;
           }
           syncCharacterFeatureUi();
           await syncExternalSkins(allExternalSkins, null, false);
-          applyCamera(currentCamPreset || (isTauri ? "upper" : "full"), true, false);
           syncStateBadgeUi(rig.stateName, currentStatusDetail);
           requestAnimationFrame(updatePanelScrollAffordance);
 
@@ -1261,6 +1275,11 @@
               rig.cumulativeWorkSec = prevWorkSec;
               rig.idleElapsed = prevIdleSec;
               rig.setState(manifest.states[prevState] ? prevState : "idle", { forceEffects: false });
+              applyCamera(currentCamPreset || (isTauri ? "upper" : "full"), true, false);
+              if (prevCustomView) {
+                activeCustomView = { ...prevCustomView };
+                engine.setCameraView(prevCustomView.centerX, prevCustomView.centerY, prevCustomView.zoom, true);
+              }
             } catch (_) {}
           }
           return { ok: false, character: currentCharId, error: err?.message };
@@ -1569,7 +1588,7 @@
       const DEFAULT_RELEASES_URL = "https://github.com/jetdragon111/agent-companion/releases/latest";
       const updateState = {
         status: "idle", // "idle" | "checking" | "available" | "up_to_date" | "error"
-        currentVersion: manifest.version || "1.5.1",
+        currentVersion: manifest.version || "1.5.2",
         latestVersion: null,
         releaseUrl: DEFAULT_RELEASES_URL,
       };
@@ -1741,20 +1760,83 @@
       }
 
       let currentCamPreset = "full";
+      let activeCustomView = null;
       let customViewSaveTimer = null;
-      function saveCustomCameraView() {
-        if (customViewSaveTimer) clearTimeout(customViewSaveTimer);
+
+      function normalizeCameraView(v) {
+        if (
+          v &&
+          typeof v.centerX === "number" &&
+          Number.isFinite(v.centerX) &&
+          typeof v.centerY === "number" &&
+          Number.isFinite(v.centerY) &&
+          typeof v.zoom === "number" &&
+          Number.isFinite(v.zoom)
+        ) {
+          return { centerX: v.centerX, centerY: v.centerY, zoom: v.zoom };
+        }
+        return null;
+      }
+
+      function readSavedCustomCameraView(charId = currentCharId) {
+        try {
+          if (charId) {
+            const perChar = localStorage.getItem(`mechaShark.customView.${charId}`);
+            if (perChar) {
+              const parsed = normalizeCameraView(JSON.parse(perChar));
+              if (parsed) return parsed;
+            }
+          }
+          const shared = localStorage.getItem("mechaShark.customView");
+          if (shared) {
+            const parsed = normalizeCameraView(JSON.parse(shared));
+            if (parsed) return parsed;
+          }
+        } catch (_) {}
+        return null;
+      }
+
+      function writeSavedCustomCameraView(view, charId = currentCharId) {
+        const v = normalizeCameraView(view);
+        if (!v) return;
+        const json = JSON.stringify(v);
+        try {
+          localStorage.setItem("mechaShark.customView", json);
+          if (charId) {
+            localStorage.setItem(`mechaShark.customView.${charId}`, json);
+          }
+        } catch (_) {}
+      }
+
+      function saveCustomCameraView(immediate = false) {
+        activeCustomView = normalizeCameraView(engine.getCameraView());
+        if (customViewSaveTimer) {
+          clearTimeout(customViewSaveTimer);
+          customViewSaveTimer = null;
+        }
+        if (immediate) {
+          writeSavedCustomCameraView(activeCustomView, currentCharId);
+          return;
+        }
+        const snap = activeCustomView;
+        const snapChar = currentCharId;
         customViewSaveTimer = setTimeout(() => {
-          try {
-            localStorage.setItem("mechaShark.customView", JSON.stringify(engine.getCameraView()));
-          } catch (_) {}
+          customViewSaveTimer = null;
+          writeSavedCustomCameraView(snap, snapChar);
         }, 160);
       }
 
-      function clearCustomCameraView() {
-        if (customViewSaveTimer) clearTimeout(customViewSaveTimer);
+      function clearCustomCameraView(charId = currentCharId) {
+        activeCustomView = null;
+        if (customViewSaveTimer) {
+          clearTimeout(customViewSaveTimer);
+          customViewSaveTimer = null;
+        }
         try {
           localStorage.removeItem("mechaShark.customView");
+          if (charId) {
+            localStorage.removeItem(`mechaShark.customView.${charId}`);
+          }
         } catch (_) {}
       }
 
@@ -2516,15 +2598,11 @@
       if (params.get("state")) applyState(params.get("state"));
       if (params.get("camera")) applyCamera(params.get("camera"), true);
       else {
-        try {
-          const rawView = localStorage.getItem("mechaShark.customView");
-          if (rawView) {
-            const v = JSON.parse(rawView);
-            if (typeof v?.centerX === "number" && typeof v?.centerY === "number" && typeof v?.zoom === "number") {
-              engine.setCameraView(v.centerX, v.centerY, v.zoom, true);
-            }
-          }
-        } catch (_) {}
+        const savedView = readSavedCustomCameraView(currentCharId);
+        if (savedView) {
+          activeCustomView = { ...savedView };
+          engine.setCameraView(savedView.centerX, savedView.centerY, savedView.zoom, true);
+        }
       }
       if (params.get("transparent") === "1") applyBackdrop("transparent");
       if (params.get("hud") === "0") document.body.classList.add("hud-hidden");
