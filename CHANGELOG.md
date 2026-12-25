@@ -2,6 +2,13 @@
 
 All notable changes to Agent Companion are documented in this file.
 
+## Unreleased
+
+### Quasar Asset Polish
+- Added subtle under-brow ridge shading beneath `brow_l` to match `brow_r` while preserving the crisp brow stroke and existing glabella shadow.
+- Balanced the character-left lower shin width on `legs_base` to match the right shin (within +/-1-2px) using edge-preserving horizontal resampling so the outer ink lines stay razor-sharp without making the left leg wider than the right.
+- Neutralized the cool-blue color cast on the thin curled tip of `tail_back` (luminance-preserving chroma correction) so the tip plates blend cleanly with the neutral metallic grey of the mid-tail.
+
 ## v1.5.1
 
 ### Adaptive 120 Auto FPS & Motion-Based Pacing
