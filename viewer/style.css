@@ -681,6 +681,11 @@ body.hud-hidden .panel {
   opacity: 0.4;
 }
 
+.switch-row:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
 .switch-pill {
   position: relative;
   width: 36px;

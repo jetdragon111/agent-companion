@@ -62,6 +62,6 @@ echo [OK] Skin "!LAST_SKIN!" installed to:
 echo      %SKINS_ROOT%\!LAST_SKIN!
 echo.
 echo  - If the widget is already running, it switches automatically.
-echo  - Right-click System Tray ^> Character Variant (or press H) to switch anytime.
+echo  - Press H (or click the gear icon) ^> Character Skin to switch anytime.
 echo.
 pause

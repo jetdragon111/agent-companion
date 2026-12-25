@@ -198,6 +198,33 @@
           </div>
         </details>
 
+        <details class="acc-item" id="secSystem">
+          <summary class="acc-head">
+            <span data-i18n="secSystem">System &amp; Integration</span>
+            <span class="acc-right">
+              <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
+            </span>
+          </summary>
+          <div class="acc-body">
+            <button class="switch-row" id="swAgyHook" role="switch" aria-checked="false" title="Install or remove Antigravity global hook (~/.gemini/config/hooks.json)">
+              <span data-i18n="agyHook">Antigravity Global Hook</span>
+              <span class="switch-pill" aria-hidden="true"></span>
+            </button>
+            <button class="switch-row" id="swCodexHook" role="switch" aria-checked="false" title="Install or remove non-blocking Codex global hook (~/.codex/hooks.json)">
+              <span data-i18n="codexHook">Codex Global Hook</span>
+              <span class="switch-pill" aria-hidden="true"></span>
+            </button>
+            <button class="switch-row" id="swAllDesktops" role="switch" aria-checked="false" title="Keep the companion visible across all Windows virtual desktops">
+              <span data-i18n="allDesktops">Show on All Desktops</span>
+              <span class="switch-pill" aria-hidden="true"></span>
+            </button>
+            <button class="switch-row" id="swAutostart" role="switch" aria-checked="false" title="Launch Agent Companion automatically when signing in to Windows">
+              <span data-i18n="autostart">Start with Windows</span>
+              <span class="switch-pill" aria-hidden="true"></span>
+            </button>
+          </div>
+        </details>
+
         <details class="acc-item" id="secCompanionTests">
           <summary class="acc-head">
             <span data-i18n="secTests">Companion Tests</span>
@@ -607,6 +634,26 @@
           slRimIntensity: "Rim Light Intensity",
           audioReactive: "Audio Reactive",
           slAudioSens: "Audio Sensitivity",
+          secSystem: "System & Integration",
+          agyHook: "Antigravity Global Hook",
+          codexHook: "Codex Global Hook",
+          allDesktops: "Show on All Desktops",
+          autostart: "Start with Windows",
+          tipAgyHook: "Install or remove Antigravity global hook (~/.gemini/config/hooks.json). Passive log tracking works even when off.",
+          tipCodexHook: "Install or remove non-blocking Codex global hook (~/.codex/hooks.json). Passive rollout tracking works even when off.",
+          tipAllDesktops: "Keep the companion visible across all Windows virtual desktops",
+          tipAutostart: "Launch Agent Companion automatically when signing in to Windows",
+          msgAgyHookOn: "Installed Antigravity global hook.",
+          msgAgyHookOff: "Removed Antigravity global hook.",
+          msgAgyHookErr: (e) => `Antigravity hook update failed: ${e}`,
+          msgCodexHookOn: "Installed Codex global hook.",
+          msgCodexHookOff: "Removed Codex global hook.",
+          msgCodexHookErr: (e) => `Codex hook update failed: ${e}`,
+          msgAllDesktopsOn: "Now visible on all virtual desktops.",
+          msgAllDesktopsOff: "Confined to the current virtual desktop.",
+          msgAutostartOn: "Enabled Start with Windows.",
+          msgAutostartOff: "Disabled Start with Windows.",
+          msgAutostartErr: (e) => `Autostart update failed: ${e}`,
           secTests: "Companion Tests",
           btnBubble: "Bubble",
           btnHeat1: "Heat T1",
@@ -698,6 +745,26 @@
           slRimIntensity: "빛 반사 강도",
           audioReactive: "사운드 연동",
           slAudioSens: "사운드 민감도",
+          secSystem: "시스템 · 연동",
+          agyHook: "Antigravity 전역 훅",
+          codexHook: "Codex 전역 훅",
+          allDesktops: "모든 가상 데스크톱에 표시",
+          autostart: "Windows 시작 시 자동 실행",
+          tipAgyHook: "Antigravity 전역 훅(~/.gemini/config/hooks.json)을 설치하거나 제거합니다. 꺼두어도 로그 감시로 기본 연동됩니다.",
+          tipCodexHook: "Codex 전역 훅(~/.codex/hooks.json)을 설치하거나 제거합니다. 꺼두어도 세션 감시로 기본 연동됩니다.",
+          tipAllDesktops: "모든 Windows 가상 데스크톱에 컴패니언을 계속 표시합니다.",
+          tipAutostart: "Windows 로그인 시 Agent Companion을 자동으로 실행합니다.",
+          msgAgyHookOn: "Antigravity 전역 훅을 설치했습니다.",
+          msgAgyHookOff: "Antigravity 전역 훅을 제거했습니다.",
+          msgAgyHookErr: (e) => `Antigravity 훅 설정 실패: ${e}`,
+          msgCodexHookOn: "Codex 전역 훅을 설치했습니다.",
+          msgCodexHookOff: "Codex 전역 훅을 제거했습니다.",
+          msgCodexHookErr: (e) => `Codex 훅 설정 실패: ${e}`,
+          msgAllDesktopsOn: "모든 가상 데스크톱에 표시하도록 설정했습니다.",
+          msgAllDesktopsOff: "현재 가상 데스크톱에만 표시하도록 설정했습니다.",
+          msgAutostartOn: "Windows 시작 시 자동 실행을 켰습니다.",
+          msgAutostartOff: "Windows 시작 시 자동 실행을 껐습니다.",
+          msgAutostartErr: (e) => `자동 실행 설정 실패: ${e}`,
           secTests: "테스트 기능",
           btnBubble: "말풍선",
           btnHeat1: "과열 1단계",
@@ -1552,6 +1619,16 @@
         if (btnThemeDark && dict.tipThemeDark) btnThemeDark.title = dict.tipThemeDark;
         if (btnAgentAgy && dict.tipAgentAgy) btnAgentAgy.title = dict.tipAgentAgy;
         if (btnAgentCodex && dict.tipAgentCodex) btnAgentCodex.title = dict.tipAgentCodex;
+        const tipMap = [
+          ["swAgyHook", "tipAgyHook"],
+          ["swCodexHook", "tipCodexHook"],
+          ["swAllDesktops", "tipAllDesktops"],
+          ["swAutostart", "tipAutostart"],
+        ];
+        for (const [id, key] of tipMap) {
+          const el = document.getElementById(id);
+          if (el && dict[key]) el.title = dict[key];
+        }
         document.querySelectorAll("[data-fps]").forEach((b) => {
           const tipKey = b.dataset.fps === "30" ? "tipFps30" : b.dataset.fps === "120" ? "tipFps120" : "tipFps60";
           if (dict[tipKey]) b.title = dict[tipKey];
@@ -1904,6 +1981,8 @@
         controlPanelRootEl.inert = document.body.classList.contains("hud-hidden");
       }
 
+      let refreshSystemToggles = () => {};
+
       function toggleHudVisibility() {
         bumpRenderActivity(true);
         const hidden = document.body.classList.toggle("hud-hidden");
@@ -1914,6 +1993,7 @@
           fpsLabel.textContent = currentFpsDisplay;
           refreshStateStatusTooltip();
           syncCompanionTestUi();
+          refreshSystemToggles();
           requestAnimationFrame(updatePanelScrollAffordance);
         }
       }
@@ -2555,6 +2635,122 @@
         applyAudioReactive(nextOn, v, true, nextOn !== rig.audioReactiveEnabled);
       });
 
+      // System & Integration toggles (Tauri-only; hidden in browser fallback mode)
+      const secSystemEl = document.getElementById("secSystem");
+      const swAgyHook = document.getElementById("swAgyHook");
+      const swCodexHook = document.getElementById("swCodexHook");
+      const swAllDesktops = document.getElementById("swAllDesktops");
+      const swAutostart = document.getElementById("swAutostart");
+
+      const systemState = {
+        allDesktops: Boolean(bootSettings?.allDesktops),
+        autostart: false,
+        agyHook: false,
+        codexHook: false,
+      };
+      const systemBusy = {
+        allDesktops: false,
+        autostart: false,
+        agyHook: false,
+        codexHook: false,
+      };
+
+      function syncSystemToggleUi() {
+        if (swAgyHook) swAgyHook.setAttribute("aria-checked", systemState.agyHook ? "true" : "false");
+        if (swCodexHook) swCodexHook.setAttribute("aria-checked", systemState.codexHook ? "true" : "false");
+        if (swAllDesktops) swAllDesktops.setAttribute("aria-checked", systemState.allDesktops ? "true" : "false");
+        if (swAutostart) swAutostart.setAttribute("aria-checked", systemState.autostart ? "true" : "false");
+      }
+
+      if (!isTauri) {
+        if (secSystemEl) secSystemEl.style.display = "none";
+      } else {
+        syncSystemToggleUi();
+
+        let sysRefreshInFlight = false;
+        refreshSystemToggles = () => {
+          if (sysRefreshInFlight) return;
+          sysRefreshInFlight = true;
+          tauriInvoke("get_system_toggles")
+            .then((res) => {
+              if (!res || typeof res !== "object") return;
+              if (!systemBusy.allDesktops && typeof res.allDesktops === "boolean") systemState.allDesktops = res.allDesktops;
+              if (!systemBusy.autostart && typeof res.autostart === "boolean") systemState.autostart = res.autostart;
+              if (!systemBusy.agyHook && typeof res.agyHook === "boolean") systemState.agyHook = res.agyHook;
+              if (!systemBusy.codexHook && typeof res.codexHook === "boolean") systemState.codexHook = res.codexHook;
+              syncSystemToggleUi();
+            })
+            .catch(() => {})
+            .finally(() => {
+              sysRefreshInFlight = false;
+            });
+        };
+
+        secSystemEl?.addEventListener("toggle", () => {
+          if (secSystemEl.open) refreshSystemToggles();
+        });
+
+        async function runSystemToggle(key, el, invokeCmd, onMsg, offMsg, errFmt) {
+          if (!el || systemBusy[key]) return;
+          const target = !systemState[key];
+          systemBusy[key] = true;
+          el.disabled = true;
+          el.setAttribute("aria-busy", "true");
+          try {
+            const res = await tauriInvoke(invokeCmd, { enabled: target });
+            if (typeof res === "boolean") {
+              systemState[key] = res;
+              syncSystemToggleUi();
+              showBubble(res ? tr()[onMsg] : tr()[offMsg], {
+                statusStyle: true,
+                accentColor: "var(--accent-active)",
+                durationMs: 3600,
+              });
+            } else if (res && typeof res === "object") {
+              systemState[key] = Boolean(res.enabled);
+              syncSystemToggleUi();
+              const ok = Boolean(res.ok);
+              const text = ok
+                ? (systemState[key] ? tr()[onMsg] : tr()[offMsg])
+                : (typeof tr()[errFmt] === "function" ? tr()[errFmt](res.error || "unknown") : String(res.error || "Error"));
+              showBubble(text, {
+                statusStyle: true,
+                accentColor: ok ? "var(--accent-active)" : "var(--status-error)",
+                durationMs: ok ? 3600 : 4800,
+              });
+            }
+          } catch (err) {
+            refreshSystemToggles();
+            if (errFmt && typeof tr()[errFmt] === "function") {
+              showBubble(tr()[errFmt](err?.message || err), {
+                statusStyle: true,
+                accentColor: "var(--status-error)",
+                durationMs: 4800,
+              });
+            }
+          } finally {
+            systemBusy[key] = false;
+            el.disabled = false;
+            el.removeAttribute("aria-busy");
+          }
+        }
+
+        swAgyHook?.addEventListener("click", () =>
+          runSystemToggle("agyHook", swAgyHook, "set_agy_hook", "msgAgyHookOn", "msgAgyHookOff", "msgAgyHookErr")
+        );
+        swCodexHook?.addEventListener("click", () =>
+          runSystemToggle("codexHook", swCodexHook, "set_codex_hook", "msgCodexHookOn", "msgCodexHookOff", "msgCodexHookErr")
+        );
+        swAllDesktops?.addEventListener("click", () =>
+          runSystemToggle("allDesktops", swAllDesktops, "set_all_desktops", "msgAllDesktopsOn", "msgAllDesktopsOff", null)
+        );
+        swAutostart?.addEventListener("click", () =>
+          runSystemToggle("autostart", swAutostart, "set_autostart", "msgAutostartOn", "msgAutostartOff", "msgAutostartErr")
+        );
+
+        refreshSystemToggles();
+      }
+
       if (isTauri && bootSettings) {
         // Hydrate authoritative backend settings fetched in parallel at boot
         if (typeof bootSettings.ambientRim === "boolean") {
@@ -2972,22 +3168,10 @@
         tauriListen("tray:command", (ev) => {
           const cmd = ev.payload;
           if (!cmd || typeof cmd !== "object") return;
-          if (cmd.type === "character" && cmd.value) applyCharacter(cmd.value, false, true);
-          else if (cmd.type === "variant" && cmd.value) applyVariant(cmd.value);
-          else if (cmd.type === "lang" && cmd.value) applyLanguage(cmd.value, false, true);
-          else if (cmd.type === "camera" && cmd.value) applyCamera(cmd.value);
-          else if (cmd.type === "fps" && cmd.value) applyFpsCap(Number(cmd.value));
-          else if (cmd.type === "sfx" && cmd.value) {
-            sfx.setMode(cmd.value);
-            syncSfxUi();
-          } else if (cmd.type === "toggle_hud") {
+          if (cmd.type === "toggle_hud") {
             toggleHudVisibility();
           } else if (cmd.type === "move_unlocked") {
             setMoveUnlocked(Boolean(cmd.value));
-          } else if (cmd.type === "ambient_rim") {
-            applyAmbientRim(Boolean(cmd.value), engine.rimIntensity, true, false);
-          } else if (cmd.type === "audio_reactive") {
-            applyAudioReactive(Boolean(cmd.value), rig.audioSensitivity, true, false);
           } else if (cmd.type === "reset_window_size") {
             if (winSizeTimer) {
               clearTimeout(winSizeTimer);
@@ -2997,8 +3181,6 @@
             try {
               localStorage.removeItem("mechaShark.windowSize");
             } catch (_) {}
-          } else if (cmd.type === "blink") {
-            rig.triggerBlink();
           } else if (cmd.type === "notify" && cmd.text) {
             showBubble(cmd.text, { statusStyle: true, accentColor: "var(--accent-active)", durationMs: 4200 });
           }

@@ -60,7 +60,7 @@ Both agents use a **two-layer design** (event hooks + passive JSONL log watching
 ## 3. Antigravity State Transitions
 
 ### 3.1 Global Hook (`~/.gemini/config/hooks.json`)
-Installed via **Tray > Hooks > Antigravity Global Hook** (or `agent-companion.exe --install-hook`), invoking `agent-companion.exe --hook`:
+Installed via **HUD (`⚙` / `H`) > System & Integration > Antigravity Global Hook** (or `agent-companion.exe --install-hook`), invoking `agent-companion.exe --hook`:
 
 | Hook Event | State / Sequence | Notes |
 |---|---|---|
@@ -88,7 +88,7 @@ Installed via **Tray > Hooks > Antigravity Global Hook** (or `agent-companion.ex
 ## 4. OpenAI Codex State Transitions (Desktop App & CLI)
 
 ### 4.1 Global Hook (`~/.codex/hooks.json`)
-Installed via **Tray > Hooks > Codex Global Hook** (or `agent-companion.exe --install-codex-hook`), merging non-destructively into `~/.codex/hooks.json` (respecting `CODEX_HOME`, backing up to `hooks.json.bak`, preserving any existing user hooks).
+Installed via **HUD (`⚙` / `H`) > System & Integration > Codex Global Hook** (or `agent-companion.exe --install-codex-hook`), merging non-destructively into `~/.codex/hooks.json` (respecting `CODEX_HOME`, backing up to `hooks.json.bak`, preserving any existing user hooks).
 
 Key safety choices:
 - Codex enables `[features].hooks = true` by default and already uses `config.toml`'s `notify` for its own runtime, so Agent Companion **never modifies `config.toml`**.

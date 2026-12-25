@@ -13,7 +13,6 @@ use bridge::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use skins::ExternalSkin;
-use std::collections::{HashMap, HashSet};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Condvar, Mutex,
@@ -21,7 +20,7 @@ use std::sync::{
 use std::time::Duration;
 use tauri::{
     image::Image,
-    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Size, State, WebviewWindow,
 };
@@ -126,6 +125,8 @@ impl Default for PersistedSettings {
 struct FrontendSettingsPayload {
     lang: String,
     character: String,
+    #[serde(rename = "allDesktops")]
+    all_desktops: bool,
     #[serde(rename = "ambientRim")]
     ambient_rim: bool,
     #[serde(rename = "audioReactive")]
@@ -134,12 +135,29 @@ struct FrontendSettingsPayload {
     ambient_rim_rgba: ambient_rim::AmbientRimPayload,
 }
 
+#[derive(Clone, Serialize)]
+struct SystemTogglesPayload {
+    #[serde(rename = "allDesktops")]
+    all_desktops: bool,
+    autostart: bool,
+    #[serde(rename = "agyHook")]
+    agy_hook: bool,
+    #[serde(rename = "codexHook")]
+    codex_hook: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct ToggleActionResult {
+    ok: bool,
+    enabled: bool,
+    error: Option<String>,
+}
+
 struct AppState {
     hub: Arc<StateHub>,
     settings: Mutex<PersistedSettings>,
     move_unlocked: Arc<AtomicBool>,
     all_desktops: Arc<AtomicBool>,
-    lang_ko: Arc<AtomicBool>,
     ambient_rim_enabled: Arc<AtomicBool>,
     ambient_rim_rgba: Arc<Mutex<[f32; 4]>>,
     audio_reactive_enabled: Arc<AtomicBool>,
@@ -150,15 +168,6 @@ struct AppState {
     last_skins_fp: Arc<Mutex<String>>,
     latest_update: Arc<Mutex<Option<updater::UpdateCheckResult>>>,
     move_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
-    all_desktops_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
-    ambient_rim_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
-    audio_reactive_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
-    autostart_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
-    hook_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
-    codex_hook_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
-    update_item: Mutex<Option<MenuItem<tauri::Wry>>>,
-    variant_submenu: Mutex<Option<Submenu<tauri::Wry>>>,
-    variant_menu_items: Mutex<HashMap<String, MenuItem<tauri::Wry>>>,
 }
 
 #[cfg(windows)]
@@ -300,6 +309,7 @@ fn get_settings(state: State<'_, AppState>) -> FrontendSettingsPayload {
     FrontendSettingsPayload {
         lang: s.lang,
         character: s.character,
+        all_desktops: s.all_desktops,
         ambient_rim: s.ambient_rim,
         audio_reactive: s.audio_reactive,
         ambient_rim_rgba: ambient_rim::AmbientRimPayload {
@@ -312,16 +322,127 @@ fn get_settings(state: State<'_, AppState>) -> FrontendSettingsPayload {
 }
 
 #[tauri::command]
+async fn get_system_toggles(state: State<'_, AppState>) -> Result<SystemTogglesPayload, String> {
+    let all_desktops = state.all_desktops.load(Ordering::Relaxed);
+    let (autostart, agy_hook, codex_hook) = tokio::task::spawn_blocking(|| {
+        (
+            is_autostart_enabled(),
+            hook::is_global_hook_installed(),
+            hook::is_codex_hook_installed(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(SystemTogglesPayload {
+        all_desktops,
+        autostart,
+        agy_hook,
+        codex_hook,
+    })
+}
+
+#[tauri::command]
+fn set_all_desktops(window: WebviewWindow, state: State<'_, AppState>, enabled: bool) -> bool {
+    let prev = state.all_desktops.swap(enabled, Ordering::Relaxed);
+    if prev != enabled {
+        update_persisted_settings(&state, |s| s.all_desktops = enabled);
+    }
+    apply_all_desktops_setting(&window, enabled);
+    if enabled {
+        state.window_visible.store(true, Ordering::Release);
+        state.rim_wake.notify();
+        state.audio_wake.notify();
+        let _ = window.emit("window:visibility", json!({ "visible": true }));
+    }
+    enabled
+}
+
+#[tauri::command]
+async fn set_autostart(enabled: bool) -> ToggleActionResult {
+    tokio::task::spawn_blocking(move || match set_autostart_enabled(enabled) {
+        Ok(_) => ToggleActionResult {
+            ok: true,
+            enabled: is_autostart_enabled(),
+            error: None,
+        },
+        Err(e) => ToggleActionResult {
+            ok: false,
+            enabled: is_autostart_enabled(),
+            error: Some(e),
+        },
+    })
+    .await
+    .unwrap_or_else(|e| ToggleActionResult {
+        ok: false,
+        enabled: false,
+        error: Some(e.to_string()),
+    })
+}
+
+#[tauri::command]
+async fn set_agy_hook(enabled: bool) -> ToggleActionResult {
+    tokio::task::spawn_blocking(move || {
+        let res = if enabled {
+            hook::install_global_hook()
+        } else {
+            hook::uninstall_global_hook()
+        };
+        match res {
+            Ok(_) => ToggleActionResult {
+                ok: true,
+                enabled: hook::is_global_hook_installed(),
+                error: None,
+            },
+            Err(e) => ToggleActionResult {
+                ok: false,
+                enabled: hook::is_global_hook_installed(),
+                error: Some(e),
+            },
+        }
+    })
+    .await
+    .unwrap_or_else(|e| ToggleActionResult {
+        ok: false,
+        enabled: false,
+        error: Some(e.to_string()),
+    })
+}
+
+#[tauri::command]
+async fn set_codex_hook(enabled: bool) -> ToggleActionResult {
+    tokio::task::spawn_blocking(move || {
+        let res = if enabled {
+            hook::install_codex_hook()
+        } else {
+            hook::uninstall_codex_hook()
+        };
+        match res {
+            Ok(_) => ToggleActionResult {
+                ok: true,
+                enabled: hook::is_codex_hook_installed(),
+                error: None,
+            },
+            Err(e) => ToggleActionResult {
+                ok: false,
+                enabled: hook::is_codex_hook_installed(),
+                error: Some(e),
+            },
+        }
+    })
+    .await
+    .unwrap_or_else(|e| ToggleActionResult {
+        ok: false,
+        enabled: false,
+        error: Some(e.to_string()),
+    })
+}
+
+#[tauri::command]
 fn set_ambient_rim(state: State<'_, AppState>, enabled: bool) -> ambient_rim::AmbientRimPayload {
     let prev = state.ambient_rim_enabled.swap(enabled, Ordering::AcqRel);
     if prev != enabled {
         state.rim_wake.notify();
         update_persisted_settings(&state, |s| s.ambient_rim = enabled);
-        if let Ok(g) = state.ambient_rim_item.lock() {
-            if let Some(item) = g.as_ref() {
-                let _ = item.set_checked(enabled);
-            }
-        }
     }
     let rgba = state
         .ambient_rim_rgba
@@ -342,11 +463,6 @@ fn set_audio_reactive(state: State<'_, AppState>, enabled: bool) -> bool {
     if prev != enabled {
         state.audio_wake.notify();
         update_persisted_settings(&state, |s| s.audio_reactive = enabled);
-        if let Ok(g) = state.audio_reactive_item.lock() {
-            if let Some(item) = g.as_ref() {
-                let _ = item.set_checked(enabled);
-            }
-        }
     }
     enabled
 }
@@ -357,16 +473,14 @@ fn get_active_character(state: State<'_, AppState>) -> String {
 }
 
 #[tauri::command]
-fn set_active_character(app: AppHandle, state: State<'_, AppState>, char_id: String) {
+fn set_active_character(state: State<'_, AppState>, char_id: String) {
     let clean = sanitize_char_id(&char_id);
     update_persisted_settings(&state, |s| s.character = clean);
-    sync_tray_variant_submenu(&app, &skins::discover_skins("skin://"));
 }
 
 #[tauri::command]
 fn set_language(state: State<'_, AppState>, lang: String) {
     let is_ko = lang.eq_ignore_ascii_case("ko");
-    state.lang_ko.store(is_ko, Ordering::Relaxed);
     update_persisted_settings(&state, |s| {
         s.lang = if is_ko { "ko".to_string() } else { "en".to_string() };
     });
@@ -569,13 +683,6 @@ fn record_and_broadcast_update(app: &AppHandle, res: &updater::UpdateCheckResult
         }
     }
     if res.status == "available" {
-        if let Some(ver) = res.latest_version.as_deref() {
-            if let Ok(g) = st.update_item.lock() {
-                if let Some(item) = g.as_ref() {
-                    let _ = item.set_text(format!("Update Available ({ver})"));
-                }
-            }
-        }
         if let Some(win) = app.get_webview_window("main") {
             let _ = win.emit(
                 "agy:update",
@@ -647,49 +754,7 @@ fn reload_skins(app: AppHandle, activate: Option<String>) -> Vec<ExternalSkin> {
     refresh_external_skins(&app, activate)
 }
 
-fn sync_tray_variant_submenu(app: &AppHandle, all_skins: &[ExternalSkin]) {
-    let st = app.state::<AppState>();
-    let active_char = active_character_of(&st);
-    let scoped: Vec<&ExternalSkin> = all_skins
-        .iter()
-        .filter(|s| s.character.eq_ignore_ascii_case(&active_char))
-        .collect();
-    let found_ids: HashSet<String> = scoped.iter().map(|s| format!("var:{}", s.id)).collect();
-
-    if let (Ok(sub_guard), Ok(mut items_guard)) =
-        (st.variant_submenu.lock(), st.variant_menu_items.lock())
-    {
-        if let Some(sub) = sub_guard.as_ref() {
-            let stale_keys: Vec<String> = items_guard
-                .keys()
-                .filter(|k| !found_ids.contains(*k))
-                .cloned()
-                .collect();
-            for key in stale_keys {
-                if let Some(item) = items_guard.remove(&key) {
-                    let _ = sub.remove(&item);
-                }
-            }
-            let mut insert_pos = 1 + items_guard.len();
-            for skin in scoped {
-                let menu_id = format!("var:{}", skin.id);
-                if let Some(existing) = items_guard.get(&menu_id) {
-                    let _ = existing.set_text(&skin.label);
-                } else if let Ok(item) =
-                    MenuItem::with_id(app, &menu_id, &skin.label, true, None::<&str>)
-                {
-                    let _ = sub.insert(&item, insert_pos);
-                    insert_pos += 1;
-                    items_guard.insert(menu_id, item);
-                }
-            }
-        }
-    };
-}
-
 fn apply_discovered_skins(app: &AppHandle, found: Vec<ExternalSkin>, activate: Option<String>) -> Vec<ExternalSkin> {
-    sync_tray_variant_submenu(app, &found);
-
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.emit(
             "skins:updated",
@@ -873,11 +938,26 @@ impl Drop for RegKeyGuard {
     }
 }
 
+fn parse_autostart_exe_path(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        let inner = rest[..end].trim();
+        if inner.is_empty() { None } else { Some(inner) }
+    } else {
+        trimmed.split_whitespace().next()
+    }
+}
+
 #[cfg(windows)]
 fn is_autostart_enabled() -> bool {
     use windows::core::w;
     use windows::Win32::System::Registry::{
-        RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+        RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_EXPAND_SZ, REG_SZ,
+        REG_VALUE_TYPE,
     };
     let mut hkey = HKEY::default();
     let open = unsafe {
@@ -893,7 +973,51 @@ fn is_autostart_enabled() -> bool {
         return false;
     }
     let _guard = RegKeyGuard(hkey);
-    unsafe { RegQueryValueExW(hkey, w!("AgentCompanion"), None, None, None, None).is_ok() }
+    let mut reg_type = REG_VALUE_TYPE::default();
+    let mut byte_len: u32 = 0;
+    if unsafe {
+        RegQueryValueExW(
+            hkey,
+            w!("AgentCompanion"),
+            None,
+            Some(&mut reg_type),
+            None,
+            Some(&mut byte_len),
+        )
+    }
+    .is_err()
+        || byte_len == 0
+    {
+        return false;
+    }
+    if reg_type != REG_SZ && reg_type != REG_EXPAND_SZ {
+        return false;
+    }
+    let mut buf = vec![0u8; byte_len as usize];
+    if unsafe {
+        RegQueryValueExW(
+            hkey,
+            w!("AgentCompanion"),
+            None,
+            Some(&mut reg_type),
+            Some(buf.as_mut_ptr()),
+            Some(&mut byte_len),
+        )
+    }
+    .is_err()
+    {
+        return false;
+    }
+    let words: Vec<u16> = buf[..(byte_len as usize).min(buf.len())]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&w| w != 0)
+        .collect();
+    let val = String::from_utf16_lossy(&words);
+    match parse_autostart_exe_path(&val) {
+        Some(exe_path) => std::path::Path::new(exe_path).is_file(),
+        None => false,
+    }
 }
 
 #[cfg(windows)]
@@ -1189,17 +1313,13 @@ pub fn run() {
     let init_settings = load_persisted_settings();
     let move_unlocked = Arc::new(AtomicBool::new(false));
     let all_desktops = Arc::new(AtomicBool::new(init_settings.all_desktops));
-    let lang_ko = Arc::new(AtomicBool::new(init_settings.lang.eq_ignore_ascii_case("ko")));
     let ambient_rim_enabled = Arc::new(AtomicBool::new(init_settings.ambient_rim));
     let ambient_rim_rgba = Arc::new(Mutex::new([0.48f32, 0.58f32, 0.72f32, 0.24f32]));
     let audio_reactive_enabled = Arc::new(AtomicBool::new(init_settings.audio_reactive));
-    let init_active_char = init_settings.character.clone();
     let window_visible = Arc::new(AtomicBool::new(true));
     let rim_wake = Arc::new(WakeSignal::new());
     let audio_wake = Arc::new(WakeSignal::new());
     let setup_all_desktops = Arc::clone(&all_desktops);
-    let setup_ambient_rim = Arc::clone(&ambient_rim_enabled);
-    let setup_audio_reactive = Arc::clone(&audio_reactive_enabled);
     let poller_all_desktops = Arc::clone(&all_desktops);
     let poller_visible = Arc::clone(&window_visible);
     let poller_rim_wake = Arc::clone(&rim_wake);
@@ -1225,7 +1345,6 @@ pub fn run() {
             settings: Mutex::new(init_settings),
             move_unlocked: Arc::clone(&move_unlocked),
             all_desktops: Arc::clone(&all_desktops),
-            lang_ko: Arc::clone(&lang_ko),
             ambient_rim_enabled: Arc::clone(&ambient_rim_enabled),
             ambient_rim_rgba: Arc::clone(&ambient_rim_rgba),
             audio_reactive_enabled: Arc::clone(&audio_reactive_enabled),
@@ -1236,15 +1355,6 @@ pub fn run() {
             last_skins_fp,
             latest_update: Arc::new(Mutex::new(None)),
             move_item: Mutex::new(None),
-            all_desktops_item: Mutex::new(None),
-            ambient_rim_item: Mutex::new(None),
-            audio_reactive_item: Mutex::new(None),
-            autostart_item: Mutex::new(None),
-            hook_item: Mutex::new(None),
-            codex_hook_item: Mutex::new(None),
-            update_item: Mutex::new(None),
-            variant_submenu: Mutex::new(None),
-            variant_menu_items: Mutex::new(HashMap::new()),
         })
         .on_window_event(move |window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
@@ -1285,6 +1395,11 @@ pub fn run() {
             reload_skins,
             set_language,
             get_settings,
+            get_system_toggles,
+            set_all_desktops,
+            set_autostart,
+            set_agy_hook,
+            set_codex_hook,
             set_ambient_rim,
             set_audio_reactive,
             check_for_updates,
@@ -1329,69 +1444,9 @@ pub fn run() {
                 }
             });
 
-            // 3. Build System Tray menu (characters + standard & external skins)
-            let char_shark =
-                MenuItem::with_id(app, "char:mecha_shark", "Mecha-Shark", true, None::<&str>)?;
-            let char_quasar =
-                MenuItem::with_id(app, "char:quasar", "Quasar", true, None::<&str>)?;
-            let sub_char =
-                Submenu::with_items(app, "Character", true, &[&char_shark, &char_quasar])?;
-
-            let var_std = MenuItem::with_id(app, "var:standard", "standard", true, None::<&str>)?;
-            let sub_variant = Submenu::new(app, "Character Variant", true)?;
-            sub_variant.append(&var_std)?;
-
-            let mut added_items = HashMap::new();
-            for skin in skins::discover_skins("skin://") {
-                if !skin.character.eq_ignore_ascii_case(&init_active_char) {
-                    continue;
-                }
-                let menu_id = format!("var:{}", skin.id);
-                let item = MenuItem::with_id(app, &menu_id, &skin.label, true, None::<&str>)?;
-                sub_variant.append(&item)?;
-                added_items.insert(menu_id, item);
-            }
-            let skins_sep = PredefinedMenuItem::separator(app)?;
-            let skins_reload =
-                MenuItem::with_id(app, "skins_reload", "Reload Skins", true, None::<&str>)?;
-            let skins_open = MenuItem::with_id(
-                app,
-                "skins_open",
-                "Open Skins Folder...",
-                true,
-                None::<&str>,
-            )?;
-            sub_variant.append(&skins_sep)?;
-            sub_variant.append(&skins_reload)?;
-            sub_variant.append(&skins_open)?;
-
-            let cam_full = MenuItem::with_id(app, "cam_full", "Full Body", true, None::<&str>)?;
-            let cam_upper = MenuItem::with_id(app, "cam_upper", "Upper Body", true, None::<&str>)?;
-            let cam_face = MenuItem::with_id(app, "cam_face", "Face Focus", true, None::<&str>)?;
-            let sub_cam =
-                Submenu::with_items(app, "Camera Framing", true, &[&cam_full, &cam_upper, &cam_face])?;
-
-            let sfx_mute = MenuItem::with_id(app, "sfx_mute", "Mute", true, None::<&str>)?;
-            let sfx_alerts = MenuItem::with_id(app, "sfx_alerts", "Alerts", true, None::<&str>)?;
-            let sfx_all = MenuItem::with_id(app, "sfx_all", "All", true, None::<&str>)?;
-            let sub_sfx = Submenu::with_items(
-                app,
-                "Sound Effects (SFX)",
-                true,
-                &[&sfx_mute, &sfx_alerts, &sfx_all],
-            )?;
-
-            let fps_120 = MenuItem::with_id(app, "fps_120", "120 fps Auto", true, None::<&str>)?;
-            let fps_60 = MenuItem::with_id(app, "fps_60", "60 fps Smooth", true, None::<&str>)?;
-            let fps_30 = MenuItem::with_id(app, "fps_30", "30 fps Eco", true, None::<&str>)?;
-            let sub_fps =
-                Submenu::with_items(app, "Performance", true, &[&fps_120, &fps_60, &fps_30])?;
-
-            let lang_en = MenuItem::with_id(app, "lang_en", "English", true, None::<&str>)?;
-            let lang_ko_item = MenuItem::with_id(app, "lang_ko", "한국어", true, None::<&str>)?;
-            let sub_lang = Submenu::with_items(app, "Language", true, &[&lang_en, &lang_ko_item])?;
-
-            let toggle_hud = MenuItem::with_id(app, "toggle_hud", "Toggle HUD (H)", true, None::<&str>)?;
+            // 3. Build slim rescue-focused System Tray menu (all rich settings live in HUD)
+            let toggle_hud =
+                MenuItem::with_id(app, "toggle_hud", "Toggle HUD (H)", true, None::<&str>)?;
             let move_item = CheckMenuItem::with_id(
                 app,
                 "toggle_move",
@@ -1402,132 +1457,16 @@ pub fn run() {
             )?;
             let reset_pos =
                 MenuItem::with_id(app, "reset_pos", "Reset Position & Size", true, None::<&str>)?;
-            let all_desktops_item = CheckMenuItem::with_id(
-                app,
-                "toggle_all_desktops",
-                "Show on All Desktops",
-                true,
-                init_all_desktops,
-                None::<&str>,
-            )?;
-            let ambient_rim_item = CheckMenuItem::with_id(
-                app,
-                "toggle_ambient_rim",
-                "Ambient Rim Light",
-                true,
-                setup_ambient_rim.load(Ordering::Relaxed),
-                None::<&str>,
-            )?;
-            let audio_reactive_item = CheckMenuItem::with_id(
-                app,
-                "toggle_audio_reactive",
-                "Audio Reactive",
-                true,
-                setup_audio_reactive.load(Ordering::Relaxed),
-                None::<&str>,
-            )?;
-
-            let autostart_item = CheckMenuItem::with_id(
-                app,
-                "toggle_autostart",
-                "Start with Windows",
-                true,
-                is_autostart_enabled(),
-                None::<&str>,
-            )?;
-            let hook_item = CheckMenuItem::with_id(
-                app,
-                "toggle_hook",
-                "Antigravity Global Hook",
-                true,
-                hook::is_global_hook_installed(),
-                None::<&str>,
-            )?;
-            let codex_hook_item = CheckMenuItem::with_id(
-                app,
-                "toggle_codex_hook",
-                "Codex Global Hook",
-                true,
-                hook::is_codex_hook_installed(),
-                None::<&str>,
-            )?;
-            let sub_hooks = Submenu::with_items(
-                app,
-                "Hooks",
-                true,
-                &[&hook_item, &codex_hook_item],
-            )?;
-            let update_item = MenuItem::with_id(
-                app,
-                "check_updates",
-                "Check for Updates...",
-                true,
-                None::<&str>,
-            )?;
-
+            let sep = PredefinedMenuItem::separator(app)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
-            {
-                let st = app.state::<AppState>();
-                if let Ok(mut g) = st.move_item.lock() {
-                    *g = Some(move_item.clone());
-                }
-                if let Ok(mut g) = st.all_desktops_item.lock() {
-                    *g = Some(all_desktops_item.clone());
-                }
-                if let Ok(mut g) = st.ambient_rim_item.lock() {
-                    *g = Some(ambient_rim_item.clone());
-                }
-                if let Ok(mut g) = st.audio_reactive_item.lock() {
-                    *g = Some(audio_reactive_item.clone());
-                }
-                if let Ok(mut g) = st.autostart_item.lock() {
-                    *g = Some(autostart_item.clone());
-                }
-                if let Ok(mut g) = st.hook_item.lock() {
-                    *g = Some(hook_item.clone());
-                }
-                if let Ok(mut g) = st.codex_hook_item.lock() {
-                    *g = Some(codex_hook_item.clone());
-                }
-                if let Ok(mut g) = st.update_item.lock() {
-                    *g = Some(update_item.clone());
-                }
-                if let Ok(mut g) = st.variant_submenu.lock() {
-                    *g = Some(sub_variant.clone());
-                }
-                if let Ok(mut g) = st.variant_menu_items.lock() {
-                    *g = added_items;
-                };
+            if let Ok(mut g) = app.state::<AppState>().move_item.lock() {
+                *g = Some(move_item.clone());
             }
-
-            let sep1 = PredefinedMenuItem::separator(app)?;
-            let sep2 = PredefinedMenuItem::separator(app)?;
-            let sep3 = PredefinedMenuItem::separator(app)?;
 
             let menu = Menu::with_items(
                 app,
-                &[
-                    &sub_char,
-                    &sub_variant,
-                    &sub_cam,
-                    &sub_sfx,
-                    &sub_fps,
-                    &sub_lang,
-                    &sep1,
-                    &toggle_hud,
-                    &move_item,
-                    &all_desktops_item,
-                    &ambient_rim_item,
-                    &audio_reactive_item,
-                    &reset_pos,
-                    &sep2,
-                    &autostart_item,
-                    &sub_hooks,
-                    &update_item,
-                    &sep3,
-                    &quit,
-                ],
+                &[&toggle_hud, &move_item, &reset_pos, &sep, &quit],
             )?;
 
             let tray_icon = Image::new(include_bytes!("../icons/tray_32x32.rgba"), 32, 32);
@@ -1557,53 +1496,7 @@ pub fn run() {
                     }
                 })
                 .on_menu_event(|app, event| {
-                    let id = event.id.as_ref();
-                    if let Some(char_id) = id.strip_prefix("char:") {
-                        let clean = sanitize_char_id(char_id);
-                        update_persisted_settings(&app.state::<AppState>(), |s| s.character = clean.clone());
-                        sync_tray_variant_submenu(app, &skins::discover_skins("skin://"));
-                        emit_tray_cmd(app, json!({"type": "character", "value": clean}));
-                        return;
-                    }
-                    if let Some(var_id) = id.strip_prefix("var:") {
-                        emit_tray_cmd(app, json!({"type": "variant", "value": var_id}));
-                        return;
-                    }
-                    match id {
-                        "skins_reload" => {
-                            let found = refresh_external_skins(app, None);
-                            let is_ko = app.state::<AppState>().lang_ko.load(Ordering::Relaxed);
-                            let text = if is_ko {
-                                format!("스킨 {}개 감지됨", found.len())
-                            } else {
-                                format!("{} skin(s) detected", found.len())
-                            };
-                            emit_tray_cmd(app, json!({ "type": "notify", "text": text }));
-                        }
-                        "skins_open" => {
-                            let _ = open_skins_folder();
-                        }
-                        "lang_en" => {
-                            let st = app.state::<AppState>();
-                            st.lang_ko.store(false, Ordering::Relaxed);
-                            update_persisted_settings(&st, |s| s.lang = "en".to_string());
-                            emit_tray_cmd(app, json!({"type": "lang", "value": "en"}));
-                        }
-                        "lang_ko" => {
-                            let st = app.state::<AppState>();
-                            st.lang_ko.store(true, Ordering::Relaxed);
-                            update_persisted_settings(&st, |s| s.lang = "ko".to_string());
-                            emit_tray_cmd(app, json!({"type": "lang", "value": "ko"}));
-                        }
-                        "cam_full" => emit_tray_cmd(app, json!({"type": "camera", "value": "full"})),
-                        "cam_upper" => emit_tray_cmd(app, json!({"type": "camera", "value": "upper"})),
-                        "cam_face" => emit_tray_cmd(app, json!({"type": "camera", "value": "face"})),
-                        "sfx_mute" => emit_tray_cmd(app, json!({"type": "sfx", "value": "mute"})),
-                        "sfx_alerts" => emit_tray_cmd(app, json!({"type": "sfx", "value": "alerts"})),
-                        "sfx_all" => emit_tray_cmd(app, json!({"type": "sfx", "value": "all"})),
-                        "fps_30" => emit_tray_cmd(app, json!({"type": "fps", "value": 30})),
-                        "fps_60" => emit_tray_cmd(app, json!({"type": "fps", "value": 60})),
-                        "fps_120" => emit_tray_cmd(app, json!({"type": "fps", "value": 120})),
+                    match event.id.as_ref() {
                         "toggle_hud" => emit_tray_cmd(app, json!({"type": "toggle_hud"})),
                         "toggle_move" => {
                             let st = app.state::<AppState>();
@@ -1621,60 +1514,6 @@ pub fn run() {
                             }
                             emit_tray_cmd(app, json!({"type": "move_unlocked", "value": next}));
                         }
-                        "toggle_all_desktops" => {
-                            let st = app.state::<AppState>();
-                            let next = !st.all_desktops.load(Ordering::Relaxed);
-                            st.all_desktops.store(next, Ordering::Relaxed);
-                            update_persisted_settings(&st, |s| s.all_desktops = next);
-                            if let Ok(g) = st.all_desktops_item.lock() {
-                                if let Some(item) = g.as_ref() {
-                                    let _ = item.set_checked(next);
-                                }
-                            }
-                            if let Some(win) = app.get_webview_window("main") {
-                                apply_all_desktops_setting(&win, next);
-                                if next {
-                                    st.window_visible.store(true, Ordering::Release);
-                                    st.rim_wake.notify();
-                                    st.audio_wake.notify();
-                                    let _ = win.emit("window:visibility", json!({ "visible": true }));
-                                }
-                            }
-                            let is_ko = st.lang_ko.load(Ordering::Relaxed);
-                            let msg = match (is_ko, next) {
-                                (true, true) => "모든 가상 데스크톱에 표시하도록 설정했습니다.",
-                                (true, false) => "현재 가상 데스크톱에만 표시하도록 설정했습니다.",
-                                (false, true) => "Now visible on all virtual desktops.",
-                                (false, false) => "Confined to the current virtual desktop.",
-                            };
-                            emit_tray_cmd(app, json!({"type": "notify", "text": msg}));
-                        }
-                        "toggle_ambient_rim" => {
-                            let st = app.state::<AppState>();
-                            let next = !st.ambient_rim_enabled.load(Ordering::Acquire);
-                            st.ambient_rim_enabled.store(next, Ordering::Release);
-                            st.rim_wake.notify();
-                            update_persisted_settings(&st, |s| s.ambient_rim = next);
-                            if let Ok(g) = st.ambient_rim_item.lock() {
-                                if let Some(item) = g.as_ref() {
-                                    let _ = item.set_checked(next);
-                                }
-                            }
-                            emit_tray_cmd(app, json!({"type": "ambient_rim", "value": next}));
-                        }
-                        "toggle_audio_reactive" => {
-                            let st = app.state::<AppState>();
-                            let next = !st.audio_reactive_enabled.load(Ordering::Acquire);
-                            st.audio_reactive_enabled.store(next, Ordering::Release);
-                            st.audio_wake.notify();
-                            update_persisted_settings(&st, |s| s.audio_reactive = next);
-                            if let Ok(g) = st.audio_reactive_item.lock() {
-                                if let Some(item) = g.as_ref() {
-                                    let _ = item.set_checked(next);
-                                }
-                            }
-                            emit_tray_cmd(app, json!({"type": "audio_reactive", "value": next}));
-                        }
                         "reset_pos" => {
                             if let Some(win) = app.get_webview_window("main") {
                                 let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
@@ -1685,148 +1524,6 @@ pub fn run() {
                                     (540.0 * scale).round() as i32,
                                 );
                                 emit_tray_cmd(app, json!({"type": "reset_window_size"}));
-                            }
-                        }
-                        "toggle_autostart" => {
-                            let next = !is_autostart_enabled();
-                            let is_ko = app.state::<AppState>().lang_ko.load(Ordering::Relaxed);
-                            let msg = match set_autostart_enabled(next) {
-                                Ok(_) => match (is_ko, next) {
-                                    (true, true) => "Windows 시작 시 자동 실행을 켰습니다.".to_string(),
-                                    (true, false) => "Windows 시작 시 자동 실행을 껐습니다.".to_string(),
-                                    (false, true) => "Enabled Start with Windows.".to_string(),
-                                    (false, false) => "Disabled Start with Windows.".to_string(),
-                                },
-                                Err(e) => if is_ko {
-                                    format!("자동 실행 설정 실패: {e}")
-                                } else {
-                                    format!("Autostart update failed: {e}")
-                                },
-                            };
-                            let st = app.state::<AppState>();
-                            if let Ok(g) = st.autostart_item.lock() {
-                                if let Some(item) = g.as_ref() {
-                                    let _ = item.set_checked(is_autostart_enabled());
-                                }
-                            }
-                            emit_tray_cmd(app, json!({"type": "notify", "text": msg}));
-                        }
-                        "toggle_hook" => {
-                            let installed = hook::is_global_hook_installed();
-                            let is_ko = app.state::<AppState>().lang_ko.load(Ordering::Relaxed);
-                            let res = if installed {
-                                hook::uninstall_global_hook()
-                            } else {
-                                hook::install_global_hook()
-                            };
-                            let msg = match res {
-                                Ok(m) => {
-                                    if is_ko {
-                                        m
-                                    } else if installed {
-                                        "Removed Antigravity global hook.".to_string()
-                                    } else {
-                                        "Installed Antigravity global hook (~/.gemini/config/hooks.json).".to_string()
-                                    }
-                                }
-                                Err(e) => if is_ko {
-                                    format!("훅 설정 실패: {e}")
-                                } else {
-                                    format!("Hook setup failed: {e}")
-                                },
-                            };
-                            let st = app.state::<AppState>();
-                            if let Ok(g) = st.hook_item.lock() {
-                                if let Some(item) = g.as_ref() {
-                                    let _ = item.set_checked(hook::is_global_hook_installed());
-                                }
-                            }
-                            emit_tray_cmd(app, json!({"type": "notify", "text": msg}));
-                        }
-                        "toggle_codex_hook" => {
-                            let installed = hook::is_codex_hook_installed();
-                            let is_ko = app.state::<AppState>().lang_ko.load(Ordering::Relaxed);
-                            let res = if installed {
-                                hook::uninstall_codex_hook()
-                            } else {
-                                hook::install_codex_hook()
-                            };
-                            let msg = match res {
-                                Ok(m) => {
-                                    if is_ko {
-                                        m
-                                    } else if installed {
-                                        "Removed Codex global hook.".to_string()
-                                    } else {
-                                        "Installed Codex global hook (~/.codex/hooks.json).".to_string()
-                                    }
-                                }
-                                Err(e) => if is_ko {
-                                    format!("Codex 훅 설정 실패: {e}")
-                                } else {
-                                    format!("Codex hook setup failed: {e}")
-                                },
-                            };
-                            let st = app.state::<AppState>();
-                            if let Ok(g) = st.codex_hook_item.lock() {
-                                if let Some(item) = g.as_ref() {
-                                    let _ = item.set_checked(hook::is_codex_hook_installed());
-                                }
-                            }
-                            emit_tray_cmd(app, json!({"type": "notify", "text": msg}));
-                        }
-                        "check_updates" => {
-                            let cached_url = app
-                                .state::<AppState>()
-                                .latest_update
-                                .lock()
-                                .ok()
-                                .and_then(|g| {
-                                    g.as_ref()
-                                        .filter(|r| r.status == "available")
-                                        .map(|r| r.release_url.clone())
-                                });
-                            if let Some(url) = cached_url {
-                                let _ = updater::open_release_url(Some(&url));
-                            } else {
-                                let handle = app.clone();
-                                tauri::async_runtime::spawn(async move {
-                                    let res = tokio::task::spawn_blocking(
-                                        updater::check_latest_release,
-                                    )
-                                    .await
-                                    .unwrap_or_else(|_| updater::UpdateCheckResult {
-                                        status: "error".to_string(),
-                                        current_version: updater::current_app_version(),
-                                        latest_version: None,
-                                        release_url: updater::RELEASES_LATEST_URL.to_string(),
-                                    });
-                                    record_and_broadcast_update(&handle, &res, true);
-                                    if res.status != "available" {
-                                        let is_ko = handle
-                                            .state::<AppState>()
-                                            .lang_ko
-                                            .load(Ordering::Relaxed);
-                                        let text = match (is_ko, res.status.as_str()) {
-                                            (true, "up_to_date") => format!(
-                                                "현재 최신 버전(v{})을 사용 중입니다.",
-                                                res.current_version
-                                            ),
-                                            (false, "up_to_date") => format!(
-                                                "You are on the latest version (v{}).",
-                                                res.current_version
-                                            ),
-                                            (true, _) => {
-                                                "업데이트를 확인하지 못했습니다.".to_string()
-                                            }
-                                            (false, _) => "Could not check for updates.".to_string(),
-                                        };
-                                        emit_tray_cmd(
-                                            &handle,
-                                            json!({ "type": "notify", "text": text }),
-                                        );
-                                    }
-                                });
                             }
                         }
                         "quit" => {
@@ -1942,6 +1639,23 @@ mod tests {
         wake.notify();
         worker.join().expect("worker should exit cleanly");
         assert_eq!(cycles.load(Ordering::SeqCst), 60);
+    }
+
+    #[test]
+    fn parse_autostart_exe_path_handles_quoted_and_unquoted_values() {
+        assert_eq!(
+            parse_autostart_exe_path(r#""C:\Program Files\Agent Companion\Agent-Companion.exe""#),
+            Some(r"C:\Program Files\Agent Companion\Agent-Companion.exe")
+        );
+        assert_eq!(
+            parse_autostart_exe_path(r#""D:\Apps\Agent-Companion.exe" --minimized"#),
+            Some(r"D:\Apps\Agent-Companion.exe")
+        );
+        assert_eq!(
+            parse_autostart_exe_path(r"D:\Apps\Agent-Companion.exe"),
+            Some(r"D:\Apps\Agent-Companion.exe")
+        );
+        assert_eq!(parse_autostart_exe_path("   "), None);
     }
 
     #[test]

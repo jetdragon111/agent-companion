@@ -1,7 +1,7 @@
 # Credits & Licensing
 
 ## License Split
-- **Source code** (`viewer/`, `src-tauri/src/`, `native/`, `bridge/`, `scripts/`, workflows): [MIT License](LICENSE)
+- **Source code** (`viewer/`, `src-tauri/src/`, `bridge/`, `scripts/`, workflows): [MIT License](LICENSE)
 - **Character artwork & icons** (`assets/`, `src-tauri/icons/`): [CC BY-NC-SA 4.0](LICENSE-ASSETS)
 - **Bundled webfont** (`viewer/fonts/Pretendard-*.subset.woff2`): [SIL Open Font License 1.1](https://scripts.sil.org/OFL) (Copyright (c) 2021 Kil Hyung-jin, with Reserved Font Name Pretendard, [`orioncactus/pretendard`](https://github.com/orioncactus/pretendard))
 
