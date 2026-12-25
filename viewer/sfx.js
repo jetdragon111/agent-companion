@@ -17,6 +17,14 @@ const ALERT_EVENTS = new Set([
   "touch_muscle",
   "touch_tail",
   "touch_startle",
+  "dmg_hammer",
+  "dmg_guard",
+  "dmg_laser",
+  "dmg_railgun",
+  "dmg_shock",
+  "dmg_breach",
+  "dmg_fault",
+  "dmg_repair",
 ]);
 
 export class MechaSharkSFX {
@@ -222,6 +230,30 @@ export class MechaSharkSFX {
       case "touch_startle":
         this._playStartle(now);
         break;
+      case "dmg_hammer":
+        this._playDmgHammer(now, meta);
+        break;
+      case "dmg_guard":
+        this._playDmgGuard(now);
+        break;
+      case "dmg_laser":
+        this._playDmgLaser(now);
+        break;
+      case "dmg_railgun":
+        this._playDmgRailgun(now);
+        break;
+      case "dmg_shock":
+        this._playDmgShock(now);
+        break;
+      case "dmg_breach":
+        this._playDmgBreach(now);
+        break;
+      case "dmg_fault":
+        this._playDmgFault(now);
+        break;
+      case "dmg_repair":
+        this._playDmgRepair(now);
+        break;
       default:
         break;
     }
@@ -382,5 +414,67 @@ export class MechaSharkSFX {
     this._tone(now, 0.07, 460, 860, "triangle", 0.22, 0.004);
     this._tone(now + 0.06, 0.11, 310, 220, "sawtooth", 0.11, 0.005);
     this._noise(now + 0.01, 0.08, "bandpass", 2200, 1100, 2.0, 0.15);
+  }
+
+  _playDmgHammer(now, meta = {}) {
+    const j = 0.92 + Math.random() * 0.16;
+    // Heavy kinetic alloy slam + metallic plate ring
+    this._tone(now, 0.16, 138 * j, 46 * j, "triangle", 0.34, 0.002);
+    this._tone(now, 0.14, 480 * j, 310 * j, "sine", 0.16, 0.002);
+    this._tone(now + 0.006, 0.18, 1120 * j, 960 * j, "sine", meta.breach ? 0.12 : 0.08, 0.002);
+    this._noise(now, 0.085, "bandpass", 1550 * j, 620 * j, 1.7, 0.28, 0.002);
+  }
+
+  _playDmgGuard(now) {
+    const j = 0.95 + Math.random() * 0.10;
+    // Crisp titanium forearm shield deflection clang
+    this._tone(now, 0.24, 920 * j, 810 * j, "triangle", 0.22, 0.002);
+    this._tone(now, 0.22, 1680 * j, 1520 * j, "sine", 0.13, 0.002);
+    this._tone(now, 0.09, 260 * j, 140 * j, "sine", 0.18, 0.002);
+    this._noise(now, 0.06, "highpass", 2400 * j, 1800 * j, 1.5, 0.20, 0.002);
+  }
+
+  _playDmgLaser(now) {
+    const j = 0.90 + Math.random() * 0.20;
+    // Focused plasma / laser cutting sizzle
+    this._noise(now, 0.11, "bandpass", 3400 * j, 2200 * j, 2.6, 0.18, 0.005);
+    this._tone(now, 0.10, 620 * j, 540 * j, "sawtooth", 0.055, 0.006);
+  }
+
+  _playDmgRailgun(now) {
+    const j = 0.94 + Math.random() * 0.12;
+    // High-velocity electromagnetic crack + piercing metallic snap
+    this._noise(now, 0.095, "highpass", 1900 * j, 750 * j, 1.1, 0.34, 0.001);
+    this._tone(now, 0.12, 1480 * j, 210 * j, "sawtooth", 0.18, 0.001);
+    this._tone(now, 0.17, 170 * j, 52 * j, "triangle", 0.30, 0.002);
+  }
+
+  _playDmgShock(now) {
+    const j = 0.90 + Math.random() * 0.20;
+    // Crackling high-voltage arc discharge
+    this._noise(now, 0.14, "bandpass", 3100 * j, 1200 * j, 2.4, 0.24, 0.003);
+    this._tone(now, 0.15, 118 * j, 96 * j, "sawtooth", 0.14, 0.004);
+    this._tone(now + 0.03, 0.10, 236 * j, 188 * j, "square", 0.06, 0.004);
+  }
+
+  _playDmgBreach(now) {
+    // Shearing armor-plate fracture crunch
+    this._noise(now, 0.13, "bandpass", 2100, 680, 1.6, 0.24, 0.003);
+    this._tone(now + 0.02, 0.14, 720, 340, "triangle", 0.13, 0.003);
+  }
+
+  _playDmgFault(now) {
+    // Short-circuit spark + dropping servo power-down whine
+    this._noise(now, 0.11, "highpass", 2900, 1400, 2.0, 0.19, 0.003);
+    this._tone(now + 0.02, 0.24, 520, 140, "sawtooth", 0.11, 0.008);
+  }
+
+  _playDmgRepair(now) {
+    // Clean ascending diagnostic chime + pneumatic seal lock
+    [440, 587.33, 880].forEach((f, idx) => {
+      const t = now + idx * 0.055;
+      this._tone(t, 0.20, f, f * 1.01, "triangle", 0.16, 0.008);
+    });
+    this._noise(now + 0.09, 0.12, "highpass", 2600, 4800, 1.4, 0.07, 0.006);
   }
 }

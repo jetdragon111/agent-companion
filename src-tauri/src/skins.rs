@@ -29,6 +29,15 @@ const VALID_LAYERS: &[&str] = &[
     "brow_r",
 ];
 
+fn parse_internal_stem(stem: &str) -> Option<&str> {
+    let base = stem.strip_suffix("_internal")?;
+    if VALID_LAYERS.contains(&base) {
+        Some(base)
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ExternalSkin {
     pub id: String,
@@ -37,6 +46,9 @@ pub struct ExternalSkin {
     pub character: String,
     /// Map of layer_id -> URL (`skin://<id>/<layer>.png?v=<ts>` for Tauri IPC or `http://...` for HTTP)
     pub layers: BTreeMap<String, String>,
+    /// Optional map of layer_id -> internal anatomy URL (`<layer>_internal.(webp|png)`)
+    #[serde(default, rename = "internalLayers")]
+    pub internal_layers: BTreeMap<String, String>,
 }
 
 pub fn user_skins_dir() -> Option<PathBuf> {
@@ -141,6 +153,7 @@ fn normalized_skin_ext(path: &Path) -> Option<&'static str> {
 
 fn scan_skin_folder(id: &str, folder: &Path, url_prefix: &str) -> Option<ExternalSkin> {
     let mut layers = BTreeMap::new();
+    let mut internal_layers = BTreeMap::new();
     let entries = fs::read_dir(folder).ok()?;
     let mut found_files: Vec<(PathBuf, fs::Metadata, &'static str)> = Vec::new();
     for entry in entries.flatten() {
@@ -166,9 +179,15 @@ fn scan_skin_folder(id: &str, folder: &Path, url_prefix: &str) -> Option<Externa
             if ext == "webp" || !layers.contains_key(stem) {
                 layers.insert(stem.to_string(), url);
             }
+        } else if let Some(base_layer) = parse_internal_stem(stem) {
+            let ver = mtime_tag(&meta);
+            let url = format_layer_url(url_prefix, id, stem, ext, &ver);
+            if ext == "webp" || !internal_layers.contains_key(base_layer) {
+                internal_layers.insert(base_layer.to_string(), url);
+            }
         }
     }
-    if layers.is_empty() {
+    if layers.is_empty() && internal_layers.is_empty() {
         return None;
     }
 
@@ -197,6 +216,7 @@ fn scan_skin_folder(id: &str, folder: &Path, url_prefix: &str) -> Option<Externa
         label,
         character,
         layers,
+        internal_layers,
     })
 }
 
@@ -261,6 +281,7 @@ pub fn discover_skins(url_prefix: &str) -> Vec<ExternalSkin> {
                 label: stem.to_string(),
                 character: "mecha_shark".to_string(),
                 layers,
+                internal_layers: BTreeMap::new(),
             });
         }
     }
@@ -284,6 +305,12 @@ pub fn fingerprint_from_skins(list: &[ExternalSkin], active: Option<&str>) -> St
         out.push_str(&s.label);
         for (k, v) in &s.layers {
             out.push(',');
+            out.push_str(k);
+            out.push('=');
+            out.push_str(v);
+        }
+        for (k, v) in &s.internal_layers {
+            out.push_str(",int:");
             out.push_str(k);
             out.push('=');
             out.push_str(v);
@@ -321,7 +348,7 @@ pub fn resolve_skin_png(skin_id: &str, filename: &str) -> Option<PathBuf> {
     } else {
         return None;
     };
-    if !VALID_LAYERS.contains(&layer_stem) {
+    if !VALID_LAYERS.contains(&layer_stem) && parse_internal_stem(layer_stem).is_none() {
         return None;
     }
 
@@ -351,4 +378,19 @@ pub fn resolve_skin_png(skin_id: &str, filename: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_valid_internal_layer_stems() {
+        assert_eq!(parse_internal_stem("torso_base_internal"), Some("torso_base"));
+        assert_eq!(parse_internal_stem("legs_base_internal"), Some("legs_base"));
+        assert_eq!(parse_internal_stem("tail_back_internal"), Some("tail_back"));
+        assert_eq!(parse_internal_stem("torso_base"), None);
+        assert_eq!(parse_internal_stem("unknown_layer_internal"), None);
+        assert_eq!(parse_internal_stem("../torso_base_internal"), None);
+    }
 }

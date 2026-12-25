@@ -24,6 +24,8 @@ docs/internal/
 video_for_readme/
 scripts/dev_ops.ps1
 scripts/prepare_assets.py
+scripts/prepare_guard_assets.py
+scripts/prepare_internal_assets.py
 scripts/prepare_quasar_assets.py
 
 # Tauri v2 / Node build outputs & external skin packs

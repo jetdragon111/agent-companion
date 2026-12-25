@@ -288,6 +288,10 @@ uniform float uRimIntensity;      // 0..1 effective rim strength (scaled per lay
 uniform float uRimRadius;         // Per-layer rim feather radius in canonical px (tighter on face, wider on body)
 uniform sampler2D uRimMaskTex;    // Pre-baked 1/4-res R8 static ambient rim mask
 uniform int   uUseRimMask;
+uniform int   uUseDamage;         // 1 when destruction damage mask is active on this layer
+uniform sampler2D uDamageTex;     // RGBA8: R=breach, G=cracks, B=scorch, A=live molten heat glow
+uniform int   uHasInternalTex;    // 1 when Phase D2 per-layer internal illustration is bound
+uniform sampler2D uInternalTex;   // Optional pixel-aligned internal anatomy texture
 
 out vec4 outColor;
 
@@ -421,6 +425,75 @@ void main() {
     float notMouth = smoothstep(uBlushMouthFadeY.x, uBlushMouthFadeY.y, vLocalPos.y);
     float blushAmt = cheekField * plateMask * notMouth * clamp(uBlush, 0.0, 1.0) * 0.50;
     rgb = mix(rgb, vec3(1.0, 0.32, 0.46), blushAmt);
+  }
+
+  if (uUseDamage == 1 && uIsBloom == 0) {
+    vec4 dmg = texture(uDamageTex, vTexCoord);
+    float breach = dmg.r;
+    float crack = dmg.g;
+    float scorch = dmg.b;
+    float heat = dmg.a;
+
+    if (scorch > 0.01) {
+      rgb = mix(rgb, rgb * vec3(0.20, 0.19, 0.21), clamp(scorch * 0.78, 0.0, 0.78));
+    }
+    if (crack > 0.02) {
+      float cEdge = smoothstep(0.08, 0.44, crack) * (1.0 - smoothstep(0.44, 0.85, crack));
+      float cCore = smoothstep(0.30, 0.78, crack);
+      rgb = mix(rgb, rgb * 1.28 + vec3(0.09, 0.10, 0.12), cEdge * 0.65);
+      rgb = mix(rgb, vec3(0.04, 0.05, 0.07), cCore * 0.88);
+    }
+    if (breach > 0.04) {
+      vec2 bOff = uTexelSize * 6.0;
+      float bTL = texture(uDamageTex, vTexCoord - bOff).r;
+      float bBR = texture(uDamageTex, vTexCoord + bOff).r;
+      float outerLip = smoothstep(0.06, 0.46, breach) * (1.0 - smoothstep(0.46, 0.76, breach));
+      float innerHole = smoothstep(0.46, 0.64, breach);
+
+      vec3 innerRgb;
+      float innerAlpha = 1.0;
+      if (uHasInternalTex == 1) {
+        vec4 iTex = texture(uInternalTex, vTexCoord);
+        innerAlpha = iTex.a;
+        innerRgb = iTex.rgb;
+      } else {
+        // High-res recessed carbon myofibril weave + matte gunmetal struts + copper conduit hint
+        vec2 p = vLocalPos;
+        float fiberWave = sin(p.x * 0.22 + sin(p.y * 0.06) * 2.2) * 0.5 + 0.5;
+        float crossStrut = smoothstep(0.82, 0.96, abs(sin(p.y * 0.095 + p.x * 0.02)));
+        float ribFin = smoothstep(0.76, 0.94, abs(sin(p.x * 0.14 - p.y * 0.03)));
+        float pipeMask = smoothstep(0.92, 0.98, abs(sin((p.x + p.y) * 0.045)));
+        vec3 fiberCol = mix(vec3(0.10, 0.11, 0.13), vec3(0.19, 0.21, 0.24), fiberWave);
+        innerRgb = mix(fiberCol, vec3(0.34, 0.38, 0.43), crossStrut * 0.65 + ribFin * 0.28);
+        innerRgb = mix(innerRgb, vec3(0.44, 0.30, 0.18), pipeMask * 0.38);
+      }
+
+      // Overhang drop shadow inside breach + sheared metallic thickness bevel on the lip
+      float shadowLip = clamp((1.0 - bTL) * 0.78 + (1.0 - breach) * 0.55, 0.0, 0.85);
+      innerRgb *= (1.0 - shadowLip * 0.68) * (1.0 - scorch * 0.32);
+      float bevelLight = clamp(0.45 + (bBR - bTL) * 0.85, 0.18, 1.0);
+      vec3 bevelCol = mix(vec3(0.26, 0.29, 0.34), vec3(0.80, 0.86, 0.92), bevelLight);
+
+      if (uHasInternalTex == 1) {
+        // True transparent cutout when exterior armor breaks away over hollow/recessed regions
+        // (e.g. tail_back rib gaps or outer pauldron/thigh armor margins beyond the inner frame)
+        float holeAlpha = mix(alpha, alpha * innerAlpha, innerHole);
+        float lipAlpha = max(holeAlpha, alpha * outerLip * 0.95);
+        float validInner = smoothstep(0.06, 0.28, innerAlpha);
+        vec3 safeInnerRgb = mix(bevelCol * 0.42, innerRgb, validInner);
+        rgb = mix(rgb, safeInnerRgb, innerHole);
+        rgb = mix(rgb, bevelCol, outerLip * 0.92);
+        alpha = lipAlpha;
+        if (alpha < 0.004) discard;
+      } else {
+        rgb = mix(rgb, innerRgb, innerHole);
+        rgb = mix(rgb, bevelCol, outerLip * 0.92);
+      }
+    }
+    if (heat > 0.01) {
+      vec3 hotCol = mix(vec3(0.96, 0.24, 0.04), vec3(1.0, 0.90, 0.54), smoothstep(0.35, 0.94, heat));
+      rgb = mix(rgb, hotCol, clamp(heat * 0.94, 0.0, 0.96));
+    }
   }
 
   if (uRimIntensity > 0.002 && uIsBloom == 0) {
@@ -753,6 +826,7 @@ export class WebGL2RigEngine {
     this.currentVariant = "default";
     this._layerAssetCache = new Map();
     this.layers = [];
+    this._renderLayers = [];
     this.layerMap = new Map();
     this.canvasWidth = 1752;
     this.canvasHeight = 2336;
@@ -816,7 +890,9 @@ export class WebGL2RigEngine {
     this._bakedTorsoSmooth = -1;
     this._bakeUnsupported = false;
     this._variantReqId = 0;
+    this._internalReqId = 0;
     this._torsoLayer = null;
+    this.destruction = null;
     this.contextLost = false;
     this.onContextRestored = null;
 
@@ -908,6 +984,10 @@ export class WebGL2RigEngine {
       rimRadius: gl.getUniformLocation(prog, "uRimRadius"),
       rimMaskTex: gl.getUniformLocation(prog, "uRimMaskTex"),
       useRimMask: gl.getUniformLocation(prog, "uUseRimMask"),
+      useDamage: gl.getUniformLocation(prog, "uUseDamage"),
+      damageTex: gl.getUniformLocation(prog, "uDamageTex"),
+      hasInternalTex: gl.getUniformLocation(prog, "uHasInternalTex"),
+      internalTex: gl.getUniformLocation(prog, "uInternalTex"),
     };
     this._staticUniformsDirty = true;
     this._bakeVao = gl.createVertexArray();
@@ -1271,8 +1351,12 @@ export class WebGL2RigEngine {
   }
 
   _disposeAllCharacterResources() {
+    this._internalReqId++;
     this._disposeBakedTorso();
     this._torsoLayer = null;
+    if (this.destruction && typeof this.destruction.disposeSurfaces === "function") {
+      this.destruction.disposeSurfaces();
+    }
     const disposedTextures = new Set();
     for (const asset of this._layerAssetCache.values()) {
       if (asset?.texture) disposedTextures.add(asset.texture);
@@ -1280,18 +1364,262 @@ export class WebGL2RigEngine {
     }
     this._layerAssetCache.clear();
     for (const layer of this.layers) {
-      if (layer?.texture && !disposedTextures.has(layer.texture)) {
+      if (layer?.baseInternalTexture) {
+        this.gl.deleteTexture(layer.baseInternalTexture);
+        layer.baseInternalTexture = null;
+      }
+      if (layer?.internalTexture) {
+        layer.internalTexture = null;
+      }
+      if (layer?.poseAssets) {
+        for (const pa of layer.poseAssets.values()) {
+          if (pa?.internalTexture) this.gl.deleteTexture(pa.internalTexture);
+          this._disposeAsset(pa);
+        }
+        layer.poseAssets.clear();
+      }
+      if (layer) {
+        layer.activeInternalFile = null;
+        layer.activePose = "normal";
+        layer.zOverride = null;
+      }
+      const baseTex = layer?.basePoseAsset?.texture || layer?.texture;
+      if (baseTex && !disposedTextures.has(baseTex)) {
+        const src = layer.basePoseAsset || layer;
         this._disposeAsset({
-          texture: layer.texture,
-          rimMaskTex: layer.rimMaskTex,
-          mesh: layer.mesh,
+          texture: src.texture,
+          rimMaskTex: src.rimMaskTex,
+          mesh: src.mesh,
         });
       }
     }
     this.layers = [];
+    this._renderLayers = [];
     this.layerMap.clear();
     this.evalOrder = [];
     if (this.vfx?.clear) this.vfx.clear();
+  }
+
+  _rebuildRenderOrder() {
+    this._renderLayers = [...this.layers].sort((a, b) => {
+      const za = a.zOverride !== null && a.zOverride !== undefined ? a.zOverride : a.def.z;
+      const zb = b.zOverride !== null && b.zOverride !== undefined ? b.zOverride : b.def.z;
+      return za - zb;
+    });
+  }
+
+  hasLayerPose(layerId, poseName) {
+    if (poseName === "normal") return true;
+    const layer = this.layerMap.get(layerId);
+    return Boolean(layer && layer.poseAssets && layer.poseAssets.has(poseName));
+  }
+
+  /**
+   * Instant zero-allocation swap between a layer's base (`"normal"`) asset and a pre-loaded
+   * alternate pose (e.g. `"guard_high"`, `"guard_middle"`, `"guard_low"`), updating Z-order
+   * so raised guard forearms render and hit-test cleanly in front of the head and chest.
+   */
+  setLayerPose(layerId, poseName = "normal") {
+    const layer = this.layerMap.get(layerId);
+    if (!layer) return false;
+    const targetPose = poseName && poseName !== "normal" && layer.poseAssets?.has(poseName)
+      ? poseName
+      : "normal";
+    if (layer.activePose === targetPose) return false;
+
+    const prevZ = layer.zOverride;
+    if (targetPose === "normal") {
+      const base = layer.basePoseAsset;
+      layer.texture = base.texture;
+      layer.rimMaskTex = base.rimMaskTex || null;
+      layer.hasMipmap = Boolean(base.hasMipmap);
+      layer.texRect = base.texRect;
+      layer.invTexW = 1.0 / (base.texRect ? base.texRect[2] : this.canvasWidth);
+      layer.invTexH = 1.0 / (base.texRect ? base.texRect[3] : this.canvasHeight);
+      layer.mesh = base.mesh;
+      layer.sampleMap = base.sampleMap;
+      layer.activeBbox = base.bbox || layer.def.bbox;
+      layer.internalTexture = layer.baseInternalTexture || null;
+      layer.activePose = "normal";
+      layer.zOverride = null;
+    } else {
+      const pa = layer.poseAssets.get(targetPose);
+      layer.texture = pa.texture;
+      layer.rimMaskTex = pa.rimMaskTex || null;
+      layer.hasMipmap = Boolean(pa.hasMipmap);
+      layer.texRect = pa.texRect;
+      layer.invTexW = 1.0 / (pa.texRect ? pa.texRect[2] : this.canvasWidth);
+      layer.invTexH = 1.0 / (pa.texRect ? pa.texRect[3] : this.canvasHeight);
+      layer.mesh = pa.mesh;
+      layer.sampleMap = pa.sampleMap;
+      layer.activeBbox = pa.bbox || layer.def.bbox;
+      layer.internalTexture = pa.internalTexture || null;
+      layer.activePose = targetPose;
+      layer.zOverride = typeof pa.zOverride === "number" ? pa.zOverride : 120;
+    }
+
+    if (prevZ !== layer.zOverride) {
+      this._rebuildRenderOrder();
+    }
+    return true;
+  }
+
+  _resolveInternalFileForLayer(layer, variantSpec) {
+    const extOverride = variantSpec?.internalLayers?.[layer.id];
+    if (typeof extOverride === "string" && extOverride.length > 0) {
+      return extOverride;
+    }
+    return typeof layer.def?.internalFile === "string" && layer.def.internalFile.length > 0
+      ? layer.def.internalFile
+      : null;
+  }
+
+  disposeInternalTextures() {
+    this._internalReqId++;
+    const gl = this.gl;
+    for (const layer of this.layers) {
+      if (!layer) continue;
+      if (layer.activePose !== "normal") {
+        this.setLayerPose(layer.id, "normal");
+      }
+      if (layer.baseInternalTexture) {
+        gl.deleteTexture(layer.baseInternalTexture);
+        layer.baseInternalTexture = null;
+      }
+      layer.internalTexture = null;
+      layer.activeInternalFile = null;
+      if (layer.poseAssets && layer.poseAssets.size > 0) {
+        for (const pa of layer.poseAssets.values()) {
+          if (pa?.internalTexture) gl.deleteTexture(pa.internalTexture);
+          this._disposeAsset(pa);
+        }
+        layer.poseAssets.clear();
+      }
+    }
+  }
+
+  /**
+   * Lazy-load per-layer Phase D2 internal anatomy textures & Phase D3 guard pose sprites
+   * ONLY while Destruction Mode is ON (0 MB extra VRAM when OFF).
+   */
+  async ensureInternalTexturesLoaded(forceReload = false) {
+    if (!this.destruction?.enabled || !this.manifest || this.layers.length === 0) return;
+    const reqId = ++this._internalReqId;
+    const spec = this.getVariants()[this.currentVariant] || {};
+
+    for (const layer of this.layers) {
+      if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
+      const targetFile = this._resolveInternalFileForLayer(layer, spec);
+      if (!targetFile) {
+        if (layer.baseInternalTexture) {
+          this.gl.deleteTexture(layer.baseInternalTexture);
+          layer.baseInternalTexture = null;
+        }
+        if (layer.activePose === "normal") layer.internalTexture = null;
+        layer.activeInternalFile = null;
+      } else if (forceReload || !layer.baseInternalTexture || layer.activeInternalFile !== targetFile) {
+        const isDirectUrl =
+          targetFile.startsWith("/") ||
+          targetFile.startsWith("http://") ||
+          targetFile.startsWith("https://") ||
+          targetFile.startsWith("skin://") ||
+          targetFile.startsWith("data:") ||
+          targetFile.startsWith("blob:");
+        const url = isDirectUrl ? targetFile : this.assetsBaseUrl + targetFile;
+        const desiredRect = layer.basePoseAsset?.texRect || layer.texRect || this._computeDesiredCropRect(layer.def);
+        try {
+          const decoded = await this._loadImageSource(url, desiredRect);
+          try {
+            if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
+            const tex = this._createTexture(decoded.source, true);
+            if (layer.baseInternalTexture) {
+              this.gl.deleteTexture(layer.baseInternalTexture);
+            }
+            layer.baseInternalTexture = tex;
+            layer.activeInternalFile = targetFile;
+            if (layer.activePose === "normal") {
+              layer.internalTexture = tex;
+            }
+          } finally {
+            if (decoded.close) decoded.close();
+          }
+        } catch (err) {
+          console.warn("[Engine] Optional internal layer '%s' failed to load:", layer.id, err);
+        }
+      }
+
+      // Lazy-load optional alternate guard poses (`guard_high`, `guard_middle`, `guard_low`)
+      const posesDef = layer.def?.poses;
+      if (posesDef && typeof posesDef === "object") {
+        for (const [poseName, poseSpec] of Object.entries(posesDef)) {
+          if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
+          if (!poseSpec?.file) continue;
+          if (!forceReload && layer.poseAssets.has(poseName)) continue;
+          const relFile = poseSpec.file;
+          const isDirectUrl =
+            relFile.startsWith("/") ||
+            relFile.startsWith("http://") ||
+            relFile.startsWith("https://") ||
+            relFile.startsWith("skin://") ||
+            relFile.startsWith("data:") ||
+            relFile.startsWith("blob:");
+          const url = isDirectUrl ? relFile : this.assetsBaseUrl + relFile;
+          const poseDefProxy = {
+            ...layer.def,
+            bbox: poseSpec.bbox || layer.def.bbox,
+            cropRect: poseSpec.cropRect || null,
+          };
+          const desiredRect = this._computeDesiredCropRect(poseDefProxy);
+          try {
+            const decoded = await this._loadImageSource(url, desiredRect);
+            try {
+              if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
+              const { source, texRect } = decoded;
+              const texture = this._createTexture(source, true);
+              const rimMeta = this._layerRimMeta(layer.def);
+              const rimMaskTex = rimMeta.canHaveRim
+                ? this._bakeLayerRimMask(texture, texRect, rimMeta.rimRadius)
+                : null;
+              const sampleMap = this._buildLayerSampleMap(source, texRect, Boolean(layer.def.mesh?.softMuscle));
+              const mesh = this._createGridMesh(
+                poseDefProxy.bbox,
+                layer.def.mesh?.cols || 6,
+                layer.def.mesh?.rows || 10,
+                layer.def.mesh?.softMuscle ? sampleMap : null,
+                layer.id,
+                texRect
+              );
+              const oldPa = layer.poseAssets.get(poseName);
+              layer.poseAssets.set(poseName, {
+                file: relFile,
+                texture,
+                rimMaskTex,
+                hasMipmap: true,
+                sampleMap,
+                mesh,
+                texRect,
+                bbox: poseDefProxy.bbox,
+                zOverride: typeof poseSpec.zOverride === "number" ? poseSpec.zOverride : 120,
+                internalTexture: null,
+              });
+              if (oldPa) {
+                if (oldPa.internalTexture) this.gl.deleteTexture(oldPa.internalTexture);
+                this._disposeAsset(oldPa);
+              }
+            } finally {
+              if (decoded.close) decoded.close();
+            }
+          } catch (err) {
+            console.warn("[Engine] Optional guard pose '%s:%s' failed to load:", layer.id, poseName, err);
+          }
+        }
+      }
+    }
+    this._releaseScratchCanvas();
+  }
+
+  setDestructionController(ctrl) {
+    this.destruction = ctrl || null;
   }
 
   async loadManifest(manifestUrl, assetsBaseUrl = "../assets/") {
@@ -1413,6 +1741,9 @@ export class WebGL2RigEngine {
         patternBounds: def.mesh?.softMuscle && this.features.suitFinish ? this._computeLayerPatternBounds(def) : null,
         activeFile: asset.file,
         texture: asset.texture,
+        internalTexture: null,
+        baseInternalTexture: null,
+        activeInternalFile: null,
         rimMaskTex: asset.rimMaskTex || null,
         hasMipmap: Boolean(asset.hasMipmap),
         texRect: tRect,
@@ -1420,6 +1751,20 @@ export class WebGL2RigEngine {
         invTexH: 1.0 / (tRect ? tRect[3] : this.canvasHeight),
         mesh: asset.mesh,
         sampleMap: asset.sampleMap,
+        activeBbox: def.bbox,
+        activePose: "normal",
+        zOverride: null,
+        poseAssets: new Map(),
+        basePoseAsset: {
+          file: asset.file,
+          texture: asset.texture,
+          rimMaskTex: asset.rimMaskTex || null,
+          hasMipmap: Boolean(asset.hasMipmap),
+          texRect: tRect,
+          mesh: asset.mesh,
+          sampleMap: asset.sampleMap,
+          bbox: def.bbox,
+        },
         // Dynamic pose written each frame by RigController
         pose: {
           tx: 0,
@@ -1446,6 +1791,7 @@ export class WebGL2RigEngine {
     this._releaseScratchCanvas();
 
     this.layers = loadedLayers;
+    this._rebuildRenderOrder();
     this.layerMap.clear();
     for (const layer of this.layers) {
       this.layerMap.set(layer.id, layer);
@@ -1458,6 +1804,12 @@ export class WebGL2RigEngine {
 
     // Topological hierarchy order for world matrix evaluation
     this.evalOrder = this._buildEvalOrder();
+    if (this.destruction && typeof this.destruction.onCharacterLoaded === "function") {
+      this.destruction.onCharacterLoaded();
+    }
+    if (this.destruction?.enabled) {
+      this.ensureInternalTexturesLoaded();
+    }
     return this.manifest;
   }
 
@@ -1494,10 +1846,11 @@ export class WebGL2RigEngine {
   setExternalVariants(externalList = []) {
     const next = {};
     for (const skin of externalList) {
-      if (!skin || !skin.id || !skin.layers) continue;
+      if (!skin || !skin.id || (!skin.layers && !skin.internalLayers)) continue;
       next[skin.id] = {
         label: skin.label || skin.id,
-        layers: skin.layers,
+        layers: skin.layers || {},
+        internalLayers: skin.internalLayers || {},
         external: true,
       };
     }
@@ -1540,6 +1893,9 @@ export class WebGL2RigEngine {
 
     if (jobs.length === 0) {
       this.currentVariant = variantId;
+      if (this.destruction?.enabled) {
+        await this.ensureInternalTexturesLoaded(forceReload);
+      }
       return { ok: true, variant: variantId };
     }
 
@@ -1571,20 +1927,33 @@ export class WebGL2RigEngine {
       }
       this._releaseScratchCanvas();
       jobs.forEach(({ layer }, idx) => {
-        const prevTex = layer.texture;
-        const prevRimMask = layer.rimMaskTex;
-        const prevMesh = layer.mesh;
+        const prevBase = layer.basePoseAsset || layer;
+        const prevTex = prevBase.texture;
+        const prevRimMask = prevBase.rimMaskTex;
+        const prevMesh = prevBase.mesh;
         const prevKey = `${layer.id}::${layer.activeFile}`;
         const asset = assets[idx];
         layer.activeFile = asset.file;
-        layer.texture = asset.texture;
-        layer.rimMaskTex = asset.rimMaskTex || null;
-        layer.hasMipmap = Boolean(asset.hasMipmap);
-        layer.texRect = asset.texRect;
-        layer.invTexW = 1.0 / (asset.texRect ? asset.texRect[2] : this.canvasWidth);
-        layer.invTexH = 1.0 / (asset.texRect ? asset.texRect[3] : this.canvasHeight);
-        layer.sampleMap = asset.sampleMap;
-        layer.mesh = asset.mesh;
+        layer.basePoseAsset = {
+          file: asset.file,
+          texture: asset.texture,
+          rimMaskTex: asset.rimMaskTex || null,
+          hasMipmap: Boolean(asset.hasMipmap),
+          texRect: asset.texRect,
+          mesh: asset.mesh,
+          sampleMap: asset.sampleMap,
+          bbox: layer.def.bbox,
+        };
+        if (layer.activePose === "normal") {
+          layer.texture = asset.texture;
+          layer.rimMaskTex = asset.rimMaskTex || null;
+          layer.hasMipmap = Boolean(asset.hasMipmap);
+          layer.texRect = asset.texRect;
+          layer.invTexW = 1.0 / (asset.texRect ? asset.texRect[2] : this.canvasWidth);
+          layer.invTexH = 1.0 / (asset.texRect ? asset.texRect[3] : this.canvasHeight);
+          layer.sampleMap = asset.sampleMap;
+          layer.mesh = asset.mesh;
+        }
         const cachedPrev = this._layerAssetCache.get(prevKey);
         if (prevTex !== asset.texture && cachedPrev?.texture !== prevTex) {
           this._disposeAsset({ texture: prevTex, rimMaskTex: prevRimMask, mesh: prevMesh });
@@ -1602,6 +1971,9 @@ export class WebGL2RigEngine {
         }
       }
       this.currentVariant = variantId;
+      if (this.destruction?.enabled) {
+        await this.ensureInternalTexturesLoaded(forceReload);
+      }
       return { ok: true, variant: variantId };
     } catch (err) {
       const boundTextures = new Set(this.layers.map((l) => l.texture));
@@ -2108,8 +2480,9 @@ export class WebGL2RigEngine {
     if (pt.x < 0 || pt.x > this.canvasWidth || pt.y < 0 || pt.y > this.canvasHeight + this.legExtendPx) {
       return false;
     }
-    for (let i = this.layers.length - 1; i >= 0; i--) {
-      const layer = this.layers[i];
+    const hitOrder = this._renderLayers.length === this.layers.length ? this._renderLayers : this.layers;
+    for (let i = hitOrder.length - 1; i >= 0; i--) {
+      const layer = hitOrder[i];
       if (layer.pose.opacity <= 0.02 || !layer.sampleMap) continue;
       const m = this._getInvWorldMat(layer);
       const lx = m[0] * pt.x + m[3] * pt.y + m[6];
@@ -2142,8 +2515,9 @@ export class WebGL2RigEngine {
     let localX = pt.x;
     let localY = pt.y;
 
-    for (let i = this.layers.length - 1; i >= 0; i--) {
-      const layer = this.layers[i];
+    const hitOrder = this._renderLayers.length === this.layers.length ? this._renderLayers : this.layers;
+    for (let i = hitOrder.length - 1; i >= 0; i--) {
+      const layer = hitOrder[i];
       if (layer.pose.opacity <= 0.02 || !layer.sampleMap) continue;
       const m = this._getInvWorldMat(layer);
       const lx = m[0] * pt.x + m[3] * pt.y + m[6];
@@ -2228,7 +2602,7 @@ export class WebGL2RigEngine {
     }
 
     // Compute normalized bbox fraction for localized elastic poke shader
-    const bb = hitLayer.def.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
+    const bb = hitLayer.activeBbox || hitLayer.def.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
     const pad = 16;
     const bx0 = Math.max(0, bb[0] - pad);
     const by0 = Math.max(0, bb[1] - pad);
@@ -2457,6 +2831,10 @@ export class WebGL2RigEngine {
       gl.uniform1i(this.uniforms.tex, 0);
       gl.uniform1i(this.uniforms.maskTex, 1);
       gl.uniform1i(this.uniforms.rimMaskTex, 2);
+      gl.uniform1i(this.uniforms.damageTex, 3);
+      gl.uniform1i(this.uniforms.internalTex, 4);
+      gl.uniform1i(this.uniforms.useDamage, 0);
+      gl.uniform1i(this.uniforms.hasInternalTex, 0);
       gl.uniformMatrix3fv(this.uniforms.invMaskMat, false, this._identityMat);
       gl.uniform4f(this.uniforms.maskRect, 0, 0, this.canvasWidth, this.canvasHeight);
     }
@@ -2474,6 +2852,8 @@ export class WebGL2RigEngine {
     let blendMode = -1;
     let lastUseMask = -1;
     let lastUseRimMask = -1;
+    let lastUseDamage = -1;
+    let lastHasInternal = -1;
     let lastIsBloom = -1;
     let lastBlush = -1;
     let lastSuitPattern = -1;
@@ -2481,7 +2861,8 @@ export class WebGL2RigEngine {
     let lastRimInt = -1;
     let lastRimRad = -1;
 
-    for (const layer of this.layers) {
+    const drawOrder = this._renderLayers.length === this.layers.length ? this._renderLayers : this.layers;
+    for (const layer of drawOrder) {
       const p = layer.pose;
       if (p.opacity <= 0.004) continue;
 
@@ -2592,6 +2973,31 @@ export class WebGL2RigEngine {
           }
         }
       }
+
+      const dmgTex = this.destruction ? this.destruction.getLayerDamageTexture(layer.id) : null;
+      if (dmgTex) {
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, dmgTex);
+        if (lastUseDamage !== 1) {
+          gl.uniform1i(u.useDamage, 1);
+          lastUseDamage = 1;
+        }
+        if (layer.internalTexture) {
+          gl.activeTexture(gl.TEXTURE4);
+          gl.bindTexture(gl.TEXTURE_2D, layer.internalTexture);
+          if (lastHasInternal !== 1) {
+            gl.uniform1i(u.hasInternalTex, 1);
+            lastHasInternal = 1;
+          }
+        } else if (lastHasInternal !== 0) {
+          gl.uniform1i(u.hasInternalTex, 0);
+          lastHasInternal = 0;
+        }
+      } else if (lastUseDamage !== 0) {
+        gl.uniform1i(u.useDamage, 0);
+        lastUseDamage = 0;
+      }
+
       gl.drawElements(gl.TRIANGLES, layer.mesh.count, gl.UNSIGNED_SHORT, 0);
 
       // Additive emissive bloom pass for glowing cyan/state eyes
@@ -2628,6 +3034,10 @@ export class WebGL2RigEngine {
         if (lastRimInt !== 0.0) {
           gl.uniform1f(u.rimIntensity, 0.0);
           lastRimInt = 0.0;
+        }
+        if (lastUseDamage !== 0) {
+          gl.uniform1i(u.useDamage, 0);
+          lastUseDamage = 0;
         }
         gl.drawElements(gl.TRIANGLES, layer.mesh.count, gl.UNSIGNED_SHORT, 0);
       }

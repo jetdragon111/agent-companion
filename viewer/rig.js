@@ -157,6 +157,7 @@ export class MechaSharkRig {
     };
     this.onSfx = typeof opts.onSfx === "function" ? opts.onSfx : () => {};
     this.onAutoStateChange = typeof opts.onAutoStateChange === "function" ? opts.onAutoStateChange : null;
+    this.destruction = null;
 
     this.time = 0;
     this.breathPhase = 0;
@@ -630,6 +631,80 @@ export class MechaSharkRig {
       this._overloadHoldTimer = Math.max(this._overloadHoldTimer, 1.4);
     }
     this._happiness = clamp(this._happiness + eff.happiness * scale, 0, 100);
+  }
+
+  setDestructionController(ctrl) {
+    this.destruction = ctrl || null;
+  }
+
+  /**
+   * High-impact mechanical recoil, directional flinch, and fault reactions for Destruction Mode.
+   * Never runs when Destruction Mode is OFF.
+   */
+  handleDamageImpact(ev) {
+    if (!ev) return;
+    if (this.stateName === "sleeping" || this.stateName === "drowsy") {
+      this._wakeFromDrowsy(true, true, this.stateName, false);
+    }
+    const W = this.engine?.canvasWidth || 1752;
+    const H = this.engine?.canvasHeight || 2336;
+    const nx = clamp((ev.worldX ?? W * 0.5) / W, 0, 1);
+    const ny = clamp((ev.worldY ?? H * 0.4) / H, 0, 1);
+    const sideSign = nx >= 0.5 ? 1 : -1;
+    const isHeavy = ev.tool === "hammer" || ev.tool === "railgun";
+    const isContinuous = Boolean(ev.continuous);
+    const mult = isContinuous ? 0.28 : (ev.isInternalHit ? 1.45 : ev.didBreach ? 1.25 : 1.0);
+
+    // Directional recoil & spring impulses
+    this.springs.recoil.impulse((ev.guarded ? 1.8 : isHeavy ? 3.2 : 1.4) * mult);
+    this.springs.headX.impulse(-sideSign * (ev.zone === "head" ? 4.4 : 2.1) * mult);
+    this.springs.headY.impulse((ny < 0.3 ? -1.8 : 1.4) * mult);
+    this.springs.headTilt.impulse(-sideSign * (ev.zone === "head" ? 0.95 : 0.48) * mult);
+    this._impulseTail(-sideSign * 0.95 * mult);
+    if (this._hasDorsalFin) this.springs.dorsalFin.impulse(-sideSign * 0.72 * mult);
+    if (this._hasWings) {
+      this.springs.wingL.impulse(-0.48 * mult);
+      this.springs.wingR.impulse(-0.48 * mult);
+    }
+
+    if (ev.guarded) {
+      if (ev.guardSide === "left") this.springs.armL.impulse(-0.55 * mult);
+      else if (ev.guardSide === "right") this.springs.armR.impulse(0.55 * mult);
+    } else if (ev.zone === "arm_left") {
+      this.springs.armL.impulse(-0.85 * mult);
+    } else if (ev.zone === "arm_right") {
+      this.springs.armR.impulse(0.85 * mult);
+    } else {
+      this.springs.armL.impulse(-0.35 * mult);
+      this.springs.armR.impulse(0.35 * mult);
+    }
+
+    if (this.softMuscleEnabled && !isContinuous) {
+      this._impulseChest(-sideSign * 42 * mult, 58 * mult);
+      this.springs.absSoftY.impulse(46 * mult);
+      const poke = this._poke[ev.layerId];
+      if (poke) {
+        poke.fx = clamp(ev.fracX ?? 0.5, 0.05, 0.95);
+        poke.fy = clamp(ev.fracY ?? 0.5, 0.05, 0.95);
+        poke.sx.impulse(-sideSign * 145 * mult);
+        poke.sy.impulse(95 * mult);
+      }
+    }
+
+    // Facial flinch / shock reaction
+    const glanceX = clamp((nx - 0.5) * 1.6, -0.8, 0.8);
+    const glanceY = clamp((ny - 0.35) * 1.2, -0.5, 0.6);
+    if (!isContinuous || this.reaction.timer < 0.14) {
+      this._setReaction(ev.guarded ? "guard_block" : "damage_hit", {
+        duration: ev.isInternalHit ? 0.95 : ev.guarded ? 0.55 : 0.72,
+        browDelta: ev.isInternalHit ? 0.78 : ev.guarded ? 0.62 : 0.68,
+        browAsym: sideSign * 0.34,
+        squintDelta: ev.isInternalHit || ev.tool === "shock" ? 0.52 : 0.34,
+        gazeX: glanceX,
+        gazeY: glanceY,
+        jawBump: ev.isInternalHit || ev.tool === "shock" ? 0.42 : ev.guarded ? 0.08 : 0.24,
+      });
+    }
   }
 
   setState(name, opts = {}) {
@@ -1395,8 +1470,13 @@ export class MechaSharkRig {
   }
 
   update(dt, wallDt = dt) {
-    const safeDt = Math.max(0, Math.min(Number(dt) || 0, 0.08));
-    const realDt = Math.max(safeDt, Math.min(Number(wallDt) || safeDt, 3600));
+    const rawSafeDt = Math.max(0, Math.min(Number(dt) || 0, 0.08));
+    const dmgCtrl = this.destruction && this.destruction.enabled ? this.destruction : null;
+    if (dmgCtrl) {
+      dmgCtrl.update(rawSafeDt);
+    }
+    const safeDt = dmgCtrl && dmgCtrl.getHitstopActive() ? rawSafeDt * 0.12 : rawSafeDt;
+    const realDt = Math.max(rawSafeDt, Math.min(Number(wallDt) || rawSafeDt, 3600));
     this.time += safeDt;
     this.stateTime += realDt;
     this._patSfxCooldown = Math.max(0, this._patSfxCooldown - safeDt);
@@ -1746,6 +1826,11 @@ export class MechaSharkRig {
     const wingLGoal = wingBase - grooveBob * 0.028 + bodySway * 0.012;
     const wingRGoal = wingBase - grooveBob * 0.028 - bodySway * 0.012;
 
+    const dmgThreat = dmgCtrl ? dmgCtrl.threat : null;
+    const dmgFaults = dmgCtrl ? dmgCtrl.faults : null;
+    const braceAmt = dmgThreat ? dmgThreat.braceAmt : 0;
+    const braceSide = dmgThreat ? dmgThreat.braceSide : 0;
+
     // Arm posture: relaxed proud posture on `done` + subtle smooth upper-body groove follow (+15% upper-body balance)
     const armStateBias =
       this.stateName === "done"
@@ -1756,8 +1841,24 @@ export class MechaSharkRig {
         ? -0.012
         : 0.0;
     const armScale = this.motionScale.armSwing;
-    const armLBase = (-breath * 0.022 - armStateBias + bodySway * 0.010 - grooveBob * 0.019 + grooveSway * 0.014) * armScale;
-    const armRBase = (breath * 0.022 + armStateBias + bodySway * 0.010 + grooveBob * 0.019 + grooveSway * 0.014) * armScale;
+    const armLHasGuardSprite = Boolean(dmgThreat && dmgThreat.armLGuardPose && dmgThreat.armLGuardPose !== "normal");
+    const armRHasGuardSprite = Boolean(dmgThreat && dmgThreat.armRGuardPose && dmgThreat.armRGuardPose !== "normal");
+    const guardLRot = dmgFaults?.armLDisabled
+      ? -0.075
+      : armLHasGuardSprite
+      ? dmgThreat.armLSwapPop * 0.045 - dmgThreat.armLGuardFlash * 0.085
+      : dmgThreat
+      ? dmgThreat.armLGuardAmt * 0.22 - dmgThreat.armLGuardFlash * 0.09
+      : 0;
+    const guardRRot = dmgFaults?.armRDisabled
+      ? 0.075
+      : armRHasGuardSprite
+      ? -dmgThreat.armRSwapPop * 0.045 + dmgThreat.armRGuardFlash * 0.085
+      : dmgThreat
+      ? -dmgThreat.armRGuardAmt * 0.22 + dmgThreat.armRGuardFlash * 0.09
+      : 0;
+    const armLBase = (-breath * 0.022 - armStateBias + bodySway * 0.010 - grooveBob * 0.019 + grooveSway * 0.014) * armScale * (armLHasGuardSprite ? 0.35 : 1.0) + guardLRot;
+    const armRBase = (breath * 0.022 + armStateBias + bodySway * 0.010 + grooveBob * 0.019 + grooveSway * 0.014) * armScale * (armRHasGuardSprite ? 0.35 : 1.0) + guardRRot;
 
     // 6. Blink, Smile Eyelid Arch, & Pseudo-Viseme Jaw/Mouth targets (P2-7)
     const reactSquint = reactBrowStrength * this.reaction.squintDelta;
@@ -1806,6 +1907,9 @@ export class MechaSharkRig {
       mouthWidthGoal = 0.045;
     } else if (this.stateName === "waiting") {
       mouthWidthGoal = 0.020;
+    }
+    if (dmgFaults && dmgFaults.jawSlack > 0.01 && this.overrides.jaw === null) {
+      jawGoal = clamp(jawGoal + dmgFaults.jawSlack * 0.38, this.allowClosedJaw ? -0.95 : 0.0, 1.05);
     }
     if (this.overrides.jaw !== null) jawGoal = this.overrides.jaw;
 
@@ -2024,6 +2128,17 @@ export class MechaSharkRig {
       }
     }
 
+    if (dmgFaults && (dmgFaults.opticFlicker > 0.02 || dmgFaults.opticGlitchTimer > 0 || dmgFaults.shockTimer > 0)) {
+      const fWave = Math.sin(this.time * 53.0) * Math.sin(this.time * 23.7);
+      const glitchProb = clamp(dmgFaults.opticFlicker * 0.55 + (dmgFaults.opticGlitchTimer > 0 ? 0.35 : 0) + (dmgFaults.shockTimer > 0 ? 0.45 : 0), 0, 0.92);
+      if (fWave > 1.0 - glitchProb) {
+        pulse *= 0.22;
+        glitchX += (this._rand() - 0.5) * 6.5;
+      } else {
+        pulse *= 1.0 - dmgFaults.opticFlicker * 0.24;
+      }
+    }
+
     const sleepyDim = 1.0 - this.sleepyFactor * 0.10;
     const eyeIntensity = s.eyeIntensity * pulse * sleepyDim * this.overrides.eyeGlow;
     const eyeBloom = clamp(0.46 * eyeIntensity, 0.0, 0.95);
@@ -2031,11 +2146,12 @@ export class MechaSharkRig {
     const eyeG = s.eyeColor[1];
     const eyeB = s.eyeColor[2];
 
-    // 9. Error recoil micro-shake
+    // 9. Error recoil micro-shake + live electric shock tremor
+    const shockTremorX = dmgFaults && dmgFaults.shockTimer > 0 ? Math.sin(this.time * 92.0) * 6.5 : 0;
     const shakeX =
-      this.stateName === "error"
+      (this.stateName === "error"
         ? Math.sin(this.time * 38.0) * 5.0 * Math.exp(-this.stateTime * 1.3) + recoil * 5.0 * physStr
-        : recoil * 3.2 * physStr;
+        : recoil * 3.2 * physStr) + shockTremorX;
 
     // 10. Apply poses to all layers (zero per-frame closures, Map lookups, or array allocations)
     const L = this._layers;
@@ -2045,7 +2161,8 @@ export class MechaSharkRig {
     const crouchTarget =
       (this.stateName === "thinking" ? 6.0 : 0) +
       this.sleepyFactor * 8.0 -
-      (this.stateName === "done" ? 5.0 : 0);
+      (this.stateName === "done" ? 5.0 : 0) +
+      braceAmt * 14.0;
     this._smoothCrouch = lerp(this._smoothCrouch, crouchTarget, kPosture);
 
     const armLiftTarget = this.stateName === "done" ? -3.5 : this.stateName === "thinking" ? 3.0 : 0;
@@ -2063,7 +2180,7 @@ export class MechaSharkRig {
         ? Math.sin(this.stateTime * Math.PI * 3.8) * 7.5 * (1.0 - this.stateTime / 1.05)
         : 0;
     const nodTarget =
-      this.stateName === "thinking"
+      (this.stateName === "thinking"
         ? 7.5 + Math.sin(this.breathPhase) * 2.8
         : this.stateName === "working"
         ? 3.0 + Math.sin(this.time * 2.8) * 3.2
@@ -2077,11 +2194,11 @@ export class MechaSharkRig {
         ? 7.5 + Math.pow(Math.sin(this.time * 0.72) * 0.5 + 0.5, 1.5) * 4.5
         : this.stateName === "drowsy"
         ? 4.0 + Math.sin(this.time * 0.85) * 3.0
-        : 0;
+        : 0) + braceAmt * 8.5;
     this._smoothNodY = lerp(this._smoothNodY, nodTarget, kPosture);
 
     // Root: legs_base (feet grounded; motionScale.hipSway/crouch/torsoLean keeps heavy mecha stance planted)
-    const hipSwayPx = (bodySway * 7.5 + headX * 5.0 + shakeX * 0.35 + grooveSway * 7.6) * this.motionScale.hipSway;
+    const hipSwayPx = (bodySway * 7.5 + headX * 5.0 + shakeX * 0.35 + grooveSway * 7.6 - braceSide * braceAmt * 13.0) * this.motionScale.hipSway;
     const crouchPx = (breathSigned * 2.2 + this._smoothCrouch + grooveBob * 4.7) * this.motionScale.crouch;
     const torsoLean =
       (bodySway * 0.011 + headX * 0.016) * this.motionScale.torsoLean +
@@ -2155,16 +2272,36 @@ export class MechaSharkRig {
     const armLLayer = L.armL;
     if (armLLayer) {
       const p = armLLayer.pose;
-      p.tx = shLX; p.ty = shLY + this._smoothArmLiftY; p.rot = armLRot;
-      p.deformParams[0] = sp.armL.v * 0.055 * physStr * this.motionScale.armLag; p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
+      const armLDroopY = dmgFaults?.armLDisabled
+        ? 12.0
+        : armLHasGuardSprite
+        ? -dmgThreat.armLGuardAmt * 4.0 - dmgThreat.armLSwapPop * 8.0 + dmgThreat.armLGuardFlash * 7.0
+        : dmgThreat
+        ? -dmgThreat.armLGuardAmt * 11.0
+        : 0.0;
+      const armLGuardTx = armLHasGuardSprite
+        ? -dmgThreat.armLSwapPop * 5.0 + dmgThreat.armLGuardFlash * 6.0
+        : 0.0;
+      p.tx = shLX + armLGuardTx; p.ty = shLY + this._smoothArmLiftY + armLDroopY; p.rot = armLRot;
+      p.deformParams[0] = sp.armL.v * 0.055 * physStr * this.motionScale.armLag * (armLHasGuardSprite ? 0.35 : 1.0); p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
       p.softJiggle[0] = armLSX; p.softJiggle[1] = armLSY; p.softJiggle[2] = 0; p.softJiggle[3] = 0;
       this._writePokeImpulse(p.softImpulse, "arm_left", physStr);
     }
     const armRLayer = L.armR;
     if (armRLayer) {
       const p = armRLayer.pose;
-      p.tx = shRX; p.ty = shRY + this._smoothArmLiftY; p.rot = armRRot;
-      p.deformParams[0] = sp.armR.v * 0.055 * physStr * this.motionScale.armLag; p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
+      const armRDroopY = dmgFaults?.armRDisabled
+        ? 12.0
+        : armRHasGuardSprite
+        ? -dmgThreat.armRGuardAmt * 4.0 - dmgThreat.armRSwapPop * 8.0 + dmgThreat.armRGuardFlash * 7.0
+        : dmgThreat
+        ? -dmgThreat.armRGuardAmt * 11.0
+        : 0.0;
+      const armRGuardTx = armRHasGuardSprite
+        ? dmgThreat.armRSwapPop * 5.0 - dmgThreat.armRGuardFlash * 6.0
+        : 0.0;
+      p.tx = shRX + armRGuardTx; p.ty = shRY + this._smoothArmLiftY + armRDroopY; p.rot = armRRot;
+      p.deformParams[0] = sp.armR.v * 0.055 * physStr * this.motionScale.armLag * (armRHasGuardSprite ? 0.35 : 1.0); p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
       p.softJiggle[0] = armRSX; p.softJiggle[1] = armRSY; p.softJiggle[2] = 0; p.softJiggle[3] = 0;
       this._writePokeImpulse(p.softImpulse, "arm_right", physStr);
     }
@@ -2356,7 +2493,7 @@ export class MechaSharkRig {
     const baseMood =
       this.overrides.brow !== null
         ? this.overrides.brow
-        : s.browAngle + happyBrowBias + reactBrowStrength * this.reaction.browDelta;
+        : s.browAngle + happyBrowBias + reactBrowStrength * this.reaction.browDelta + braceAmt * 0.42;
 
     // Asymmetric strain: in `thinking`, left brow drops; `waiting` stays bright and symmetric
     const thinkAsym =
@@ -2493,8 +2630,9 @@ export class MechaSharkRig {
     if (this.engine.vfx) {
       const vc = this._vfxCtx;
       vc.state = this.stateName;
-      vc.overheatTier = this.overheatTier;
-      vc.overheatScale = this.overheatVfxScale;
+      const dmgHeat = dmgFaults ? Math.floor(dmgFaults.overheatBoost) : 0;
+      vc.overheatTier = Math.max(this.overheatTier, dmgHeat);
+      vc.overheatScale = dmgHeat > this.overheatTier ? 0.85 : this.overheatVfxScale;
       vc.sleepy = this.sleepyFactor;
       vc.happiness = this._happiness;
       this.engine.vfx.update(safeDt, vc);
@@ -2508,6 +2646,15 @@ export class MechaSharkRig {
    */
   isHighMotion() {
     if (this.reaction.timer > 0 || this.stateTime < 1.15) return true;
+    if (
+      this.destruction?.enabled &&
+      (this.destruction.threat.active ||
+        this.destruction.faults.shockTimer > 0 ||
+        this.destruction.faults.opticGlitchTimer > 0 ||
+        this.destruction.getHitstopActive())
+    ) {
+      return true;
+    }
     return this._motionHigh;
   }
 }

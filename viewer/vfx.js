@@ -11,6 +11,8 @@
  *   2 = Crisp 4-point star sparkle (used for `done` & pet/happy reactions; no rings)
  *   3 = Holographic data bar / scanline tick (used for `working`)
  *   4 = Tiny tapered flying spark fleck / hot ember
+ *   5 = Sharp polygonal metallic armor shard / chip (destruction impact)
+ *   6 = Glossy dark oil droplet (breach leak)
  */
 
 const VFX_VERT_SRC = `#version 300 es
@@ -106,7 +108,7 @@ void main() {
     float edgeY = smoothstep(0.85, 0.45, p.y);
     float scan = 0.78 + 0.22 * sin(vLocal.x * 12.0);
     alpha = edgeX * edgeY * scan * vColor.a;
-  } else {
+  } else if (shapeId < 4.5) {
     // 4: Tiny tapered hot ember / flying spark fleck (bright head at +X, sharp fading tail at -X)
     float tail = smoothstep(-1.0, 0.55, vLocal.x) * smoothstep(1.0, 0.65, vLocal.x);
     float halfThick = mix(0.18, 0.72, clamp((vLocal.x + 1.0) * 0.5, 0.0, 1.0));
@@ -115,6 +117,28 @@ void main() {
     float hotTip = exp(-dot(vLocal - vec2(0.55, 0.0), vLocal - vec2(0.55, 0.0)) * 12.0);
     alpha = clamp(body * 1.15 + hotTip * 0.85, 0.0, 1.0) * vColor.a;
     rgb = mix(rgb, vec3(1.0, 0.99, 0.92), clamp(hotTip * 0.65 + body * 0.25, 0.0, 1.0));
+  } else if (shapeId < 5.5) {
+    // 5: Sharp angular polygonal metallic armor shard with subtle metallic edge highlight
+    vec2 p = vLocal;
+    float slant = p.x * 0.32 + p.y * 0.82;
+    float d1 = abs(p.y + p.x * (0.25 + 0.35 * vSeed));
+    float d2 = abs(p.x - p.y * (0.18 - 0.30 * vSeed));
+    float poly = max(d1 * 1.35, d2 * 1.05);
+    if (poly > 0.92) discard;
+    float mask = smoothstep(0.92, 0.76, poly);
+    float glint = smoothstep(0.25, 0.78, slant) * 0.35;
+    rgb = clamp(rgb + vec3(glint), 0.0, 1.0);
+    alpha = mask * vColor.a;
+  } else {
+    // 6: Glossy dark oil droplet (teardrop profile + top-left specular glint)
+    vec2 p = vLocal;
+    float pinch = mix(0.45, 1.0, smoothstep(-0.95, 0.45, p.y));
+    float r = length(vec2(p.x / max(0.25, pinch), (p.y - 0.12) * 0.92));
+    if (r > 0.92) discard;
+    float mask = smoothstep(0.92, 0.72, r);
+    float spec = exp(-dot(p - vec2(-0.22, 0.02), p - vec2(-0.22, 0.02)) * 22.0);
+    rgb = mix(rgb, vec3(0.52, 0.58, 0.66), spec * 0.65);
+    alpha = mask * vColor.a;
   }
 
   if (alpha < 0.005) discard;
@@ -424,6 +448,174 @@ export class WebGL2ParticleVFX {
     }
     const m0 = c.mouthVents[0] || [876, 358];
     this._spawnMouthSmoke(m0[0], m0[1]);
+  }
+
+  /** High-res destruction impact burst (armor shards, directional weld sparks, electric arcs, dust). */
+  spawnDamageImpact(x, y, opts = {}) {
+    const {
+      tool = "hammer",
+      guarded = false,
+      didBreach = false,
+      isInternalHit = false,
+      dirX = 1,
+    } = opts;
+    const isQuasar = this.theme === "quasar";
+
+    if (tool === "laser") {
+      // Bright orange-white welding sparks + thin hot smoke
+      for (let i = 0; i < 6; i++) {
+        const ang = rand(-Math.PI * 0.92, Math.PI * 0.25);
+        const spd = rand(210, 480);
+        this._allocSlot(
+          x + rand(-10, 10), y + rand(-10, 10),
+          Math.cos(ang) * spd + dirX * 90, Math.sin(ang) * spd - 60,
+          760, 0.955, rand(16, 30), rand(3.2, 5.2), -0.35, ang, true, 0,
+          rand(0.18, 0.36), 1.0, rand(0.56, 0.86), 0.16, 0.98, 4, !isQuasar, 0
+        );
+      }
+      if (Math.random() < 0.45) {
+        const sz = rand(36, 62);
+        this._allocSlot(
+          x + rand(-12, 12), y + rand(-12, 12), rand(-25, 25), rand(-115, -60),
+          -18, 0.985, sz, sz, 0.95, rand(0, Math.PI * 2), false, rand(-0.6, 0.6),
+          rand(0.75, 1.25), 0.36, 0.38, 0.42, 0.34, 0, false, 0
+        );
+      }
+      return;
+    }
+
+    if (tool === "shock") {
+      // Crackling electric zigzag arcs + bright cyan/amber micro-sparks
+      const arcCount = isInternalHit ? 9 : 6;
+      for (let i = 0; i < arcCount; i++) {
+        const ang = rand(-Math.PI, Math.PI);
+        const isCyan = Math.random() < 0.65;
+        this._allocSlot(
+          x + rand(-42, 42), y + rand(-42, 42),
+          Math.cos(ang) * rand(18, 55), Math.sin(ang) * rand(18, 55),
+          0, 0.92, rand(42, 86), rand(18, 32), 0.12, ang, false, rand(-2.0, 2.0),
+          rand(0.12, 0.26),
+          isCyan ? 0.25 : 1.0, isCyan ? 0.86 : 0.78, isCyan ? 1.0 : 0.24,
+          0.98, 1, !isQuasar, 45.0
+        );
+      }
+      for (let i = 0; i < 8; i++) {
+        const ang = rand(-Math.PI, Math.PI);
+        const spd = rand(180, 420);
+        this._allocSlot(
+          x + rand(-18, 18), y + rand(-18, 18),
+          Math.cos(ang) * spd, Math.sin(ang) * spd,
+          620, 0.955, rand(14, 24), rand(3.0, 4.8), -0.35, ang, true, 0,
+          rand(0.18, 0.34), 0.42, 0.92, 1.0, 0.95, 4, !isQuasar, 0
+        );
+      }
+      return;
+    }
+
+    // Hammer / Railgun / Guard block: directional weld sparks + sharp metallic armor shards
+    const sparkCount = guarded ? 16 : tool === "railgun" ? 20 : didBreach ? 18 : 12;
+    for (let i = 0; i < sparkCount; i++) {
+      const spread = tool === "railgun" ? 0.75 : 1.35;
+      const baseAng = guarded ? -Math.PI * 0.5 : (dirX > 0 ? -0.35 : Math.PI + 0.35);
+      const ang = baseAng + rand(-spread, spread);
+      const spd = tool === "railgun" ? rand(360, 780) : rand(240, 560);
+      const isHotGold = !isInternalHit || Math.random() < 0.55;
+      this._allocSlot(
+        x + rand(-16, 16), y + rand(-16, 16),
+        Math.cos(ang) * spd, Math.sin(ang) * spd - 45,
+        820, 0.955, rand(18, 36), rand(3.2, 5.6), -0.35, ang, true, 0,
+        rand(0.22, 0.46),
+        isHotGold ? 1.0 : 0.34,
+        isHotGold ? rand(0.58, 0.86) : 0.90,
+        isHotGold ? 0.18 : 1.0,
+        0.98, 4, !isQuasar, 0
+      );
+    }
+
+    // Angular metallic armor shards spinning outward
+    const shardCount = guarded ? 4 : didBreach ? 10 : 5;
+    for (let i = 0; i < shardCount; i++) {
+      const ang = rand(-Math.PI * 0.95, -Math.PI * 0.05);
+      const spd = rand(180, 460);
+      const sw = rand(10, 22);
+      const sh = rand(7, 16);
+      const shade = isQuasar ? rand(0.76, 0.92) : rand(0.46, 0.68);
+      this._allocSlot(
+        x + rand(-22, 22), y + rand(-18, 18),
+        Math.cos(ang) * spd, Math.sin(ang) * spd - 90,
+        1250, 0.985, sw, sh, -0.05, rand(0, Math.PI * 2), false, rand(-11, 11),
+        rand(0.45, 0.85),
+        shade * 0.92, shade * 0.97, shade * 1.06, 0.96, 5, false, 0
+      );
+    }
+
+    // Internal hit / breach crackling arcs & dark impact dust
+    if (didBreach || isInternalHit) {
+      const arcs = isInternalHit ? 5 : 3;
+      for (let i = 0; i < arcs; i++) {
+        const ang = rand(-Math.PI, Math.PI);
+        this._allocSlot(
+          x + rand(-24, 24), y + rand(-24, 24),
+          Math.cos(ang) * 24, Math.sin(ang) * 24,
+          0, 0.92, rand(34, 68), rand(14, 26), 0.12, ang, false, rand(-1.5, 1.5),
+          rand(0.10, 0.22), 0.38, 0.90, 1.0, 0.96, 1, !isQuasar, 45.0
+        );
+      }
+      for (let i = 0; i < 3; i++) {
+        const sz = rand(46, 78);
+        this._allocSlot(
+          x + rand(-20, 20), y + rand(-16, 16), rand(-45, 45), rand(-120, -55),
+          -15, 0.985, sz, sz, 1.0, rand(0, Math.PI * 2), false, rand(-0.6, 0.6),
+          rand(0.85, 1.4), 0.24, 0.26, 0.30, 0.42, 0, false, 0
+        );
+      }
+    }
+  }
+
+  /** Continuous subtle spark, smoke wisp, or dark oil drip anchored to a breached armor opening. */
+  spawnBreachLeak(x, y, kind = "spark", intensity = 1.0) {
+    const isQuasar = this.theme === "quasar";
+    if (kind === "oil") {
+      const sz = rand(7, 12);
+      this._allocSlot(
+        x + rand(-14, 14), y + rand(-6, 10),
+        rand(-18, 18), rand(15, 55),
+        680, 0.992, sz * 0.72, sz * 1.15, -0.05, 0, false, 0,
+        rand(0.65, 1.15), 0.08, 0.09, 0.12, 0.88, 6, false, 0
+      );
+      return;
+    }
+    if (kind === "smoke") {
+      const sz = rand(30, 52) * Math.min(1.3, intensity);
+      this._allocSlot(
+        x + rand(-16, 16), y + rand(-10, 10),
+        rand(-20, 20), rand(-95, -48),
+        -16, 0.985, sz, sz * rand(0.9, 1.1), 0.95, rand(0, Math.PI * 2), false, rand(-0.5, 0.5),
+        rand(0.95, 1.55), isQuasar ? 0.44 : 0.20, isQuasar ? 0.46 : 0.22, isQuasar ? 0.50 : 0.25,
+        isQuasar ? 0.26 : 0.38, 0, false, 0
+      );
+      return;
+    }
+    // Crackling breach spark
+    this._spawnSpark(x, y, 2, Math.min(1.0, 0.72 * intensity));
+  }
+
+  /** Clean diagnostic shimmer burst when repairing all damage. */
+  burstRepairShimmer() {
+    const [ax, ay, rx, ry] = this.config.doneAura;
+    const isQuasar = this.theme === "quasar";
+    const pt = this._auraOut;
+    for (let i = 0; i < 18; i++) {
+      randOrganicAuraInto(ax, ay, rx * 0.82, ry * 0.82, this.canvasWidth, this.canvasHeight, pt);
+      const sz = rand(24, 48);
+      this._allocSlot(
+        pt[0], pt[1], rand(-18, 18), rand(-130, -55),
+        -12, 0.97, sz, sz, 0.22, rand(0, Math.PI * 0.5), false, rand(-1.0, 1.0),
+        rand(0.60, 1.15),
+        isQuasar ? 0.14 : 0.52, isQuasar ? 0.52 : 0.86, 1.0,
+        0.92, 2, !isQuasar, 8.5
+      );
+    }
   }
 
   _spawnSmoke(x, y, tier, intensityScale = 1.0) {

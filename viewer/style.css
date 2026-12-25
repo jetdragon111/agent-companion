@@ -1196,6 +1196,176 @@ body.pan-view-mode #stage:active {
   cursor: grabbing !important;
 }
 
+body.destruction-mode:not(.move-unlocked):not(.pan-view-mode) #stage.hover-character {
+  cursor: crosshair;
+}
+
+/* Destruction Mode: Compact Floating Tool Pill (hidden when OFF; UI_GUIDELINES compliant) */
+.destruction-bar {
+  position: fixed;
+  top: 14px;
+  left: 14px;
+  z-index: 36;
+  display: none;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-panel);
+  box-shadow: var(--shadow-panel);
+}
+
+body.destruction-mode .destruction-bar {
+  display: inline-flex;
+}
+
+.dtool-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--surface-track);
+}
+
+.dtool-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.dtool-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+.dtool-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.dtool-btn.active {
+  background: var(--surface-elevated);
+  border-color: var(--border-control);
+  box-shadow: var(--shadow-pill);
+  color: var(--text-primary);
+}
+
+.dbar-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--border-subtle);
+  margin: 0 2px;
+}
+
+.dbar-action {
+  appearance: none;
+  border: 1px solid var(--border-control);
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.dbar-action svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+.dbar-action:hover {
+  background: var(--surface-hover);
+}
+
+.dbar-action.icon-only {
+  width: 30px;
+  padding: 0;
+  color: var(--text-secondary);
+}
+
+.dbar-action.icon-only:hover {
+  color: var(--accent-danger);
+}
+
+.destruction-hud-tools {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-track);
+}
+
+.destruction-hud-tools .seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 4px;
+  font-size: 12.5px;
+}
+
+.destruction-hud-tools .seg-btn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.destruction-controls-wrap.dimmed {
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+.repair-action-btn {
+  appearance: none;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-control);
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.repair-action-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.repair-action-btn:hover {
+  background: var(--surface-hover);
+}
+
 /* Frameless overlay resize handles */
 .resize-handle {
   position: fixed;

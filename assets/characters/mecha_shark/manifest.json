@@ -253,6 +253,78 @@
         120,
         185
       ]
+    },
+    "destruction": {
+      "armBones": {
+        "left": {
+          "normal": {
+            "shoulder": [1325, 610],
+            "elbow": [1475, 920],
+            "wrist": [1440, 1340],
+            "halfWidth": 135,
+            "sideSign": 1,
+            "forearmFront": false
+          },
+          "guard_high": {
+            "shoulder": [1330, 640],
+            "elbow": [1235, 935],
+            "wrist": [1045, 455],
+            "halfWidth": 145,
+            "sideSign": 1,
+            "forearmFront": true
+          },
+          "guard_middle": {
+            "shoulder": [1325, 625],
+            "elbow": [1435, 1055],
+            "wrist": [1155, 835],
+            "halfWidth": 145,
+            "sideSign": 1,
+            "forearmFront": true
+          },
+          "guard_low": {
+            "shoulder": [1325, 625],
+            "elbow": [1475, 1010],
+            "wrist": [1230, 1315],
+            "halfWidth": 140,
+            "sideSign": 1,
+            "forearmFront": true
+          }
+        },
+        "right": {
+          "normal": {
+            "shoulder": [427, 610],
+            "elbow": [277, 920],
+            "wrist": [312, 1340],
+            "halfWidth": 135,
+            "sideSign": -1,
+            "forearmFront": false
+          },
+          "guard_high": {
+            "shoulder": [422, 640],
+            "elbow": [517, 935],
+            "wrist": [707, 455],
+            "halfWidth": 145,
+            "sideSign": -1,
+            "forearmFront": true
+          },
+          "guard_middle": {
+            "shoulder": [427, 625],
+            "elbow": [317, 1055],
+            "wrist": [597, 835],
+            "halfWidth": 145,
+            "sideSign": -1,
+            "forearmFront": true
+          },
+          "guard_low": {
+            "shoulder": [427, 625],
+            "elbow": [277, 1010],
+            "wrist": [522, 1315],
+            "halfWidth": 140,
+            "sideSign": -1,
+            "forearmFront": true
+          }
+        }
+      }
     }
   },
   "cameraPresets": {
@@ -452,6 +524,7 @@
     {
       "id": "tail_back",
       "file": "layers/tail_back.png",
+      "internalFile": "layers/tail_back_internal.png",
       "parent": "legs_base",
       "z": 10,
       "pivot": [
@@ -478,6 +551,7 @@
     {
       "id": "legs_base",
       "file": "layers/legs_base.png",
+      "internalFile": "layers/legs_base_internal.png",
       "parent": null,
       "z": 20,
       "pivot": [
@@ -500,6 +574,7 @@
     {
       "id": "torso_base",
       "file": "layers/torso_base.png",
+      "internalFile": "layers/torso_base_internal.png",
       "parent": "legs_base",
       "z": 30,
       "pivot": [
@@ -522,6 +597,24 @@
     {
       "id": "arm_left",
       "file": "layers/arm_left.png",
+      "internalFile": "layers/arm_left_internal.png",
+      "poses": {
+        "guard_high": {
+          "file": "layers/arm_left_guard_high.png",
+          "bbox": [887, 210, 1472, 1080],
+          "zOverride": 120
+        },
+        "guard_middle": {
+          "file": "layers/arm_left_guard_middle.png",
+          "bbox": [979, 462, 1578, 1215],
+          "zOverride": 120
+        },
+        "guard_low": {
+          "file": "layers/arm_left_guard_low.png",
+          "bbox": [1060, 462, 1596, 1463],
+          "zOverride": 120
+        }
+      },
       "parent": "torso_base",
       "z": 40,
       "pivot": [
@@ -549,6 +642,24 @@
     {
       "id": "arm_right",
       "file": "layers/arm_right.png",
+      "internalFile": "layers/arm_right_internal.png",
+      "poses": {
+        "guard_high": {
+          "file": "layers/arm_right_guard_high.png",
+          "bbox": [280, 210, 864, 1080],
+          "zOverride": 121
+        },
+        "guard_middle": {
+          "file": "layers/arm_right_guard_middle.png",
+          "bbox": [174, 460, 764, 1207],
+          "zOverride": 121
+        },
+        "guard_low": {
+          "file": "layers/arm_right_guard_low.png",
+          "bbox": [156, 458, 691, 1463],
+          "zOverride": 121
+        }
+      },
       "parent": "torso_base",
       "z": 41,
       "pivot": [
@@ -576,6 +687,7 @@
     {
       "id": "neck_collar",
       "file": "layers/neck_collar.png",
+      "internalFile": "layers/neck_collar_internal.png",
       "parent": "torso_base",
       "z": 50,
       "pivot": [
@@ -645,6 +757,7 @@
     {
       "id": "jaw_lower",
       "file": "layers/jaw_lower.png",
+      "internalFile": "layers/jaw_lower_internal.png",
       "parent": "head_base",
       "z": 80,
       "pivot": [
@@ -798,6 +911,7 @@
     {
       "id": "head_base",
       "file": "layers/head_base.png",
+      "internalFile": "layers/head_base_internal.png",
       "parent": "neck_collar",
       "z": 100,
       "pivot": [

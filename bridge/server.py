@@ -1697,6 +1697,7 @@ def discover_external_skins() -> list[dict]:
                 if not _is_safe_skin_id(sid) or sid in found:
                     continue
                 layers: dict[str, str] = {}
+                internal_layers: dict[str, str] = {}
                 for fn in sorted(os.listdir(full)):
                     low = fn.lower()
                     if low.endswith(".webp"):
@@ -1705,12 +1706,16 @@ def discover_external_skins() -> list[dict]:
                         stem, ext = fn[:-4], "png"
                     else:
                         continue
+                    p = os.path.join(full, fn)
+                    ver = int(os.path.getmtime(p)) if os.path.isfile(p) else 0
                     if stem in VALID_SKIN_LAYERS:
-                        p = os.path.join(full, fn)
-                        ver = int(os.path.getmtime(p)) if os.path.isfile(p) else 0
                         if ext == "webp" or stem not in layers:
                             layers[stem] = f"/api/skins/{sid}/{stem}.{ext}?v={ver}"
-                if not layers:
+                    elif stem.endswith("_internal") and stem[:-9] in VALID_SKIN_LAYERS:
+                        base_layer = stem[:-9]
+                        if ext == "webp" or base_layer not in internal_layers:
+                            internal_layers[base_layer] = f"/api/skins/{sid}/{stem}.{ext}?v={ver}"
+                if not layers and not internal_layers:
                     continue
                 label = sid
                 character = "mecha_shark"
@@ -1727,7 +1732,13 @@ def discover_external_skins() -> list[dict]:
                                 character = c_clean
                     except Exception:
                         pass
-                found[sid] = {"id": sid, "label": label, "character": character, "layers": layers}
+                found[sid] = {
+                    "id": sid,
+                    "label": label,
+                    "character": character,
+                    "layers": layers,
+                    "internalLayers": internal_layers,
+                }
             elif os.path.isfile(full) and (name.lower().endswith(".png") or name.lower().endswith(".webp")):
                 ext = "webp" if name.lower().endswith(".webp") else "png"
                 stem = name[: -(len(ext) + 1)]
@@ -1754,7 +1765,7 @@ def resolve_external_skin_png(skin_id: str, filename: str) -> str | None:
         stem, ext = filename[:-4], "png"
     else:
         return None
-    if stem not in VALID_SKIN_LAYERS:
+    if stem not in VALID_SKIN_LAYERS and not (stem.endswith("_internal") and stem[:-9] in VALID_SKIN_LAYERS):
         return None
     target_file = f"{stem}.{ext}"
     single_file = f"{sid}.{ext}"

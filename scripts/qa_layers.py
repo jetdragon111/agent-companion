@@ -66,28 +66,28 @@ def verify_character(char_id: str | None) -> bool:
     os.makedirs(QA_DIR, exist_ok=True)
     ok = True
     loaded = {}
+    loaded_internal = {}
 
     label = manifest.get("character", char_id or "mecha_shark")
     print(f"\n=== Layer QA: {label} ({expected_w}x{expected_h}, {len(layers)} layers) ===")
-    print(f"{'Layer':16s} {'Size':10s} {'KB':7s} {'BBox (x0,y0,x1,y1)':24s} {'Noise':6s} {'ZeroRGB':8s} {'Halo':6s}")
-    print("-" * 86)
+    print(f"{'Layer':22s} {'Size':10s} {'KB':7s} {'BBox (x0,y0,x1,y1)':24s} {'Noise':6s} {'ZeroRGB':8s} {'Halo':6s}")
+    print("-" * 92)
 
-    for layer_def in layers:
-        name = layer_def["id"]
-        p = os.path.join(char_dir, layer_def["file"])
-        if not os.path.exists(p):
-            print(f"[FAIL] Missing layer: {p}")
+    def check_rgba_file(tag: str, file_path: str):
+        nonlocal ok
+        if not os.path.exists(file_path):
+            print(f"[FAIL] Missing layer: {file_path}")
             ok = False
-            continue
-        with Image.open(p) as im:
-            kb = os.path.getsize(p) / 1024.0
+            return None
+        with Image.open(file_path) as im:
+            kb = os.path.getsize(file_path) / 1024.0
             im_size = im.size
             if im_size != (expected_w, expected_h) or im.mode != "RGBA":
-                print(f"[FAIL] {name}: expected {expected_w}x{expected_h} RGBA, got {im_size} {im.mode}")
+                print(f"[FAIL] {tag}: expected {expected_w}x{expected_h} RGBA, got {im_size} {im.mode}")
                 ok = False
-            loaded[name] = im.convert("RGBA")
+            rgba = im.convert("RGBA")
 
-        r, g, b, a = loaded[name].split()
+        r, g, b, a = rgba.split()
         bb = a.getbbox()
         hist = a.histogram()
         noise = sum(hist[1:20])
@@ -102,7 +102,36 @@ def verify_character(char_id: str | None) -> bool:
         edge_a = a.point(lambda v: 255 if 20 <= v <= 180 else 0)
         white_halo = ImageChops.darker(bright, edge_a).histogram()[255]
 
-        print(f"{name:16s} {im_size[0]}x{im_size[1]:<4d} {kb:7.1f} {str(bb):24s} {noise:6d} {nonzero_rgb:8d} {white_halo:6d}")
+        print(f"{tag:22s} {im_size[0]}x{im_size[1]:<4d} {kb:7.1f} {str(bb):24s} {noise:6d} {nonzero_rgb:8d} {white_halo:6d}")
+        return rgba
+
+    for layer_def in layers:
+        name = layer_def["id"]
+        rgba = check_rgba_file(name, os.path.join(char_dir, layer_def["file"]))
+        if rgba is not None:
+            loaded[name] = rgba
+
+    internal_defs = [l for l in layers if l.get("internalFile")]
+    if internal_defs:
+        print(f"--- Internal Anatomy Layers ({len(internal_defs)}) ---")
+        for layer_def in internal_defs:
+            name = layer_def["id"]
+            rgba = check_rgba_file(f"{name}_int", os.path.join(char_dir, layer_def["internalFile"]))
+            if rgba is not None:
+                loaded_internal[name] = rgba
+
+    pose_entries = []
+    for layer_def in layers:
+        for pose_name, pose_spec in (layer_def.get("poses") or {}).items():
+            if pose_spec and pose_spec.get("file"):
+                pose_entries.append((layer_def["id"], pose_name, pose_spec["file"]))
+    loaded_poses = {}
+    if pose_entries:
+        print(f"--- Alternate Pose Layers ({len(pose_entries)}) ---")
+        for layer_id, pose_name, rel_file in pose_entries:
+            rgba = check_rgba_file(f"{layer_id}:{pose_name}", os.path.join(char_dir, rel_file))
+            if rgba is not None:
+                loaded_poses[(layer_id, pose_name)] = rgba
 
     if not ok:
         return False
@@ -162,7 +191,52 @@ def verify_character(char_id: str | None) -> bool:
     out_head = os.path.join(QA_DIR, f"qa_head_zoom{suffix}.png")
     head_zoom.save(out_head, optimize=True)
 
-    print(f"[QA PASS] Saved previews:\n  - {out_full}\n  - {out_head}")
+    extra_msg = ""
+    if loaded_internal:
+        comp_int = Image.new("RGBA", (expected_w, expected_h), (235, 238, 242, 255))
+        for layer_def in layers:
+            name = layer_def["id"]
+            if name in ("eyelid_l", "eyelid_r"):
+                continue
+            layer = loaded_internal.get(name, loaded[name])
+            if layer_def.get("emissive") and tint_rgb != (255, 255, 255):
+                layer = tint_image(layer, tint_rgb)
+            clip_id = layer_def.get("clipMask")
+            if clip_id and clip_id in loaded:
+                layer = clip_by_mask(layer, loaded[clip_id])
+            comp_int = Image.alpha_composite(comp_int, layer)
+        out_int = os.path.join(QA_DIR, f"qa_internal{suffix}.png")
+        comp_int.resize((tw, th), Image.LANCZOS).save(out_int, optimize=True)
+        extra_msg += f"\n  - {out_int}"
+
+    if loaded_poses:
+        pose_names = sorted({pn for (_, pn) in loaded_poses.keys()})
+        guard_sheet = Image.new("RGBA", (tw * len(pose_names), th), (255, 255, 255, 255))
+        for idx, pn in enumerate(pose_names):
+            c = Image.new("RGBA", (expected_w, expected_h), (235, 238, 242, 255))
+            top_poses = []
+            for layer_def in layers:
+                name = layer_def["id"]
+                if name in ("eyelid_l", "eyelid_r"):
+                    continue
+                if (name, pn) in loaded_poses:
+                    top_poses.append(loaded_poses[(name, pn)])
+                    continue
+                layer = loaded[name]
+                if layer_def.get("emissive") and tint_rgb != (255, 255, 255):
+                    layer = tint_image(layer, tint_rgb)
+                clip_id = layer_def.get("clipMask")
+                if clip_id and clip_id in loaded:
+                    layer = clip_by_mask(layer, loaded[clip_id])
+                c = Image.alpha_composite(c, layer)
+            for p_im in top_poses:
+                c = Image.alpha_composite(c, p_im)
+            guard_sheet.paste(c.resize((tw, th), Image.LANCZOS), (idx * tw, 0))
+        out_guards = os.path.join(QA_DIR, f"qa_guards{suffix}.png")
+        guard_sheet.save(out_guards, optimize=True)
+        extra_msg += f"\n  - {out_guards}"
+
+    print(f"[QA PASS] Saved previews:\n  - {out_full}\n  - {out_head}{extra_msg}")
     return True
 
 

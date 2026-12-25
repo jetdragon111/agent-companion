@@ -40,6 +40,57 @@
     </svg>
   </button>
 
+  <div class="destruction-bar" id="destructionBar" role="toolbar" aria-label="Destruction Tools">
+    <div class="dtool-group">
+      <button class="dtool-btn active" data-dtool="hammer" title="Impact Hammer" aria-label="Impact Hammer" aria-pressed="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m15 12-8.5 8.5a2.12 2.12 0 1 1-3-3L12 9"></path>
+          <path d="M17.64 15 22 10.64"></path>
+          <path d="m20.91 11.7-1.25-1.25c-.6-.6-.93-1.4-.93-2.25v-.86L16.01 4.6a5.56 5.56 0 0 0-3.94-1.64H9l.92.82A6.18 6.18 0 0 1 12 8.4v1.56l2 2h2.47l2.26 1.91"></path>
+        </svg>
+      </button>
+      <button class="dtool-btn" data-dtool="laser" title="Laser Cutter (Drag)" aria-label="Laser Cutter" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="4" y1="20" x2="15" y2="9"></line>
+          <path d="M15 4v3"></path>
+          <path d="M20 9h-3"></path>
+          <path d="m18.5 5.5-2 2"></path>
+          <path d="m18.5 12.5-2-2"></path>
+          <path d="m11.5 5.5 2 2"></path>
+        </svg>
+      </button>
+      <button class="dtool-btn" data-dtool="railgun" title="Railgun Shot" aria-label="Railgun" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="7"></circle>
+          <line x1="12" y1="2" x2="12" y2="6"></line>
+          <line x1="12" y1="18" x2="12" y2="22"></line>
+          <line x1="2" y1="12" x2="6" y2="12"></line>
+          <line x1="18" y1="12" x2="22" y2="12"></line>
+          <circle cx="12" cy="12" r="1.5" fill="currentColor"></circle>
+        </svg>
+      </button>
+      <button class="dtool-btn" data-dtool="shock" title="Arc Taser" aria-label="Arc Taser" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2"></polygon>
+        </svg>
+      </button>
+    </div>
+    <span class="dbar-sep" aria-hidden="true"></span>
+    <button class="dbar-action" id="btnFloatRepair" title="Repair All (R)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+        <path d="M3 3v5h5"></path>
+      </svg>
+      <span data-i18n="btnRepairShort">Repair</span>
+    </button>
+    <button class="dbar-action icon-only" id="btnFloatExitDestruction" title="Exit Destruction Mode" aria-label="Exit Destruction Mode">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="18" y1="6" x2="6" y2="18"></line>
+        <line x1="6" y1="6" x2="18" y2="18"></line>
+      </svg>
+    </button>
+  </div>
+
   <aside class="panel" id="controlPanel">
     <div class="panel-scroll-wrap" id="panelScrollWrap">
     <div class="panel-scroll" id="panelScroll">
@@ -244,6 +295,49 @@
           </div>
         </details>
 
+        <details class="acc-item" id="secDestruction">
+          <summary class="acc-head">
+            <span data-i18n="secDestruction">Destruction Mode</span>
+            <span class="acc-right">
+              <span id="destructionStatusLabel">OFF</span>
+              <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
+            </span>
+          </summary>
+          <div class="acc-body">
+            <button class="switch-row" id="swDestructionMode" role="switch" aria-checked="false" title="Enable interactive armor destruction and active defense mode (resets cleanly on exit)">
+              <span data-i18n="lblDestructionMode">Enable Destruction</span>
+              <span class="switch-pill" aria-hidden="true"></span>
+            </button>
+            <div class="destruction-controls-wrap dimmed" id="destructionControlsWrap">
+              <div class="destruction-hud-tools" id="destructionHudTools" role="group" aria-label="Destruction Tool">
+                <button class="seg-btn active" data-dtool="hammer" title="Impact Hammer" aria-pressed="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 12-8.5 8.5a2.12 2.12 0 1 1-3-3L12 9"></path><path d="M17.64 15 22 10.64"></path><path d="m20.91 11.7-1.25-1.25c-.6-.6-.93-1.4-.93-2.25v-.86L16.01 4.6a5.56 5.56 0 0 0-3.94-1.64H9l.92.82A6.18 6.18 0 0 1 12 8.4v1.56l2 2h2.47l2.26 1.91"></path></svg>
+                </button>
+                <button class="seg-btn" data-dtool="laser" title="Laser Cutter (Drag)" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="20" x2="15" y2="9"></line><path d="M15 4v3"></path><path d="M20 9h-3"></path><path d="m18.5 5.5-2 2"></path><path d="m18.5 12.5-2-2"></path></svg>
+                </button>
+                <button class="seg-btn" data-dtool="railgun" title="Railgun Shot" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"></circle><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line></svg>
+                </button>
+                <button class="seg-btn" data-dtool="shock" title="Arc Taser" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2"></polygon></svg>
+                </button>
+              </div>
+              <button class="switch-row" id="swAutoGuard" role="switch" aria-checked="true" title="Automatically raise intact left/right arm to guard incoming weapon strikes">
+                <span data-i18n="lblAutoGuard">Auto Guard</span>
+                <span class="switch-pill" aria-hidden="true"></span>
+              </button>
+              <button class="repair-action-btn" id="btnRepairAll" title="Restore all armor &amp; limbs (R)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+                  <path d="M3 3v5h5"></path>
+                </svg>
+                <span data-i18n="btnRepairAll">Repair All</span>
+              </button>
+            </div>
+          </div>
+        </details>
+
         <details class="acc-item" id="secManualRig">
           <summary class="acc-head">
             <span data-i18n="secManualRig">Manual Rig Overrides</span>
@@ -384,6 +478,7 @@
     import { WebGL2RigEngine } from "./engine.js";
     import { MechaSharkRig, evalTorsoDeform } from "./rig.js";
     import { MechaSharkSFX } from "./sfx.js";
+    import { DestructionController } from "./destruction.js";
 
     const canvas = document.getElementById("stage");
     const debugCanvas = document.getElementById("debugOverlay");
@@ -600,6 +695,24 @@
         onAutoStateChange: (nextState) => syncStateBadgeUi(nextState),
       });
 
+      let syncDestructionUi = () => {};
+      const destruction = new DestructionController(engine, {
+        onSfx: (eventName, meta) => sfx.play(eventName, meta),
+        onBubble: (kind) => {
+          const line = tr().dmgBubbles?.[kind];
+          if (line) {
+            showBubble(line, {
+              statusStyle: true,
+              accentColor: kind === "repaired" ? "var(--status-done)" : kind === "guard_block" ? "var(--accent-active)" : "var(--status-error)",
+              durationMs: 3000,
+            });
+          }
+        },
+        onStateChange: () => syncDestructionUi(),
+      });
+      engine.setDestructionController(destruction);
+      rig.setDestructionController(destruction);
+
       const unlockAudio = () => sfx.unlock();
       window.addEventListener("pointerdown", unlockAudio, { once: true });
       window.addEventListener("keydown", unlockAudio, { once: true });
@@ -658,6 +771,24 @@
           btnBubble: "Bubble",
           btnHeat1: "Heat T1",
           btnHeat2: "Heat T2",
+          secDestruction: "Destruction Mode",
+          lblDestructionMode: "Enable Destruction",
+          lblAutoGuard: "Auto Guard",
+          btnRepairAll: "Repair All",
+          btnRepairShort: "Repair",
+          toolHammer: "Impact Hammer",
+          toolLaser: "Laser Cutter (Drag)",
+          toolRailgun: "Railgun Shot",
+          toolShock: "Arc Taser",
+          tipExitDestruction: "Exit Destruction Mode",
+          dmgBubbles: {
+            guard_block: "Guard absorbed impact.",
+            armor_breach: "Exterior armor breached.",
+            internal_hit: "Warning: internal actuator hit.",
+            arm_left_fail: "Left arm actuator offline.",
+            arm_right_fail: "Right arm actuator offline.",
+            repaired: "Hull integrity restored.",
+          },
           secManualRig: "Manual Pose & Shader",
           subHintRig: "Fine-tune pose & suit shader",
           btnAutoReset: "Auto Reset",
@@ -769,6 +900,24 @@
           btnBubble: "말풍선",
           btnHeat1: "과열 1단계",
           btnHeat2: "과열 2단계",
+          secDestruction: "파괴 모드",
+          lblDestructionMode: "파괴 모드 켜기",
+          lblAutoGuard: "자동 방어 (가드)",
+          btnRepairAll: "전체 수리",
+          btnRepairShort: "수리",
+          toolHammer: "충격 해머",
+          toolLaser: "레이저 커터 (드래그)",
+          toolRailgun: "관통 레일건",
+          toolShock: "전기 쇼크",
+          tipExitDestruction: "파괴 모드 종료",
+          dmgBubbles: {
+            guard_block: "가드로 충격을 막아냈습니다.",
+            armor_breach: "외장갑 손상 감지.",
+            internal_hit: "경고: 내부 구동계 피격.",
+            arm_left_fail: "좌측 팔 액추에이터 출력 상실.",
+            arm_right_fail: "우측 팔 액추에이터 출력 상실.",
+            repaired: "외장 및 구동계 수리 완료.",
+          },
           secManualRig: "포즈 · 질감 수동 조정",
           subHintRig: "표정 · 포즈 · 슈트 질감 미세 조정",
           btnAutoReset: "자동 복원",
@@ -1324,6 +1473,7 @@
             onSfx: (eventName, meta) => sfx.play(eventName, meta),
             onAutoStateChange: (nextState) => syncStateBadgeUi(nextState),
           });
+          rig.setDestructionController(destruction);
           rig.audioReactiveEnabled = prevAudioEnabled;
           rig.audioSensitivity = prevAudioSens;
           rig.overrides.physicsStrength = prevOverrides.physicsStrength;
@@ -1377,6 +1527,7 @@
                 onSfx: (eventName, meta) => sfx.play(eventName, meta),
                 onAutoStateChange: (nextState) => syncStateBadgeUi(nextState),
               });
+              rig.setDestructionController(destruction);
               rig.audioReactiveEnabled = prevAudioEnabled;
               rig.audioSensitivity = prevAudioSens;
               rig.overrides.physicsStrength = prevOverrides.physicsStrength;
@@ -1679,6 +1830,21 @@
         for (const [k, btn] of camBtnMap) {
           if (dict.cameras[k]) btn.textContent = dict.cameras[k];
         }
+        const toolTipMap = {
+          hammer: dict.toolHammer,
+          laser: dict.toolLaser,
+          railgun: dict.toolRailgun,
+          shock: dict.toolShock,
+        };
+        document.querySelectorAll("[data-dtool]").forEach((b) => {
+          const tip = toolTipMap[b.dataset.dtool];
+          if (tip) {
+            b.title = tip;
+            b.setAttribute("aria-label", tip);
+          }
+        });
+        const btnExitD = document.getElementById("btnFloatExitDestruction");
+        if (btnExitD && dict.tipExitDestruction) btnExitD.title = dict.tipExitDestruction;
         syncStateBadgeUi(rig.stateName, currentStatusDetail);
         syncUpdateUi();
         if (persistLocal) {
@@ -2289,6 +2455,60 @@
         }, 6800);
       });
 
+      // Destruction Mode Controls (default OFF; zero overhead when off)
+      const swDestructionMode = document.getElementById("swDestructionMode");
+      const swAutoGuard = document.getElementById("swAutoGuard");
+      const destructionStatusLabel = document.getElementById("destructionStatusLabel");
+      const destructionControlsWrap = document.getElementById("destructionControlsWrap");
+      const btnRepairAll = document.getElementById("btnRepairAll");
+      const btnFloatRepair = document.getElementById("btnFloatRepair");
+      const btnFloatExitDestruction = document.getElementById("btnFloatExitDestruction");
+      const allDtoolBtns = Array.from(document.querySelectorAll("[data-dtool]"));
+
+      syncDestructionUi = () => {
+        const on = destruction.enabled;
+        document.body.classList.toggle("destruction-mode", on);
+        if (swDestructionMode) swDestructionMode.setAttribute("aria-checked", on ? "true" : "false");
+        if (swAutoGuard) swAutoGuard.setAttribute("aria-checked", destruction.autoGuard ? "true" : "false");
+        if (destructionStatusLabel) destructionStatusLabel.textContent = on ? "ON" : "OFF";
+        if (destructionControlsWrap) destructionControlsWrap.classList.toggle("dimmed", !on);
+        for (const b of allDtoolBtns) {
+          const active = b.dataset.dtool === destruction.tool;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-pressed", active ? "true" : "false");
+        }
+        invalidateUiRects();
+      };
+      syncDestructionUi();
+
+      swDestructionMode?.addEventListener("click", () => {
+        sfx.unlock();
+        destruction.setEnabled(!destruction.enabled);
+        bumpRenderActivity(true);
+      });
+      btnFloatExitDestruction?.addEventListener("click", () => {
+        destruction.setEnabled(false);
+        bumpRenderActivity();
+      });
+      swAutoGuard?.addEventListener("click", () => {
+        destruction.setAutoGuard(!destruction.autoGuard);
+        bumpRenderActivity();
+      });
+      for (const btn of allDtoolBtns) {
+        btn.addEventListener("click", () => {
+          sfx.unlock();
+          if (btn.dataset.dtool) destruction.setTool(btn.dataset.dtool);
+          bumpRenderActivity();
+        });
+      }
+      const triggerRepair = () => {
+        sfx.unlock();
+        destruction.repairAll(true);
+        bumpRenderActivity(true);
+      };
+      btnRepairAll?.addEventListener("click", triggerRepair);
+      btnFloatRepair?.addEventListener("click", triggerRepair);
+
       // Move / Resize window mode
       let moveUnlocked = false;
       function setMoveUnlocked(on) {
@@ -2381,6 +2601,11 @@
         if (!pointerDown && e.target === canvas) {
           lastHoverX = e.clientX;
           lastHoverY = e.clientY;
+          if (destruction.enabled && !moveUnlocked && !panViewMode) {
+            const cPt = engine.screenToCanvas(e.clientX, e.clientY);
+            destruction.updateThreatPointer(cPt.x, cPt.y, true);
+            bumpRenderActivity(true);
+          }
           if (!hoverCheckPending) {
             hoverCheckPending = true;
             requestAnimationFrame(() => {
@@ -2391,6 +2616,8 @@
               if (hover) bumpRenderActivity();
             });
           }
+        } else if (!pointerDown && destruction.enabled && e.target !== canvas) {
+          destruction.updateThreatPointer(0, 0, false);
         }
 
         if (!pointerDown) return;
@@ -2399,6 +2626,20 @@
         const dxPx = e.clientX - lastX;
         const dyPx = e.clientY - lastY;
         const totalMove = Math.hypot(e.clientX - downX, e.clientY - downY);
+
+        if (dragMode === "destroy") {
+          const cPt = engine.screenToCanvas(e.clientX, e.clientY);
+          destruction.updateThreatPointer(cPt.x, cPt.y, true);
+          const liveHit = engine.hitTestPoint(e.clientX, e.clientY);
+          if (liveHit) {
+            destruction.applyDragTool(liveHit, rig);
+          } else {
+            destruction.endDragTool();
+          }
+          lastX = e.clientX;
+          lastY = e.clientY;
+          return;
+        }
 
         if (dragMode === "poke" && totalMove > 7) {
           if (downHit) {
@@ -2447,6 +2688,8 @@
 
       document.documentElement.addEventListener("pointerleave", () => {
         rig.pointerActive = false;
+        destruction.updateThreatPointer(0, 0, false);
+        destruction.endDragTool();
       });
 
       canvas.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -2479,13 +2722,25 @@
         petAccumDx = 0;
         petAccumDy = 0;
         downHit = engine.hitTestPoint(e.clientX, e.clientY);
-        dragMode = downHit && !e.shiftKey ? "poke" : "pan";
+        if (destruction.enabled && downHit && !e.shiftKey) {
+          dragMode = "destroy";
+          const cPt = engine.screenToCanvas(e.clientX, e.clientY);
+          destruction.updateThreatPointer(cPt.x, cPt.y, true);
+          if (destruction.tool === "laser") {
+            destruction.applyDragTool(downHit, rig);
+          } else {
+            destruction.applyImpact(downHit, rig);
+          }
+        } else {
+          dragMode = downHit && !e.shiftKey ? "poke" : "pan";
+        }
       });
 
       function resetPointerState() {
         pointerDown = false;
         dragMode = null;
         downHit = null;
+        destruction.endDragTool();
       }
 
       window.addEventListener("pointerup", (e) => {
@@ -2529,6 +2784,9 @@
           return;
         } else if (e.key === "h" || e.key === "H") {
           toggleHudVisibility();
+        } else if ((e.key === "r" || e.key === "R") && destruction.enabled) {
+          destruction.repairAll(true);
+          bumpRenderActivity(true);
         } else if (e.key >= "1" && e.key <= "9") {
           const k = STATE_ORDER[parseInt(e.key, 10) - 1];
           if (k) applyState(k);
@@ -3113,6 +3371,7 @@
       if (isTauri) {
         let lastIgnoreCursor = null;
         const hudToggleEl = document.getElementById("hudToggle");
+        const destructionBarEl = document.getElementById("destructionBar");
         const controlPanelEl = document.getElementById("controlPanel");
         const seGripEl = document.querySelector('.resize-handle[data-dir="SouthEast"]');
         let uiRectCache = null;
@@ -3137,6 +3396,7 @@
             }
             uiRectCache = {
               hudToggle: hudToggleEl ? hudToggleEl.getBoundingClientRect() : null,
+              destructionBar: destructionBarEl ? destructionBarEl.getBoundingClientRect() : null,
               controlPanel: controlPanelEl ? controlPanelEl.getBoundingClientRect() : null,
               seGrip: seGripEl ? seGripEl.getBoundingClientRect() : null,
               bubbleStack: bubbleRects.length > 0 && bubbleStackEl ? bubbleStackEl.getBoundingClientRect() : null,
@@ -3162,6 +3422,7 @@
             if (pointInRect(rects.seGrip, clientX, clientY, 4)) return true;
           }
           if (pointInRect(rects.hudToggle, clientX, clientY, 4)) return true;
+          if (destruction.enabled && pointInRect(rects.destructionBar, clientX, clientY, 4)) return true;
           if (rects.bubbleStack && pointInRect(rects.bubbleStack, clientX, clientY, 4)) {
             for (const br of rects.bubbleRects) {
               if (pointInRect(br, clientX, clientY, 2)) {
@@ -3358,6 +3619,11 @@
         },
         getState: () => rig.stateName,
         isBridgeConnected: () => bridgeConnected,
+        setDestructionMode: (on) => destruction.setEnabled(Boolean(on)),
+        setDestructionTool: (tool) => destruction.setTool(tool),
+        setAutoGuard: (on) => destruction.setAutoGuard(Boolean(on)),
+        repairAll: () => destruction.repairAll(true),
+        getDestructionState: () => destruction.getSnapshot(),
       };
 
       function isAllowedMessageOrigin(origin) {

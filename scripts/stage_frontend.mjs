@@ -438,7 +438,25 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
     const key = name.toLowerCase();
     if (!seenFiles.has(key)) {
       seenFiles.add(key);
-      stageTargets.push({ name, def: layer, isVariant: false });
+      stageTargets.push({ name, def: layer, poseSpec: null, isVariant: false, isInternal: false, isPose: false });
+    }
+    for (const poseSpec of Object.values(layer.poses || {})) {
+      if (!poseSpec?.file) continue;
+      const pName = path.basename(poseSpec.file);
+      const pKey = pName.toLowerCase();
+      if (!seenFiles.has(pKey)) {
+        seenFiles.add(pKey);
+        stageTargets.push({ name: pName, def: layer, poseSpec, isVariant: false, isInternal: false, isPose: true });
+      }
+    }
+  }
+  for (const layer of manifest.layers || []) {
+    if (!layer.internalFile) continue;
+    const name = path.basename(layer.internalFile);
+    const key = name.toLowerCase();
+    if (!seenFiles.has(key)) {
+      seenFiles.add(key);
+      stageTargets.push({ name, def: layer, poseSpec: null, isVariant: true, isInternal: true, isPose: false });
     }
   }
   for (const spec of Object.values(manifest.variants || {})) {
@@ -448,7 +466,7 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
       const key = name.toLowerCase();
       if (!seenFiles.has(key)) {
         seenFiles.add(key);
-        stageTargets.push({ name, def: layerDefById.get(layerId) || null, isVariant: true });
+        stageTargets.push({ name, def: layerDefById.get(layerId) || null, poseSpec: null, isVariant: true, isInternal: false, isPose: false });
       }
     }
   }
@@ -473,10 +491,10 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
     const runPhase = (targets) => {
       const pendingJobs = [];
       for (const target of targets) {
-        const { name, def, isVariant } = target;
+        const { name, def, poseSpec, isVariant, isInternal, isPose } = target;
         const srcPath = path.join(layersSrc, name);
         if (!fs.existsSync(srcPath)) {
-          if (!isVariant) throw new Error(`Missing manifest layer PNG: ${srcPath}`);
+          if (!isVariant || isInternal) throw new Error(`Missing manifest layer PNG: ${srcPath}`);
           continue;
         }
         const srcBuf = fs.readFileSync(srcPath);
@@ -485,9 +503,10 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
         const webpName = name.replace(/\.png$/i, ".webp");
         const dstWebpPath = path.join(layersDst, webpName);
         const pad = computeLayerCropPad(def);
-        const exact = shouldKeepExactTransparentRgb(def);
+        const exact = isInternal || isPose ? false : shouldKeepExactTransparentRgb(def);
         const fixedCrop = isVariant && Array.isArray(def?.cropRect) && def.cropRect.length === 4 ? def.cropRect : null;
-        const cacheKey = computeWebpCacheKey(srcBuf, def, pad, exact, fixedCrop);
+        const targetBbox = isPose ? (poseSpec?.bbox || null) : (def?.bbox || null);
+        const cacheKey = computeWebpCacheKey(srcBuf, { bbox: targetBbox }, pad, exact, fixedCrop);
         const cacheWebp = path.join(CACHE_DIR, `${cacheKey}.webp`);
         const cacheMeta = path.join(CACHE_DIR, `${cacheKey}.json`);
 
@@ -495,7 +514,9 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
           try {
             const meta = JSON.parse(fs.readFileSync(cacheMeta, "utf-8"));
             fs.copyFileSync(cacheWebp, dstWebpPath);
-            if (!isVariant && Array.isArray(meta.cropRect) && meta.cropRect.length === 4) {
+            if (isPose && Array.isArray(meta.cropRect) && meta.cropRect.length === 4) {
+              poseSpec.cropRect = meta.cropRect;
+            } else if (!isVariant && Array.isArray(meta.cropRect) && meta.cropRect.length === 4) {
               def.cropRect = meta.cropRect;
             }
             if (meta.origW === manifest.canvas.width && meta.origH === manifest.canvas.height) {
@@ -523,7 +544,7 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
           pad,
           exact,
           fixedCrop,
-          defBbox: def?.bbox || null,
+          defBbox: targetBbox,
         });
       }
 
@@ -552,8 +573,10 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
         const results = JSON.parse(res.stdout);
         for (const r of results) {
           const job = pendingJobs[r.idx];
-          const { name, def, isVariant } = job.target;
-          if (!isVariant && Array.isArray(r.cropRect) && r.cropRect.length === 4) {
+          const { name, def, poseSpec, isVariant, isPose } = job.target;
+          if (isPose && Array.isArray(r.cropRect) && r.cropRect.length === 4) {
+            poseSpec.cropRect = r.cropRect;
+          } else if (!isVariant && Array.isArray(r.cropRect) && r.cropRect.length === 4) {
             def.cropRect = r.cropRect;
           }
           if (r.origW === manifest.canvas.width && r.origH === manifest.canvas.height) {
@@ -573,12 +596,30 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
 
     // Point staged dist/ manifest entries to their lossless .webp filenames
     for (const layer of manifest.layers || []) {
-      if (!layer.file) continue;
-      const base = path.basename(layer.file).toLowerCase();
-      const mapped = stagedExtByName.get(base);
-      if (mapped) {
-        const dir = path.posix.dirname(layer.file.replace(/\\/g, "/"));
-        layer.file = dir === "." ? mapped : `${dir}/${mapped}`;
+      if (layer.file) {
+        const base = path.basename(layer.file).toLowerCase();
+        const mapped = stagedExtByName.get(base);
+        if (mapped) {
+          const dir = path.posix.dirname(layer.file.replace(/\\/g, "/"));
+          layer.file = dir === "." ? mapped : `${dir}/${mapped}`;
+        }
+      }
+      if (layer.internalFile) {
+        const base = path.basename(layer.internalFile).toLowerCase();
+        const mapped = stagedExtByName.get(base);
+        if (mapped) {
+          const dir = path.posix.dirname(layer.internalFile.replace(/\\/g, "/"));
+          layer.internalFile = dir === "." ? mapped : `${dir}/${mapped}`;
+        }
+      }
+      for (const poseSpec of Object.values(layer.poses || {})) {
+        if (!poseSpec?.file) continue;
+        const base = path.basename(poseSpec.file).toLowerCase();
+        const mapped = stagedExtByName.get(base);
+        if (mapped) {
+          const dir = path.posix.dirname(poseSpec.file.replace(/\\/g, "/"));
+          poseSpec.file = dir === "." ? mapped : `${dir}/${mapped}`;
+        }
       }
     }
     for (const spec of Object.values(manifest.variants || {})) {
@@ -613,10 +654,10 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
     };
   }
 
-  for (const { name, def, isVariant } of stageTargets) {
+  for (const { name, def, poseSpec, isVariant, isInternal, isPose } of stageTargets) {
     const srcPath = path.join(layersSrc, name);
     if (!fs.existsSync(srcPath)) {
-      if (!isVariant) {
+      if (!isVariant || isInternal) {
         throw new Error(`Missing manifest layer PNG: ${srcPath}`);
       }
       continue;
@@ -651,11 +692,12 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
           }
         }
         if (maxX >= minX && maxY >= minY) {
-          if (Array.isArray(def.bbox) && def.bbox.length === 4) {
-            minX = Math.min(minX, Math.floor(def.bbox[0]));
-            minY = Math.min(minY, Math.floor(def.bbox[1]));
-            maxX = Math.max(maxX, Math.ceil(def.bbox[2]));
-            maxY = Math.max(maxY, Math.ceil(def.bbox[3]));
+          const refBbox = isPose ? poseSpec?.bbox : def.bbox;
+          if (Array.isArray(refBbox) && refBbox.length === 4) {
+            minX = Math.min(minX, Math.floor(refBbox[0]));
+            minY = Math.min(minY, Math.floor(refBbox[1]));
+            maxX = Math.max(maxX, Math.ceil(refBbox[2]));
+            maxY = Math.max(maxY, Math.ceil(refBbox[3]));
           }
           // Per-layer padding covers mesh pad (16px) + per-layer Ambient Rim radius (0px / 14px face / 34px body)
           const pad = computeLayerCropPad(def);
@@ -672,7 +714,9 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
         const croppedRgba = cropRgba(rgba, width, rx0, ry0, rw, rh);
         const outPng = encodeRgbaPng(croppedRgba, rw, rh, useOxipng);
         fs.writeFileSync(dstPath, outPng);
-        if (!isVariant) {
+        if (isPose && poseSpec) {
+          poseSpec.cropRect = [rx0, ry0, rw, rh];
+        } else if (!isVariant) {
           def.cropRect = [rx0, ry0, rw, rh];
         }
         croppedPixels += rw * rh;
