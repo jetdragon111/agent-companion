@@ -594,20 +594,21 @@ void main() {
                 }
               }
             }
-            float iSlope = clamp(dot(iGrad, vec2(0.7071, 0.7071)) * 5.8, -0.56, 0.56) * iDentW;
+            vec3 iOrigRgb = innerRgb;
+            float iSlope = clamp(dot(iGrad, vec2(0.7071, 0.7071)) * 5.4, -0.46, 0.48) * iDentW;
             innerRgb = clamp(
-              innerRgb * (1.0 + iSlope * 0.72) + max(0.0, iSlope) * vec3(0.14, 0.16, 0.20),
+              innerRgb * (1.0 + iSlope * 0.62) + max(0.0, iSlope) * vec3(0.14, 0.16, 0.20),
               0.0,
               1.0
             );
 
             // 2) Sharp dark recessed impact cracks & metallic gouges (crisp & opaque, never milky/white)
             float scarGate = smoothstep(0.03, 0.20, intDmgLoc);
-            float scarCore = smoothstep(0.28, 0.68, intCrackLoc) * scarGate * iNotInk;
+            float scarCore = smoothstep(0.30, 0.70, intCrackLoc) * scarGate * iNotInk;
             float scarRim = smoothstep(0.12, 0.34, intCrackLoc) * (1.0 - smoothstep(0.34, 0.58, intCrackLoc)) * scarGate * iNotInk;
-            vec3 bareSteel = clamp(innerRgb * 1.20 + vec3(0.05, 0.06, 0.08), 0.0, 0.80);
-            innerRgb = mix(innerRgb, bareSteel, scarRim * 0.28);
-            innerRgb = mix(innerRgb, innerRgb * vec3(0.22, 0.24, 0.28), clamp(scarCore * 0.82, 0.0, 0.80));
+            vec3 bareSteel = clamp(innerRgb * 1.18 + vec3(0.05, 0.06, 0.08), 0.0, 0.80);
+            innerRgb = mix(innerRgb, bareSteel, scarRim * 0.26);
+            innerRgb = mix(innerRgb, innerRgb * vec3(0.32, 0.34, 0.38), clamp(scarCore * 0.68, 0.0, 0.66));
 
             // 3) Organic non-periodic 2-octave value-noise heat-tempering & oil/oxide weathering (locked to intPos!)
             float n1 = valueNoise2(intPos * 0.022);
@@ -616,12 +617,14 @@ void main() {
 
             // Burnt-bronze -> tempered steel-blue oxidation halo around damaged steel
             float temperBand = smoothstep(0.06, 0.44, intDmgLoc) * (0.55 + 0.45 * organicPatina) * iNotInk;
-            vec3 temperCol = mix(vec3(0.84, 0.62, 0.42), vec3(0.56, 0.68, 0.88), smoothstep(0.42, 0.88, intDmgLoc));
-            innerRgb = mix(innerRgb, innerRgb * temperCol, clamp(temperBand * 0.48, 0.0, 0.46));
+            vec3 temperCol = mix(vec3(0.92, 0.74, 0.54), vec3(0.68, 0.78, 0.96), smoothstep(0.42, 0.88, intDmgLoc));
+            innerRgb = mix(innerRgb, innerRgb * temperCol, clamp(temperBand * 0.38, 0.0, 0.36));
 
-            // Controlled organic carbon/oil grime (clearly battered & weathered, never pitch-black or striped)
-            float grimeAmt = clamp(intDmgLoc * 0.30 + intScorchLoc * 0.12, 0.0, 0.38) * (0.62 + 0.38 * organicPatina);
-            innerRgb = mix(innerRgb, innerRgb * vec3(0.50, 0.49, 0.52), grimeAmt);
+            // Controlled organic carbon/oil grime + combined darkening floor so overlapping effects NEVER turn black!
+            float grimeAmt = clamp(intDmgLoc * 0.22 + intScorchLoc * 0.09, 0.0, 0.26) * (0.62 + 0.38 * organicPatina);
+            innerRgb = mix(innerRgb, innerRgb * vec3(0.60, 0.59, 0.62), grimeAmt);
+            float minKeep = mix(0.56, 0.38, scarCore);
+            innerRgb = max(innerRgb, iOrigRgb * minKeep);
           }
         }
       } else if (uHasInternalTex == 0) {
