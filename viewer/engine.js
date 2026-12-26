@@ -303,6 +303,7 @@ uniform float uSuitPattern;
 uniform vec4  uPatternBounds;     // (minX, minY, maxX, maxY) in master canvas px for suit pattern
 uniform float uGroinPatternScale; // 1.0 for standard, lower (~0.42) for non-standard variations on groin
 uniform float uHipSeamFeather;    // 1.0 on torso_base to smoothly blend lower lateral hip-armor cut into legs_base
+uniform float uCableRootFade;     // 1.0 on severed-socket dangling cables to fade top edge smoothly inside dark socket
 uniform vec3  uRimColor;          // Ambient screen-edge rim light RGB (0..1)
 uniform float uRimIntensity;      // 0..1 effective rim strength (scaled per layer; 0 on emissive eyes)
 uniform float uRimRadius;         // Per-layer rim feather radius in canonical px (tighter on face, wider on body)
@@ -425,6 +426,15 @@ void main() {
       alpha *= seamFade;
       if (alpha < 0.004) discard;
     }
+  }
+
+  if (uCableRootFade > 0.5 && uIsBloom == 0) {
+    // Smoothly embed dangling cable roots into dark mechanical socket cavities (eliminates flat horizontal top cut)
+    float rootAlpha = smoothstep(0.0, 0.18, vTexCoord.y);
+    float cavityAo = mix(0.28, 1.0, smoothstep(0.0, 0.28, vTexCoord.y));
+    rgb *= cavityAo;
+    alpha *= rootAlpha;
+    if (alpha < 0.004) discard;
   }
 
   float fragLum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
@@ -557,33 +567,27 @@ void main() {
         innerRgb = mix(innerRgb, vec3(0.44, 0.30, 0.18), pipeMask * 0.38);
       }
 
-      // Visibility-preserving internal mechanical wear (retains >= 65% illustration brightness & hue;
-      // shows damage via bright metallic scratches, hairline fractures, micro-dents & warm crease glow)
+      // Pure cold industrial mechanical wear on exposed internal machinery (retains >= 68% illustration detail;
+      // zero reddish/brownish organic wound tints — uses cool titanium scrapes, soot grime & sharp metallic fractures)
       if (uHasInternalTex != 2 && intDmg > 0.005) {
-        vec3 temperTint = vec3(0.76, 0.72, 0.70);
-        float wearAmt = clamp(intDmg * 0.72, 0.0, 0.72);
-        innerRgb = mix(innerRgb, innerRgb * temperTint, wearAmt);
+        vec3 gunmetalPatina = vec3(0.68, 0.72, 0.78);
+        float wearAmt = clamp(intDmg * 0.58, 0.0, 0.58);
+        innerRgb = mix(innerRgb, innerRgb * gunmetalPatina, wearAmt);
 
-        // Bright scraped-metal highlights along fractures + fine directional graze scratches
-        float scratchDir = sin(vLocalPos.x * 0.26 + vLocalPos.y * 0.19 + sin(vLocalPos.y * 0.07) * 2.4);
-        float scratchFine = smoothstep(0.86, 0.98, abs(scratchDir)) * smoothstep(0.14, 0.55, intDmg);
-        float scrapeEdge = smoothstep(0.08, 0.38, crack) * (1.0 - smoothstep(0.38, 0.74, crack));
-        float brightScrape = clamp(scrapeEdge * (0.48 + intDmg * 0.42) + scratchFine * 0.42, 0.0, 0.78);
-        vec3 steelGleam = mix(innerRgb * 1.45 + vec3(0.12, 0.14, 0.17), vec3(0.84, 0.88, 0.94), 0.52);
-        innerRgb = mix(innerRgb, clamp(steelGleam, 0.0, 1.0), brightScrape);
+        // Crisp cool-silver chipped-steel highlights strictly along mechanical fracture edges
+        float scrapeEdge = smoothstep(0.12, 0.40, crack) * (1.0 - smoothstep(0.42, 0.76, crack));
+        float brightScrape = clamp(scrapeEdge * (0.42 + intDmg * 0.36), 0.0, 0.68);
+        vec3 titaniumEdge = mix(innerRgb * 1.35 + vec3(0.08, 0.11, 0.15), vec3(0.82, 0.88, 0.96), 0.48);
+        innerRgb = mix(innerRgb, clamp(titaniumEdge, 0.0, 1.0), brightScrape);
 
-        // Crisp narrow hairline fracture core (bounded contrast; never paints over the asset with black)
-        float hairCrack = smoothstep(0.46, 0.86, crack) * clamp(0.35 + intDmg * 0.45, 0.0, 0.62);
-        innerRgb = mix(innerRgb, innerRgb * 0.26 + vec3(0.02, 0.022, 0.028), hairCrack);
-
-        // Subtle warm thermal amber oxidation along deep battered fractures
-        float emberCrease = smoothstep(0.34, 0.78, crack) * smoothstep(0.28, 0.85, intDmg) * 0.22;
-        innerRgb = clamp(innerRgb + vec3(0.85, 0.34, 0.08) * emberCrease, 0.0, 1.0);
+        // Sharp narrow gunmetal fracture core (never paints dark muddy blotches over machinery)
+        float hairCrack = smoothstep(0.48, 0.86, crack) * clamp(0.32 + intDmg * 0.38, 0.0, 0.56);
+        innerRgb = mix(innerRgb, innerRgb * 0.24 + vec3(0.024, 0.030, 0.040), hairCrack);
       }
 
       // Overhang drop shadow inside breach + crisp sheared metallic thickness bevel on the lip
       float shadowLip = clamp((1.0 - bTL) * 0.78 + (1.0 - jaggedBreach) * 0.44, 0.0, 0.82);
-      innerRgb *= (1.0 - shadowLip * 0.40) * (1.0 - scorch * 0.14);
+      innerRgb *= (1.0 - shadowLip * 0.38) * (1.0 - scorch * 0.16);
       float bevelLight = clamp(0.42 + (bBR - bTL) * 0.85, 0.16, 0.96);
       vec3 bevelCol = mix(vec3(0.20, 0.23, 0.28), vec3(0.72, 0.78, 0.85), bevelLight);
 
@@ -610,9 +614,10 @@ void main() {
         rgb = mix(rgb, bevelCol, outerLip * 0.72);
       }
     }
-    if (heat > 0.01) {
-      vec3 hotCol = mix(vec3(0.96, 0.24, 0.04), vec3(1.0, 0.90, 0.54), smoothstep(0.35, 0.94, heat));
-      rgb = mix(rgb, hotCol, clamp(heat * 0.94, 0.0, 0.96));
+    if (heat > 0.08) {
+      float hVis = smoothstep(0.08, 0.92, heat);
+      vec3 hotCol = mix(vec3(1.0, 0.52, 0.10), vec3(1.0, 0.95, 0.70), smoothstep(0.38, 0.92, heat));
+      rgb = mix(rgb, hotCol, clamp(hVis * 0.92, 0.0, 0.95));
     }
   }
 
@@ -1106,6 +1111,7 @@ export class WebGL2RigEngine {
       patternBounds: gl.getUniformLocation(prog, "uPatternBounds"),
       groinPatternScale: gl.getUniformLocation(prog, "uGroinPatternScale"),
       hipSeamFeather: gl.getUniformLocation(prog, "uHipSeamFeather"),
+      cableRootFade: gl.getUniformLocation(prog, "uCableRootFade"),
       rimColor: gl.getUniformLocation(prog, "uRimColor"),
       rimIntensity: gl.getUniformLocation(prog, "uRimIntensity"),
       rimRadius: gl.getUniformLocation(prog, "uRimRadius"),
@@ -2707,15 +2713,63 @@ export class WebGL2RigEngine {
   }
 
   /**
-   * Transform a local pixel point on a layer into world master-canvas coordinates using its evaluated worldMat.
+   * Transform a local pixel point on a layer into world master-canvas coordinates,
+   * including live vertex-shader local deformation (`torso_breath`, `neck_soft`)
+   * so severed-socket dangling cables, breaches, and fluid drips stay 100% pixel-welded.
    */
   transformLayerPoint(layerId, lx, ly) {
     const layer = this.layerMap.get(layerId);
     if (!layer) return { x: lx, y: ly };
+    let px = lx;
+    let py = ly;
+    const dMode = layer.deformMode;
+    const dp = layer.pose?.deformParams;
+    if (dp && dMode === 1) {
+      // Exact mirror of VERT_SRC `torso_breath` structural deformation (breath, lean, chestPuff)
+      const bb = layer.activeBbox || layer.def?.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
+      const y0 = Math.max(0, bb[1] - 16);
+      const y1 = Math.min(this.canvasHeight, bb[3] + 16);
+      const fy = Math.max(0, Math.min(1, (ly - y0) / Math.max(1, y1 - y0)));
+      const breath = dp[0];
+      const lean = dp[1];
+      const chestPuff = dp[2];
+      const upperW = smoothstepJS(0.84, 0.14, fy);
+      const midChest = Math.sin(Math.max(0, Math.min(1, (0.84 - fy) / 0.84)) * 3.14159);
+      const pivX = layer.pivotPx[0];
+      const pivY = layer.pivotPx[1];
+      px += (lx - pivX) * ((breath * 0.011 + chestPuff * 0.014) * midChest)
+          + Math.sin(lean) * (pivY - ly) * upperW;
+      py += -(breath * 9.0 + chestPuff * 10.0) * upperW
+          + (1.0 - Math.cos(lean)) * (pivY - ly) * 0.35 * upperW;
+    } else if (dp && dMode === 6) {
+      // Exact mirror of VERT_SRC `neck_soft` upper collar head-bridge deformation
+      const bb = layer.activeBbox || layer.def?.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
+      const x0 = Math.max(0, bb[0] - 16);
+      const y0 = Math.max(0, bb[1] - 16);
+      const x1 = Math.min(this.canvasWidth, bb[2] + 16);
+      const y1 = Math.min(this.canvasHeight, bb[3] + 16);
+      const fx = Math.max(0, Math.min(1, (lx - x0) / Math.max(1, x1 - x0)));
+      const fy = Math.max(0, Math.min(1, (ly - y0) / Math.max(1, y1 - y0)));
+      const upperFollow =
+        smoothstepJS(0.58, 0.10, fy) *
+        smoothstepJS(0.18, 0.31, fx) *
+        smoothstepJS(0.82, 0.69, fx);
+      if (upperFollow > 1e-4) {
+        const hx = this.headPivotPx[0];
+        const hy = this.headPivotPx[1];
+        const rx = lx - hx;
+        const ry = ly - hy;
+        const a = dp[2] * upperFollow;
+        const c = Math.cos(a);
+        const s = Math.sin(a);
+        px += (hx + (rx * c - ry * s) - lx) + dp[0] * upperFollow;
+        py += (hy + (rx * s + ry * c) - ly) + dp[1] * upperFollow;
+      }
+    }
     const m = layer.worldMat;
     return {
-      x: m[0] * lx + m[3] * ly + m[6],
-      y: m[1] * lx + m[4] * ly + m[7],
+      x: m[0] * px + m[3] * py + m[6],
+      y: m[1] * px + m[4] * py + m[7],
     };
   }
 
@@ -3156,6 +3210,7 @@ export class WebGL2RigEngine {
       gl.uniform1i(this.uniforms.internalTex, 4);
       gl.uniform1i(this.uniforms.useDamage, 0);
       gl.uniform1i(this.uniforms.hasInternalTex, 0);
+      gl.uniform1f(this.uniforms.cableRootFade, 0.0);
       gl.uniformMatrix3fv(this.uniforms.invMaskMat, false, this._identityMat);
       gl.uniform4f(this.uniforms.maskRect, 0, 0, this.canvasWidth, this.canvasHeight);
     }
@@ -3179,11 +3234,22 @@ export class WebGL2RigEngine {
     let lastBlush = -1;
     let lastSuitPattern = -1;
     let lastHipFeather = -1;
+    let lastCableFade = -1;
     let lastRimInt = -1;
     let lastRimRad = -1;
 
     const danglingList = this.destruction?.getDanglingCables?.();
     const hasDangling = Boolean(danglingList && danglingList.length > 0 && this._danglingStripMesh);
+    // Zero-frame-lag anchor sync: re-evaluate every cable root after `_updateHierarchy()` so cables
+    // stay 100% pixel-welded to moving torso_base/pelvis_base/neck_collar sockets every frame!
+    if (hasDangling) {
+      for (let i = 0; i < danglingList.length; i++) {
+        const c = danglingList[i];
+        const livePt = this.transformLayerPoint(c.parentId, c.lx, c.ly);
+        c.worldX = livePt.x;
+        c.worldY = livePt.y;
+      }
+    }
     const drawDanglingRange = (minZ, maxZ) => {
       if (!hasDangling) return;
       const strip = this._danglingStripMesh;
@@ -3205,6 +3271,7 @@ export class WebGL2RigEngine {
           if (lastBlush !== 0) { gl.uniform1f(u.blush, 0.0); lastBlush = 0; }
           if (lastSuitPattern !== 0.0) { gl.uniform1f(u.suitPattern, 0.0); lastSuitPattern = 0.0; }
           if (lastHipFeather !== 0.0) { gl.uniform1f(u.hipSeamFeather, 0.0); lastHipFeather = 0.0; }
+          if (lastCableFade !== 1.0) { gl.uniform1f(u.cableRootFade, 1.0); lastCableFade = 1.0; }
           if (lastRimInt !== 0.0) { gl.uniform1f(u.rimIntensity, 0.0); lastRimInt = 0.0; }
           if (lastUseDamage !== 0) { gl.uniform1i(u.useDamage, 0); lastUseDamage = 0; }
           gl.bindVertexArray(strip.vao);
@@ -3333,6 +3400,10 @@ export class WebGL2RigEngine {
       if (hipVal !== lastHipFeather) {
         gl.uniform1f(u.hipSeamFeather, hipVal);
         lastHipFeather = hipVal;
+      }
+      if (lastCableFade !== 0.0) {
+        gl.uniform1f(u.cableRootFade, 0.0);
+        lastCableFade = 0.0;
       }
 
       const rimIntVal = layer.canHaveRim ? rimGlobal * layer.rimScale : 0.0;
@@ -3464,6 +3535,10 @@ export class WebGL2RigEngine {
         gl.uniform1f(u.hipSeamFeather, 0.0);
         lastHipFeather = 0.0;
       }
+      if (lastCableFade !== 0.0) {
+        gl.uniform1f(u.cableRootFade, 0.0);
+        lastCableFade = 0.0;
+      }
       if (lastRimInt !== 0.0) {
         gl.uniform1f(u.rimIntensity, 0.0);
         lastRimInt = 0.0;
@@ -3471,9 +3546,8 @@ export class WebGL2RigEngine {
       for (let i = 0; i < debrisList.length; i++) {
         const d = debrisList[i];
         if (d.opacity <= 0.004) continue;
-        const layer = this.layerMap.get(d.partId);
-        if (!layer || !layer.mesh) continue;
-
+        const partIds =
+          Array.isArray(d.renderPartIds) && d.renderPartIds.length > 0 ? d.renderPartIds : [d.partId];
         const dMat = mat3LocalPivotInto(
           d.pivotX,
           d.pivotY,
@@ -3484,41 +3558,49 @@ export class WebGL2RigEngine {
           1.0,
           this._tmpLocalMat
         );
-        gl.bindVertexArray(layer.mesh.vao);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, layer.texture);
-        gl.uniform2f(u.texelSize, layer.invTexW, layer.invTexH);
-        gl.uniformMatrix3fv(u.worldMat, false, dMat);
-        gl.uniform2f(u.pivotPx, d.pivotX, d.pivotY);
-        gl.uniform1i(u.deformMode, 0);
-        gl.uniform3f(u.tint, 1.0, 1.0, 1.0);
-        gl.uniform1f(u.intensity, 1.0);
-        gl.uniform1f(u.opacity, d.opacity);
 
-        gl.activeTexture(gl.TEXTURE3);
-        const dmgTex = this.destruction.getLayerDamageTexture(layer.id);
-        if (dmgTex) {
-          gl.bindTexture(gl.TEXTURE_2D, dmgTex);
-          if (lastUseDamage !== 1) {
-            gl.uniform1i(u.useDamage, 1);
-            lastUseDamage = 1;
-          }
-          if (layer.internalTexture) {
-            gl.activeTexture(gl.TEXTURE4);
-            gl.bindTexture(gl.TEXTURE_2D, layer.internalTexture);
-            if (lastHasInternal !== 1) {
-              gl.uniform1i(u.hasInternalTex, 1);
-              lastHasInternal = 1;
+        for (let pi = 0; pi < partIds.length; pi++) {
+          const layer = this.layerMap.get(partIds[pi]);
+          if (!layer || !layer.mesh) continue;
+
+          gl.bindVertexArray(layer.mesh.vao);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, layer.texture);
+          gl.uniform2f(u.texelSize, layer.invTexW, layer.invTexH);
+          gl.uniformMatrix3fv(u.worldMat, false, dMat);
+          gl.uniform2f(u.pivotPx, d.pivotX, d.pivotY);
+          gl.uniform1i(u.deformMode, 0);
+          gl.uniform3f(u.tint, 1.0, 1.0, 1.0);
+          gl.uniform1f(u.intensity, 1.0);
+          gl.uniform1f(u.opacity, d.opacity);
+
+          gl.activeTexture(gl.TEXTURE3);
+          const dmgTex = this.destruction.getLayerDamageTexture(layer.id);
+          if (dmgTex) {
+            gl.bindTexture(gl.TEXTURE_2D, dmgTex);
+            if (lastUseDamage !== 1) {
+              gl.uniform1i(u.useDamage, 1);
+              lastUseDamage = 1;
             }
-          } else if (lastHasInternal !== 0) {
-            gl.uniform1i(u.hasInternalTex, 0);
-            lastHasInternal = 0;
+            const internalMode = layer.internalTexture
+              ? 1
+              : layer.id === "brow_l" || layer.id === "brow_r" || layer.def?.breachCutout
+              ? 2
+              : 0;
+            if (internalMode === 1) {
+              gl.activeTexture(gl.TEXTURE4);
+              gl.bindTexture(gl.TEXTURE_2D, layer.internalTexture);
+            }
+            if (lastHasInternal !== internalMode) {
+              gl.uniform1i(u.hasInternalTex, internalMode);
+              lastHasInternal = internalMode;
+            }
+          } else if (lastUseDamage !== 0) {
+            gl.uniform1i(u.useDamage, 0);
+            lastUseDamage = 0;
           }
-        } else if (lastUseDamage !== 0) {
-          gl.uniform1i(u.useDamage, 0);
-          lastUseDamage = 0;
+          gl.drawElements(gl.TRIANGLES, layer.mesh.count, gl.UNSIGNED_SHORT, 0);
         }
-        gl.drawElements(gl.TRIANGLES, layer.mesh.count, gl.UNSIGNED_SHORT, 0);
       }
     }
 

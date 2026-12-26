@@ -15,7 +15,7 @@ export const SEVERABLE_PARTS = Object.freeze({
   arm_left: Object.freeze({
     partId: "arm_left",
     parentId: "torso_base",
-    socketLocal: Object.freeze([1324, 645]),
+    socketLocal: Object.freeze([1340, 660]),
     popVx: 230,
     popVy: -175,
     spin: 3.1,
@@ -25,14 +25,14 @@ export const SEVERABLE_PARTS = Object.freeze({
     integrityScale: 2.35,
     minVisualDamage: 0.16,
     dangling: Object.freeze([
-      Object.freeze({ assetId: "wires_1", offset: Object.freeze([10, 14]), scale: 1.04, z: 34, flipX: false, oilDrip: false }),
-      Object.freeze({ assetId: "hose_1", offset: Object.freeze([-14, 24]), scale: 0.90, z: 34, flipX: false, oilDrip: true }),
+      Object.freeze({ assetId: "wires_1", offset: Object.freeze([12, 8]), scale: 1.04, z: 28, flipX: false, oilDrip: false }),
+      Object.freeze({ assetId: "hose_1", offset: Object.freeze([-12, 6]), scale: 0.90, z: 34, flipX: false, oilDrip: true }),
     ]),
   }),
   arm_right: Object.freeze({
     partId: "arm_right",
     parentId: "torso_base",
-    socketLocal: Object.freeze([428, 645]),
+    socketLocal: Object.freeze([412, 660]),
     popVx: -230,
     popVy: -175,
     spin: -3.1,
@@ -42,14 +42,14 @@ export const SEVERABLE_PARTS = Object.freeze({
     integrityScale: 2.35,
     minVisualDamage: 0.16,
     dangling: Object.freeze([
-      Object.freeze({ assetId: "wires_2", offset: Object.freeze([-10, 14]), scale: 1.04, z: 34, flipX: true, oilDrip: false }),
-      Object.freeze({ assetId: "hose_2", offset: Object.freeze([14, 24]), scale: 0.90, z: 34, flipX: true, oilDrip: true }),
+      Object.freeze({ assetId: "wires_2", offset: Object.freeze([-12, 8]), scale: 1.04, z: 28, flipX: true, oilDrip: false }),
+      Object.freeze({ assetId: "hose_2", offset: Object.freeze([12, 6]), scale: 0.90, z: 34, flipX: true, oilDrip: true }),
     ]),
   }),
   leg_left: Object.freeze({
     partId: "leg_left",
     parentId: "pelvis_base",
-    socketLocal: Object.freeze([1142, 1492]),
+    socketLocal: Object.freeze([1180, 1505]),
     popVx: 205,
     popVy: -145,
     spin: 2.7,
@@ -59,14 +59,14 @@ export const SEVERABLE_PARTS = Object.freeze({
     integrityScale: 2.55,
     minVisualDamage: 0.16,
     dangling: Object.freeze([
-      Object.freeze({ assetId: "hose_1", offset: Object.freeze([-8, 12]), scale: 1.04, z: 22, flipX: false, oilDrip: true }),
-      Object.freeze({ assetId: "wires_2", offset: Object.freeze([16, 4]), scale: 0.85, z: 22, flipX: false, oilDrip: false }),
+      Object.freeze({ assetId: "hose_1", offset: Object.freeze([6, 6]), scale: 1.02, z: 16, flipX: false, oilDrip: true }),
+      Object.freeze({ assetId: "wires_2", offset: Object.freeze([-14, 0]), scale: 0.86, z: 22, flipX: false, oilDrip: false }),
     ]),
   }),
   leg_right: Object.freeze({
     partId: "leg_right",
     parentId: "pelvis_base",
-    socketLocal: Object.freeze([610, 1492]),
+    socketLocal: Object.freeze([572, 1505]),
     popVx: -205,
     popVy: -145,
     spin: -2.7,
@@ -76,8 +76,8 @@ export const SEVERABLE_PARTS = Object.freeze({
     integrityScale: 2.55,
     minVisualDamage: 0.16,
     dangling: Object.freeze([
-      Object.freeze({ assetId: "hose_2", offset: Object.freeze([8, 12]), scale: 1.04, z: 22, flipX: true, oilDrip: true }),
-      Object.freeze({ assetId: "wires_1", offset: Object.freeze([-16, 4]), scale: 0.85, z: 22, flipX: true, oilDrip: false }),
+      Object.freeze({ assetId: "hose_2", offset: Object.freeze([-6, 6]), scale: 1.02, z: 16, flipX: true, oilDrip: true }),
+      Object.freeze({ assetId: "wires_1", offset: Object.freeze([14, 0]), scale: 0.86, z: 22, flipX: true, oilDrip: false }),
     ]),
   }),
   tail_back: Object.freeze({
@@ -93,7 +93,47 @@ export const SEVERABLE_PARTS = Object.freeze({
     integrityScale: 2.05,
     minVisualDamage: 0.14,
     dangling: Object.freeze([
-      Object.freeze({ assetId: "hose_2", offset: Object.freeze([0, 8]), scale: 0.96, z: 12, flipX: false, oilDrip: true }),
+      Object.freeze({ assetId: "hose_2", offset: Object.freeze([0, 4]), scale: 0.96, z: 12, flipX: false, oilDrip: true }),
+    ]),
+  }),
+  head_base: Object.freeze({
+    partId: "head_base",
+    parentId: "neck_collar",
+    socketLocal: Object.freeze([876, 326]),
+    popVx: 145,
+    popVy: -320,
+    spin: 4.2,
+    side: null,
+    zone: "head",
+    requireLowActuator: false,
+    integrityScale: 2.35,
+    minVisualDamage: 0.16,
+    attachedChildren: Object.freeze([
+      "dorsal_fin",
+      "mouth_inner",
+      "jaw_lower",
+      "eye_sclera_l",
+      "eye_sclera_r",
+      "eye_iris_l",
+      "eye_iris_r",
+      "eyelid_l",
+      "eyelid_r",
+      "brow_l",
+      "brow_r",
+    ]),
+    debrisRenderChildren: Object.freeze([
+      "dorsal_fin",
+      "mouth_inner",
+      "jaw_lower",
+      "eye_sclera_l",
+      "eye_sclera_r",
+      "head_base",
+      "brow_l",
+      "brow_r",
+    ]),
+    dangling: Object.freeze([
+      Object.freeze({ assetId: "wires_2", offset: Object.freeze([10, -16]), scale: 0.76, z: 54, flipX: false, oilDrip: false }),
+      Object.freeze({ assetId: "strand_1", offset: Object.freeze([-30, -10]), scale: 0.72, z: 54, flipX: true, oilDrip: false }),
     ]),
   }),
   dorsal_fin: Object.freeze({
@@ -123,7 +163,7 @@ export const SEVERABLE_PARTS = Object.freeze({
     integrityScale: 1.75,
     minVisualDamage: 0.14,
     dangling: Object.freeze([
-      Object.freeze({ assetId: "strand_1", offset: Object.freeze([22, 10]), scale: 0.56, z: 75, flipX: false, oilDrip: false }),
+      Object.freeze({ assetId: "strand_1", offset: Object.freeze([22, 2]), scale: 0.54, z: 75, flipX: false, oilDrip: false }),
     ]),
   }),
 });
@@ -176,10 +216,43 @@ export class SeveredDebrisManager {
   spawnSeveredPart(partId, engine, opts = {}) {
     const cfg = SEVERABLE_PARTS[partId];
     if (!cfg || this.severed.has(partId)) return null;
+
+    // Capture intact attached child layers (e.g. brows/eyes/jaw/fin on head_base) BEFORE marking severed
+    const renderPartIds = [];
+    if (Array.isArray(cfg.debrisRenderChildren) && cfg.debrisRenderChildren.length > 0) {
+      for (let i = 0; i < cfg.debrisRenderChildren.length; i++) {
+        const cid = cfg.debrisRenderChildren[i];
+        if (cid !== partId && this.severed.has(cid)) continue;
+        if (!engine?.layerMap || engine.layerMap.has(cid)) {
+          renderPartIds.push(cid);
+        }
+      }
+    } else {
+      renderPartIds.push(partId);
+    }
+
     this.severed.add(partId);
+    if (Array.isArray(cfg.attachedChildren)) {
+      for (let i = 0; i < cfg.attachedChildren.length; i++) {
+        this.severed.add(cfg.attachedChildren[i]);
+      }
+    }
 
     const layer = engine?.layerMap?.get(partId);
-    const bb = layer?.activeBbox || layer?.def?.bbox || null;
+    let bb = layer?.activeBbox || layer?.def?.bbox || null;
+    if (renderPartIds.length > 1 && engine?.layerMap) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (let i = 0; i < renderPartIds.length; i++) {
+        const cl = engine.layerMap.get(renderPartIds[i]);
+        const cbb = cl?.activeBbox || cl?.def?.bbox;
+        if (!cbb) continue;
+        if (cbb[0] < minX) minX = cbb[0];
+        if (cbb[1] < minY) minY = cbb[1];
+        if (cbb[2] > maxX) maxX = cbb[2];
+        if (cbb[3] > maxY) maxY = cbb[3];
+      }
+      if (Number.isFinite(minX)) bb = [minX, minY, maxX, maxY];
+    }
     const pivX = bb ? (bb[0] + bb[2]) * 0.5 : (layer?.pivotPx ? layer.pivotPx[0] : (engine?.canvasWidth || 1752) * 0.5);
     const pivY = bb ? (bb[1] + bb[3]) * 0.5 : (layer?.pivotPx ? layer.pivotPx[1] : (engine?.canvasHeight || 2336) * 0.4);
     const bw = bb ? Math.max(40, bb[2] - bb[0]) : 220;
@@ -195,6 +268,7 @@ export class SeveredDebrisManager {
 
     const item = {
       partId,
+      renderPartIds,
       pivotX: pivX,
       pivotY: pivY,
       x: worldPivot.x,
@@ -633,20 +707,22 @@ export class DanglingCableManager {
         z: typeof spec.z === "number" ? spec.z : 34,
         flipX: Boolean(spec.flipX),
         oilDrip: Boolean(spec.oilDrip),
+        sideSign: sign,
         worldX: worldPt.x,
         worldY: worldPt.y,
         prevWorldX: worldPt.x,
         prevWorldY: worldPt.y,
         prevVx: 0,
+        prevVy: 0,
         tipX: worldPt.x,
         tipY: worldPt.y + baseH * (spec.scale || 1.0) * 0.88,
         // 3-segment FK gravity pendulum state (mirrors tail_bend a0/a1/a2)
-        a0: clamp(sign * (0.14 + i * 0.08), -0.6, 0.6),
-        v0: sign * (3.2 + i * 1.1),
-        a1: clamp(sign * 0.10, -0.5, 0.5),
-        v1: sign * (2.6 + i * 0.9),
+        a0: clamp(sign * (0.18 + i * 0.08), -0.65, 0.65),
+        v0: sign * (4.0 + i * 1.2),
+        a1: clamp(sign * 0.14, -0.55, 0.55),
+        v1: sign * (3.2 + i * 1.0),
         a2: 0,
-        v2: sign * 2.2,
+        v2: sign * 2.8,
         phase: phaseSeed,
         sparkAcc: 0.25 + i * 0.2,
         oilAcc: 0.15,
@@ -654,13 +730,22 @@ export class DanglingCableManager {
     }
   }
 
+  removeForParent(parentPartId) {
+    if (!parentPartId) return;
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      if (this.items[i].parentId === parentPartId) {
+        this.items.splice(i, 1);
+      }
+    }
+  }
+
   impulseAll(dv = 1.0) {
-    const clamped = clamp(Number(dv) || 0, -4.5, 4.5);
+    const clamped = clamp(Number(dv) || 0, -5.0, 5.0);
     for (let i = 0; i < this.items.length; i++) {
       const it = this.items[i];
-      it.v0 = clamp(it.v0 + clamped * 0.72, -6.5, 6.5);
-      it.v1 = clamp(it.v1 + clamped * 0.55, -6.5, 6.5);
-      it.v2 = clamp(it.v2 + clamped * 0.42, -6.5, 6.5);
+      it.v0 = clamp(it.v0 + clamped * 0.88, -7.2, 7.2);
+      it.v1 = clamp(it.v1 + clamped * 0.68, -7.2, 7.2);
+      it.v2 = clamp(it.v2 + clamped * 0.54, -7.2, 7.2);
     }
   }
 
@@ -679,31 +764,37 @@ export class DanglingCableManager {
           : { x: it.lx, y: it.ly };
 
       const vx = (worldPt.x - it.prevWorldX) / safeDt;
-      const ax = clamp((vx - it.prevVx) / safeDt, -2600, 2600);
+      const vy = (worldPt.y - it.prevWorldY) / safeDt;
+      const ax = clamp((vx - it.prevVx) / safeDt, -3400, 3400);
+      const ay = clamp((vy - it.prevVy) / safeDt, -3400, 3400);
       it.prevWorldX = worldPt.x;
       it.prevWorldY = worldPt.y;
       it.prevVx = vx;
+      it.prevVy = vy;
       it.worldX = worldPt.x;
       it.worldY = worldPt.y;
 
-      // Subtle living micro-sway + horizontal parent socket inertia into 3-segment FK gravity pendulum
-      const swayDrive = Math.sin(this._time * 2.3 + it.phase) * 0.028;
-      const accelTorque = -ax * 0.00145;
+      // Living secondary sway + responsive 2D parent-socket inertia (horizontal whip + breathing bounce)
+      const swayDrive =
+        Math.sin(this._time * 2.1 + it.phase) * 0.052 +
+        Math.sin(this._time * 3.6 + it.phase * 1.4) * 0.024;
+      const sign = it.sideSign || 1;
+      const accelTorque = -ax * 0.0046 + ay * 0.0014 * sign;
 
       // Segment 0 (root out of socket)
-      const acc0 = -24.0 * (it.a0 - swayDrive) - 4.2 * it.v0 + accelTorque;
-      it.v0 = clamp(it.v0 + acc0 * safeDt, -6.5, 6.5);
+      const acc0 = -20.5 * (it.a0 - swayDrive) - 3.0 * it.v0 + accelTorque;
+      it.v0 = clamp(it.v0 + acc0 * safeDt, -7.2, 7.2);
       it.a0 = clamp(it.a0 + it.v0 * safeDt, -0.78, 0.78);
 
       // Segment 1 (mid bend lags segment 0)
-      const acc1 = -19.0 * (it.a1 - it.a0 * 0.25) - 3.6 * it.v1 + accelTorque * 0.75 - it.v0 * 0.85;
-      it.v1 = clamp(it.v1 + acc1 * safeDt, -6.5, 6.5);
-      it.a1 = clamp(it.a1 + it.v1 * safeDt, -0.72, 0.72);
+      const acc1 = -16.5 * (it.a1 - it.a0 * 0.30) - 2.5 * it.v1 + accelTorque * 0.85 - it.v0 * 1.05;
+      it.v1 = clamp(it.v1 + acc1 * safeDt, -7.2, 7.2);
+      it.a1 = clamp(it.a1 + it.v1 * safeDt, -0.74, 0.74);
 
       // Segment 2 (frayed tip whips smoothly)
-      const acc2 = -15.5 * (it.a2 - it.a1 * 0.22) - 3.1 * it.v2 + accelTorque * 0.55 - it.v1 * 0.75;
-      it.v2 = clamp(it.v2 + acc2 * safeDt, -6.5, 6.5);
-      it.a2 = clamp(it.a2 + it.v2 * safeDt, -0.68, 0.68);
+      const acc2 = -13.5 * (it.a2 - it.a1 * 0.28) - 2.1 * it.v2 + accelTorque * 0.65 - it.v1 * 0.92;
+      it.v2 = clamp(it.v2 + acc2 * safeDt, -7.2, 7.2);
+      it.a2 = clamp(it.a2 + it.v2 * safeDt, -0.70, 0.70);
 
       // Approximate world tip position along downward (0, 1) 3-segment FK chain
       const segL = it.height * 0.30;

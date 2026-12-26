@@ -1966,6 +1966,7 @@ function runSuite9PhysicalDestruction(manifest) {
       id: "qa_plasma_test",
       mode: "impact",
       damageType: "pierce",
+      armorDamage: { normal: 1.05, guarded: 0.55 },
       sfxKey: "dmg_railgun",
       vfxStyle: "railgun",
       buildStamp: () => ({ breachRadiusPx: 30, crackRadiusPx: 40, crackRays: 4 }),
@@ -2299,7 +2300,83 @@ function runSuite9PhysicalDestruction(manifest) {
     assert(pSurf.data[shardIdx] >= 158 && pSurf.data[bodyIdx] === 0, `[Suite 9] Island pruning must erase shard (${pSurf.data[shardIdx]}) while keeping main body intact (${pSurf.data[bodyIdx]})`);
   }
 
-  return { checks: 74 };
+  // 9) Localized armor wear (zero cross-chest breach leak), differentiated weapon power/status, head severance + composite debris, & outer shoulder cable sockets
+  {
+    const { eng, rig, dmg } = createDestructionHarness();
+    dmg.setAutoGuard(false);
+
+    // 9a) Hitting left chest 4x breaches ONLY left chest; 1st hit on intact right chest MUST NOT breach!
+    const leftChest = { layerId: "torso_base", zone: "chest", x: 1040, y: 720, fracX: 0.65, fracY: 0.35 };
+    const rightChest = { layerId: "torso_base", zone: "chest", x: 712, y: 720, fracX: 0.35, fracY: 0.35 };
+    let leftBreached = false;
+    for (let i = 0; i < 4; i++) {
+      const r = dmg.applyImpact(leftChest, rig, { tool: "hammer" });
+      if (i === 0) assert(r && !r.didBreach, "[Suite 9] Intact left chest must resist 1st hammer hit");
+      if (r?.didBreach) leftBreached = true;
+    }
+    assert(leftBreached, "[Suite 9] Left chest should breach after 4 concentrated hammer hits");
+    const rightHit1 = dmg.applyImpact(rightChest, rig, { tool: "hammer" });
+    assert(rightHit1 && !rightHit1.didBreach, "[Suite 9] Hitting intact right chest after left chest breach must NOT breach on 1st hit");
+    const rightHit2 = dmg.applyImpact(rightChest, rig, { tool: "hammer" });
+    assert(rightHit2 && !rightHit2.didBreach, "[Suite 9] Tough right chest armor must still hold on 2nd hammer hit");
+    let rightBreached = false;
+    for (let i = 0; i < 2; i++) {
+      const r = dmg.applyImpact(rightChest, rig, { tool: "hammer" });
+      if (r?.didBreach) rightBreached = true;
+    }
+    assert(rightBreached, "[Suite 9] Right chest should breach after 3-4 concentrated local hammer hits");
+
+    // 9b) Differentiated weapon heat/status realism: shock adds far less heat than flamethrower (5 dry shock hits must NOT ignite fire!)
+    dmg.repairAll(false);
+    const dryChest = { layerId: "torso_base", zone: "chest", x: 876, y: 740, fracX: 0.5, fracY: 0.36 };
+    for (let i = 0; i < 5; i++) {
+      dmg.applyImpact(dryChest, rig, { tool: "shock" });
+    }
+    assert(!dmg.status.hasEffect("torso_base", "fire"), "[Suite 9] 5 dry shock hits must NOT ignite steel armor on fire");
+    const shockHeat = dmg.status.partHeat.get("torso_base") || 0;
+    assert(shockHeat < 30, `[Suite 9] Shock heat buildup on dry steel should stay realistic (<30), got ${shockHeat.toFixed(1)}`);
+
+    // 9c) Head severance (`head_base`): severs whole head assembly, blinds body, spawns composite tumbling head debris + neck cables, restores on Repair
+    dmg.repairAll(false);
+    dmg.setTool("laser");
+    for (let step = 0; step < 85 && !dmg.debris.isSevered("head_base"); step++) {
+      const col = step % 5;
+      const row = Math.floor(step / 5) % 5;
+      dmg.applyDragTool({ layerId: "head_base", zone: "head", x: 755 + col * 62, y: 185 + row * 48, fracX: 0.5, fracY: 0.5 }, rig);
+      rig.update(1 / 60, 1 / 60);
+    }
+    dmg.endDragTool();
+    rig.update(1 / 60, 1 / 60);
+    assert(dmg.debris.isSevered("head_base") && dmg.faults.headSevered && dmg.faults.blind, "[Suite 9] Sustained head_base damage must sever head and blind companion");
+    for (const hid of ["head_base", "brow_l", "brow_r", "eye_iris_l", "eye_iris_r", "jaw_lower", "dorsal_fin"]) {
+      assert(eng.layerMap.get(hid).pose.opacity === 0, `[Suite 9] Severed head must hide attached child layer ${hid}`);
+    }
+    const headDebris = dmg.getSeveredDebris().find((d) => d.partId === "head_base");
+    assert(
+      headDebris && Array.isArray(headDebris.renderPartIds) && headDebris.renderPartIds.includes("head_base") && headDebris.renderPartIds.includes("brow_l") && headDebris.renderPartIds.includes("jaw_lower"),
+      "[Suite 9] Severed head must tumble as one composite multi-layer debris unit"
+    );
+    const neckCables = dmg.getDanglingCables().filter((c) => c.partId === "head_base");
+    assert(neckCables.length === 2 && neckCables.every((c) => c.parentId === "neck_collar"), `[Suite 9] Severed head must spawn 2 dangling cables on neck_collar, got ${neckCables.length}`);
+
+    // 9d) Outer shoulder socket cable placement (centered on torso_base shoulder sockets, dual-depth z=28 & z=34)
+    dmg._severPart("arm_left", 1, rig);
+    dmg._severPart("arm_right", -1, rig);
+    const armLCables = dmg.getDanglingCables().filter((c) => c.partId === "arm_left");
+    const armRCables = dmg.getDanglingCables().filter((c) => c.partId === "arm_right");
+    assert(armLCables.length === 2 && armLCables.every((c) => c.lx >= 1320) && armLCables.some((c) => c.z < 30), "[Suite 9] arm_left dangling cables must anchor in outer shoulder socket with dual-depth layering");
+    assert(armRCables.length === 2 && armRCables.every((c) => c.lx <= 432) && armRCables.some((c) => c.z < 30), "[Suite 9] arm_right dangling cables must anchor in outer shoulder socket with dual-depth layering");
+
+    // 1-click Repair restores head + all head child layers + clears cables
+    dmg.repairAll(false);
+    rig.update(1 / 60, 1 / 60);
+    assert(!dmg.faults.headSevered && !dmg.faults.blind, "[Suite 9] Repair must clear headSevered and blind flags");
+    for (const hid of ["head_base", "brow_l", "brow_r", "eye_iris_l", "eye_iris_r", "jaw_lower", "dorsal_fin"]) {
+      assert(eng.layerMap.get(hid).pose.opacity === 1, `[Suite 9] Repair must restore severed head layer ${hid} opacity to 1`);
+    }
+  }
+
+  return { checks: 88 };
 }
 
 function main() {

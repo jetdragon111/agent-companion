@@ -1659,8 +1659,9 @@ export class MechaSharkRig {
     const dmgThreat = dmgCtrl ? dmgCtrl.threat : null;
     const dmgFaults = dmgCtrl ? dmgCtrl.faults : null;
     const coreOffline = Boolean(dmgFaults && dmgFaults.coreOffline);
+    const headSevered = Boolean(dmgFaults && dmgFaults.headSevered);
     const isBlind = Boolean(dmgFaults && dmgFaults.blind);
-    const aliveMotion = coreOffline ? 0.05 : 1.0;
+    const aliveMotion = coreOffline ? 0.05 : headSevered ? 0.35 : 1.0;
 
     const effBreathSpeed = lerp(s.breathSpeed, 0.22, this.sleepyFactor) * (coreOffline ? 0.15 : 1.0);
     const effBreathAmp = lerp(s.breathAmp, 1.22, this.sleepyFactor) * aliveMotion;
@@ -2478,9 +2479,9 @@ export class MechaSharkRig {
     if (armLLayer) {
       const p = armLLayer.pose;
       p.opacity = severedMap?.arm_left ? 0.0 : 1.0;
-      const canSteerL = Boolean(dmgThreat && !dmgFaults?.armLDisabled && !dmgFaults?.armLSevered && !coreOffline && !armLShorted);
+      const canSteerL = Boolean(dmgThreat && !dmgFaults?.armLDisabled && !dmgFaults?.armLSevered && !coreOffline && !headSevered && !armLShorted);
       // Clean distortion-free rigid guard rotation anchored to collarbone seam (0px collarbone gap, 0% warp)
-      const armLDroopY = dmgFaults?.armLDisabled || coreOffline ? 12.0 : 0.0;
+      const armLDroopY = dmgFaults?.armLDisabled || coreOffline || headSevered ? 12.0 : 0.0;
       p.tx = shLX + (canSteerL ? dmgThreat.armLTx : 0);
       p.ty = shLY + this._smoothArmLiftY + armLDroopY + (canSteerL ? dmgThreat.armLTy + selfAidTyFor("left") : 0);
       p.rot = clamp(
@@ -2498,8 +2499,8 @@ export class MechaSharkRig {
     if (armRLayer) {
       const p = armRLayer.pose;
       p.opacity = severedMap?.arm_right ? 0.0 : 1.0;
-      const canSteerR = Boolean(dmgThreat && !dmgFaults?.armRDisabled && !dmgFaults?.armRSevered && !coreOffline && !armRShorted);
-      const armRDroopY = dmgFaults?.armRDisabled || coreOffline ? 12.0 : 0.0;
+      const canSteerR = Boolean(dmgThreat && !dmgFaults?.armRDisabled && !dmgFaults?.armRSevered && !coreOffline && !headSevered && !armRShorted);
+      const armRDroopY = dmgFaults?.armRDisabled || coreOffline || headSevered ? 12.0 : 0.0;
       p.tx = shRX + (canSteerR ? dmgThreat.armRTx : 0);
       p.ty = shRY + this._smoothArmLiftY + armRDroopY + (canSteerR ? dmgThreat.armRTy + selfAidTyFor("right") : 0);
       p.rot = clamp(
@@ -2537,7 +2538,8 @@ export class MechaSharkRig {
     const headLayer = L.head;
     if (headLayer) {
       const p = headLayer.pose;
-      p.tx = headTx; p.ty = headTy; p.rot = headTilt; p.blush = this.blushFactor;
+      p.opacity = headSevered ? 0.0 : 1.0;
+      p.tx = headTx; p.ty = headTy; p.rot = headTilt; p.blush = headSevered ? 0.0 : this.blushFactor;
     }
 
     // Wings: welded to torso_base upper-back sockets + mechanical flap inertia & fold
@@ -2578,7 +2580,7 @@ export class MechaSharkRig {
     const finLayer = L.fin;
     if (finLayer) {
       const p = finLayer.pose;
-      p.opacity = severedMap?.dorsal_fin ? 0.0 : 1.0;
+      p.opacity = headSevered || severedMap?.dorsal_fin ? 0.0 : 1.0;
       p.tx = -parallaxX * 0.34;
       p.ty = -parallaxY * 0.22 + this._smoothFinLiftY;
       p.rot = clamp(finLag, -0.13, 0.13);
@@ -2586,6 +2588,7 @@ export class MechaSharkRig {
     const hornsLayer = L.horns;
     if (hornsLayer) {
       const p = hornsLayer.pose;
+      p.opacity = headSevered ? 0.0 : 1.0;
       p.tx = -parallaxX * 0.16;
       p.ty = -parallaxY * 0.10;
       p.rot = clamp(sp.horns.x * physStr, -0.024, 0.024);
@@ -2598,6 +2601,7 @@ export class MechaSharkRig {
     const mouthLayer = L.mouth;
     if (mouthLayer) {
       const p = mouthLayer.pose;
+      p.opacity = headSevered ? 0.0 : 1.0;
       p.tx = parallaxX * 0.04; p.ty = parallaxY * 0.04; p.sy = 1.0;
       p.intensity = 1.0;
       p.deformParams[0] = jawOpen; p.deformParams[1] = mouthDropPx; p.deformParams[2] = mouthWidth; p.deformParams[3] = cornerLift;
@@ -2605,7 +2609,7 @@ export class MechaSharkRig {
     const jawLayer = L.jaw;
     if (jawLayer) {
       const p = jawLayer.pose;
-      p.opacity = severedMap?.jaw_lower ? 0.0 : 1.0;
+      p.opacity = headSevered || severedMap?.jaw_lower ? 0.0 : 1.0;
       p.tx = parallaxX * 0.04; p.ty = parallaxY * 0.04; p.rot = 0;
       p.deformParams[0] = jawOpen; p.deformParams[1] = jawDropPx; p.deformParams[2] = mouthWidth; p.deformParams[3] = cornerLift;
     }
@@ -2631,6 +2635,7 @@ export class MechaSharkRig {
     const scleraL = L.scleraL;
     if (scleraL) {
       const p = scleraL.pose;
+      p.opacity = headSevered ? 0.0 : 1.0;
       p.tx = parallaxX * (scleraParallax - farL * scleraFarParallaxDamp);
       p.ty = parallaxY * 0.15;
       p.sx = 1.0 - farL * scleraShrink + farR * scleraExpand;
@@ -2638,6 +2643,7 @@ export class MechaSharkRig {
     const scleraR = L.scleraR;
     if (scleraR) {
       const p = scleraR.pose;
+      p.opacity = headSevered ? 0.0 : 1.0;
       p.tx = parallaxX * (scleraParallax - farR * scleraFarParallaxDamp);
       p.ty = parallaxY * 0.15;
       p.sx = 1.0 - farR * scleraShrink + farL * scleraExpand;
@@ -2664,6 +2670,7 @@ export class MechaSharkRig {
     const irisL = L.irisL;
     if (irisL) {
       const p = irisL.pose;
+      p.opacity = headSevered ? 0.0 : 1.0;
       p.tx = opticLDead ? 0 : baseIrisX + glitchXL;
       p.ty = opticLDead ? 0 : irisY;
       p.sx = irisScale * (1.0 - farL * irisShrink + farR * irisExpand);
@@ -2674,11 +2681,12 @@ export class MechaSharkRig {
         p.tint[0] = eyeR; p.tint[1] = eyeG; p.tint[2] = eyeB;
       }
       p.intensity = eyeIntensityL;
-      p.bloom = eyeBloomL;
+      p.bloom = headSevered ? 0.0 : eyeBloomL;
     }
     const irisR = L.irisR;
     if (irisR) {
       const p = irisR.pose;
+      p.opacity = headSevered ? 0.0 : 1.0;
       p.tx = opticRDead ? 0 : baseIrisX + glitchXR;
       p.ty = opticRDead ? 0 : irisY;
       p.sx = irisScale * (1.0 - farR * irisShrink + farL * irisExpand);
@@ -2689,24 +2697,24 @@ export class MechaSharkRig {
         p.tint[0] = eyeR; p.tint[1] = eyeG; p.tint[2] = eyeB;
       }
       p.intensity = eyeIntensityR;
-      p.bloom = eyeBloomR;
+      p.bloom = headSevered ? 0.0 : eyeBloomR;
     }
 
     // Armored Eyelid shutters (keep destroyed optics visibly open & pitch black instead of hiding behind normal blinks)
     const eyelidSlidePx = this.rigConfig.eyelidSlidePx ?? -32.0;
     const lidSlideY = (1.0 - clamp(this.blinkValue, 0, 1)) * eyelidSlidePx;
-    const lidOpacity = this.blinkValue > 0.015 ? 1.0 : 0.0;
+    const lidOpacity = headSevered ? 0.0 : (this.blinkValue > 0.015 ? 1.0 : 0.0);
     const hideBlinkOnDead = this.stateName !== "sleeping" && this.stateName !== "drowsy";
     const lidL = L.lidL;
     if (lidL) {
       const p = lidL.pose;
-      p.tx = 0; p.ty = lidSlideY; p.opacity = opticLDead && hideBlinkOnDead ? 0.0 : lidOpacity;
+      p.tx = 0; p.ty = lidSlideY; p.opacity = headSevered || (opticLDead && hideBlinkOnDead) ? 0.0 : lidOpacity;
       p.deformParams[0] = this._smoothSmileArch; p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
     }
     const lidR = L.lidR;
     if (lidR) {
       const p = lidR.pose;
-      p.tx = 0; p.ty = lidSlideY; p.opacity = opticRDead && hideBlinkOnDead ? 0.0 : lidOpacity;
+      p.tx = 0; p.ty = lidSlideY; p.opacity = headSevered || (opticRDead && hideBlinkOnDead) ? 0.0 : lidOpacity;
       p.deformParams[0] = this._smoothSmileArch; p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
     }
 
@@ -2750,6 +2758,7 @@ export class MechaSharkRig {
     const browL = L.browL;
     if (browL) {
       const p = browL.pose;
+      p.opacity = headSevered ? 0.0 : 1.0;
       p.tx = parallaxX * (browParallax - farL * browFarParallaxDamp);
       p.ty = Math.min(this.motionScale.browMaxDownPx + 3.0, parallaxY * 0.25 + browBaseY + asymDropL + browLDmg * 2.5);
       p.sx = 1.0 - farL * browShrink + farR * browExpand;
@@ -2758,6 +2767,7 @@ export class MechaSharkRig {
     const browR = L.browR;
     if (browR) {
       const p = browR.pose;
+      p.opacity = headSevered ? 0.0 : 1.0;
       p.tx = parallaxX * (browParallax - farR * browFarParallaxDamp);
       p.ty = Math.min(this.motionScale.browMaxDownPx + 3.0, parallaxY * 0.25 + browBaseY - asym * 3.5 + browRDmg * 2.5);
       p.sx = 1.0 - farR * browShrink + farL * browExpand;

@@ -419,6 +419,7 @@ export class DestructionController {
       leg_left: 1.0,
       leg_right: 1.0,
       tail_back: 1.0,
+      head_base: 1.0,
       dorsal_fin: 1.0,
       jaw_lower: 1.0,
     };
@@ -459,6 +460,7 @@ export class DestructionController {
       armRSevered: false,
       legLSevered: false,
       legRSevered: false,
+      headSevered: false,
       armLDamageFactor: 0, // 0..1 degrades servo speed & adds tremor before full disable
       armRDamageFactor: 0,
       overheatBoost: 0,
@@ -474,6 +476,7 @@ export class DestructionController {
         leg_left: false,
         leg_right: false,
         tail_back: false,
+        head_base: false,
         dorsal_fin: false,
         jaw_lower: false,
       },
@@ -766,7 +769,7 @@ export class DestructionController {
   }
 
   hasWorkingVision() {
-    if (this.faults.coreOffline) return false;
+    if (this.faults.coreOffline || this.faults.headSevered) return false;
     return !this.faults.opticLBroken || !this.faults.opticRBroken;
   }
 
@@ -789,6 +792,7 @@ export class DestructionController {
       opticLBroken: this.faults.opticLBroken,
       opticRBroken: this.faults.opticRBroken,
       blind: this.faults.blind,
+      headSevered: this.faults.headSevered,
       coreOffline: this.faults.coreOffline,
       oilLeakActive: this.faults.oilLeakActive,
       shortCircuitActive: Boolean(this.status?.flags?.anyShorted),
@@ -819,6 +823,7 @@ export class DestructionController {
       }
       surf.tex = null;
       surf.data = null;
+      surf.wear = null;
     }
     this._surfaces.clear();
   }
@@ -835,11 +840,18 @@ export class DestructionController {
     this._severIntegrity = this._createFreshSeverIntegrity();
     this.selfAid = this._createFreshSelfAid();
     this.faults = this._createFreshFaults();
-    // Restore any hidden severed layer opacities immediately
+    // Restore any hidden severed layer & attached child opacities immediately
     if (this.engine?.layerMap) {
       for (const pid of SEVERABLE_PART_IDS) {
         const layer = this.engine.layerMap.get(pid);
         if (layer?.pose) layer.pose.opacity = 1.0;
+        const children = SEVERABLE_PARTS[pid]?.attachedChildren;
+        if (Array.isArray(children)) {
+          for (let i = 0; i < children.length; i++) {
+            const cl = this.engine.layerMap.get(children[i]);
+            if (cl?.pose) cl.pose.opacity = 1.0;
+          }
+        }
       }
     }
     this._breachSites.length = 0;
@@ -908,6 +920,7 @@ export class DestructionController {
       layerId,
       tex,
       data,
+      wear: new Uint8Array(w * h),
       w,
       h,
       texRect: [tr[0], tr[1], tr[2], tr[3]],
@@ -920,6 +933,67 @@ export class DestructionController {
     };
     this._surfaces.set(layerId, surf);
     return surf;
+  }
+
+  /**
+   * Sample localized exterior armor fatigue (0..1) around `(lx, ly)` so hitting left chest
+   * NEVER weakens intact right chest armor!
+   */
+  _sampleArmorWearAt(layerId, lx, ly) {
+    const surf = this._surfaces.get(layerId);
+    if (!surf || !surf.wear) return 0;
+    const { mx, my } = this._localToMask(surf, lx, ly);
+    const cx = clamp(Math.round(mx), 0, surf.w - 1);
+    const cy = clamp(Math.round(my), 0, surf.h - 1);
+    let best = 0;
+    const x0 = Math.max(0, cx - 1);
+    const x1 = Math.min(surf.w - 1, cx + 1);
+    const y0 = Math.max(0, cy - 1);
+    const y1 = Math.min(surf.h - 1, cy + 1);
+    for (let py = y0; py <= y1; py++) {
+      const row = py * surf.w;
+      for (let px = x0; px <= x1; px++) {
+        const v = surf.wear[row + px];
+        if (v > best) best = v;
+      }
+    }
+    return best / 255.0;
+  }
+
+  /**
+   * Accumulate localized exterior armor fatigue (0..255) over a circular impact footprint.
+   * Returns the updated peak local fatigue (0..1) at the impact center.
+   */
+  _addArmorWear(surf, lx, ly, radiusPx, delta) {
+    if (!surf || !surf.wear || delta <= 0) return 0;
+    const { mx, my, scaleX, scaleY } = this._localToMask(surf, lx, ly);
+    const r = Math.max(2.0, (radiusPx || 64) * ((scaleX + scaleY) * 0.5));
+    const maxR = Math.ceil(r);
+    const { wear, w, h } = surf;
+    const ix0 = Math.max(0, Math.floor(mx - maxR));
+    const ix1 = Math.min(w - 1, Math.ceil(mx + maxR));
+    const iy0 = Math.max(0, Math.floor(my - maxR));
+    const iy1 = Math.min(h - 1, Math.ceil(my + maxR));
+    const addPeak = delta * 255.0;
+    for (let py = iy0; py <= iy1; py++) {
+      const dy = py - my;
+      const row = py * w;
+      for (let px = ix0; px <= ix1; px++) {
+        const dx = px - mx;
+        const dist = Math.hypot(dx, dy);
+        if (dist > r) continue;
+        // Flat tough core (0..0.55r) with smooth falloff to edge so nearby follow-up hits build fatigue cleanly
+        const t = dist / r;
+        const fall = t <= 0.55 ? 1.0 : Math.max(0, 1.0 - (t - 0.55) / 0.45);
+        const add = Math.round(addPeak * fall);
+        if (add > 0) {
+          wear[row + px] = clampByte(wear[row + px] + add);
+        }
+      }
+    }
+    const cx = clamp(Math.round(mx), 0, w - 1);
+    const cy = clamp(Math.round(my), 0, h - 1);
+    return wear[cy * w + cx] / 255.0;
   }
 
   /**
@@ -1396,6 +1470,7 @@ export class DestructionController {
       surf.texRect = [layer.texRect[0], layer.texRect[1], layer.texRect[2], layer.texRect[3]];
     }
     surf.data.fill(0);
+    if (surf.wear) surf.wear.fill(0);
     surf.hasHeat = false;
     surf.breachPx = 0;
     surf.wearPx = 0;
@@ -1405,6 +1480,9 @@ export class DestructionController {
         const rec = this._armStamps[key][i];
         const pt = unprojectArmSleeveToPoint(bone, rec.t, rec.s);
         if (pt) {
+          if (rec.wearDelta > 0) {
+            this._addArmorWear(surf, pt.x, pt.y, rec.wearRadiusPx || 64, rec.wearDelta);
+          }
           this._stampSurface(surf, pt.x, pt.y, {
             ...rec.spec,
             skipIslandPrune: i < this._armStamps[key].length - 1,
@@ -1415,7 +1493,7 @@ export class DestructionController {
     surf.dirty = true;
   }
 
-  _recordArmSleeveStamp(layerId, lx, ly, spec) {
+  _recordArmSleeveStamp(layerId, lx, ly, spec, wearDelta = 0, wearRadiusPx = 64) {
     const key = layerId === "arm_left" ? "left" : layerId === "arm_right" ? "right" : null;
     if (!key) return;
     const activePose = this._armPoses[key] || "normal";
@@ -1428,6 +1506,8 @@ export class DestructionController {
     list.push({
       t: uv.t,
       s: uv.s,
+      wearDelta,
+      wearRadiusPx,
       spec: {
         ...spec,
         heatRadiusPx: 0,
@@ -1539,7 +1619,7 @@ export class DestructionController {
     const ps = this.status?.flags;
     const armShorted = side === "left" ? Boolean(ps?.armLShorted) : Boolean(ps?.armRShorted);
     const coreTorsoShort = Boolean(ps?.torsoShorted && this.components.power_core.hp < 0.72);
-    if (!this.autoGuard || this.faults.coreOffline || armShorted || coreTorsoShort) {
+    if (!this.autoGuard || this.faults.coreOffline || this.faults.headSevered || armShorted || coreTorsoShort) {
       return false;
     }
     if (side === "left" && (this.faults.armLDisabled || this.faults.armLSevered)) return false;
@@ -1745,23 +1825,30 @@ export class DestructionController {
     if (!surf) return null;
 
     const prevBreach = this._sampleBreachAt(target.layerId, target.lx, target.ly);
-    const prevCrack = this._sampleCrackAt(target.layerId, target.lx, target.ly);
     const isInternalHit = prevBreach >= EXT_BREACH_CAP * 0.72;
     const zoneKey = this._zoneKeyFor(target.layerId, target.zone);
     const isDragStep = Boolean(opts.isDragStep);
 
-    // MDS exterior-before-breach gating (blunt cracks/dents first; pierce/shear breach immediately)
+    // Strictly localized exterior armor fatigue: hitting left chest NEVER weakens right chest!
+    const armorDmgCfg = toolDef.armorDamage || { normal: 0.34, guarded: 0.18 };
+    const armorDelta = guarded ? armorDmgCfg.guarded : armorDmgCfg.normal;
+    const armorRadPx = toolDef.armorRadiusPx || 64;
+    let localWear = this._sampleArmorWearAt(target.layerId, target.lx, target.ly);
+    if (!isInternalHit && !opts.skipPrimaryStamp && armorDelta > 0) {
+      localWear = this._addArmorWear(surf, target.lx, target.ly, armorRadPx, armorDelta);
+    }
+
+    // Localized breach gating: exterior armor shatters ONLY when this exact spot's armor fatigue reaches 100%
+    // (or explosive/high-caliber armorDamage >= 1.0 breaks it in a single blow).
     const shouldBreach =
       isInternalHit ||
       dmgType.allowDirectIntactBreach ||
-      prevCrack >= dmgType.breachCrackThreshold ||
-      this.zones[zoneKey] < dmgType.breachZoneThreshold ||
-      (!guarded && prevCrack >= dmgType.breachCrackThreshold * 0.65);
+      localWear >= 0.995;
     const didBreach = shouldBreach && !isInternalHit;
 
     const baseStamp =
       typeof toolDef.buildStamp === "function"
-        ? toolDef.buildStamp({ shouldBreach, isInternalHit, guarded, isDragStep })
+        ? toolDef.buildStamp({ shouldBreach, isInternalHit, guarded, isDragStep, localWear })
         : { ...toolDef.stamp };
     // Escalate visible armor breach/cracks as structural integrity nears failure so visual wear matches durability!
     const partInt = this._severIntegrity[target.layerId];
@@ -1776,7 +1863,7 @@ export class DestructionController {
 
     if (!opts.skipPrimaryStamp) {
       this._stampSurface(surf, target.lx, target.ly, spec);
-      this._recordArmSleeveStamp(target.layerId, target.lx, target.ly, spec);
+      this._recordArmSleeveStamp(target.layerId, target.lx, target.ly, spec, armorDelta, armorRadPx);
     }
 
     const worldPt = this.engine.transformLayerPoint(target.layerId, target.lx, target.ly);
@@ -2094,10 +2181,11 @@ export class DestructionController {
           statusPartId === "legs_base" ||
           statusPartId === "tail_back"));
     if (isElectronicHit && !this.faults.coreOffline) {
+      const scPower = toolDef.shortCircuitPower ?? dmgType.shortCircuitWeight;
       const scAdd =
         toolDef.damageType === "shock"
           ? isInternalHit ? 0.34 : 0.22
-          : dmgType.shortCircuitWeight * 0.20;
+          : scPower * 0.20;
       this.faults.shortCircuitLevel = clamp(this.faults.shortCircuitLevel + scAdd, 0, 1);
       if (toolDef.damageType === "shock") {
         this.faults.shockTimer = Math.max(this.faults.shockTimer, isDragStep ? 0.28 : 0.48);
@@ -2115,7 +2203,7 @@ export class DestructionController {
         if (inst && !hadShort) triggeredShortCircuit = true;
       } else if (isInternalHit) {
         const hadShort = this.status.hasEffect(statusPartId, "short_circuit");
-        if (!hadShort && dmgType.shortCircuitWeight >= 0.24) {
+        if (!hadShort && scPower >= 0.22) {
           this.status.applyEffect("short_circuit", statusPartId, {
             lx: target.lx,
             ly: target.ly,
@@ -2127,7 +2215,7 @@ export class DestructionController {
       }
     }
 
-    // Per-part thermal heat buildup & oil-leak fire ignition (laser / railgun / shock)
+    // Per-part thermal heat buildup & oil-leak fire ignition (flamethrower / sticky bomb / laser / oil spark)
     if (toolDef.heatAdd > 0 || toolDef.ignitesOil) {
       const hasOilHere = this.status.hasEffect(statusPartId, "oil_leak");
       const nearFuelFire =
@@ -2143,7 +2231,7 @@ export class DestructionController {
         });
         newlyIgnitedFire = true;
       } else if (toolDef.heatAdd > 0) {
-        const heatMult = isInternalHit || didBreach ? 1.35 : 0.85;
+        const heatMult = isInternalHit || didBreach ? 1.20 : 0.90;
         const ignited = this.status.addPartHeat(statusPartId, toolDef.heatAdd * heatMult, {
           lx: target.lx,
           ly: target.ly,
@@ -2153,8 +2241,8 @@ export class DestructionController {
     }
     } // end if (!newlySeveredPart)
 
-    // 8) Blindness Delayed Post-Hit Reactive Guard (MDS `reflex-guard.ts` fallback)
-    if (this.autoGuard && !this.hasWorkingVision() && !this.faults.coreOffline) {
+    // 8) Blindness Delayed Post-Hit Reactive Guard (MDS `reflex-guard.ts` fallback; disabled when headless)
+    if (this.autoGuard && !this.hasWorkingVision() && !this.faults.coreOffline && !this.faults.headSevered) {
       if (guarded) {
         // Already physically blocking this struck spot while blind -> keep holding guard here!
         this._blindReaction.active = true;
@@ -2259,6 +2347,9 @@ export class DestructionController {
       if (newlyCoreOffline) {
         this.onBubble("core_offline");
         this._bubbleCooldown = 5.0;
+      } else if (newlySeveredPart === "head_base") {
+        this.onBubble("head_severed");
+        this._bubbleCooldown = 5.0;
       } else if (newlySeveredPart) {
         this.onBubble("limb_severed");
         this._bubbleCooldown = 4.5;
@@ -2320,7 +2411,7 @@ export class DestructionController {
     const cfg = SEVERABLE_PARTS[partId];
     if (!cfg || this.debris.isSevered(partId)) return null;
 
-    const sevMult = dmgType.severMultiplier || 0;
+    const sevMult = toolDef.severPower ?? dmgType.severMultiplier ?? 0;
     if (sevMult <= 0.01) return null;
 
     const { didBreach, isInternalHit, isDetonation, isDragStep, dirX, rig } = ctx;
@@ -2400,20 +2491,49 @@ export class DestructionController {
       this.faults.legLSevered = true;
     } else if (partId === "leg_right") {
       this.faults.legRSevered = true;
+    } else if (partId === "head_base") {
+      this.faults.headSevered = true;
+      this.faults.opticLBroken = true;
+      this.faults.opticRBroken = true;
+      this.faults.blind = true;
+      this.components.optic_l.hp = 0;
+      this.components.optic_l.broken = true;
+      this.components.optic_r.hp = 0;
+      this.components.optic_r.broken = true;
+      this.components.jaw_servo.hp = 0;
+      this.components.jaw_servo.broken = true;
+      this.faults.opticL = 0;
+      this.faults.opticR = 0;
+      this.faults.jawSlack = 1.0;
+      this.threat.visionActive = false;
+      this.threat.armLGuard = "none";
+      this.threat.armRGuard = "none";
+      this._preemptiveHoldTimer = 0;
+      this._blindReaction.pending = false;
+      this._blindReaction.active = false;
+      this.dangling.removeForParent("head_base");
     } else if (partId === "jaw_lower") {
       this.components.jaw_servo.hp = 0;
       this.components.jaw_servo.broken = true;
       this.faults.jawSlack = 1.0;
     }
 
-    // Clear breach sites, status effects, and attached bombs hosted on the severed limb
+    // Clear breach sites, status effects, and attached bombs hosted on the severed part (+ any attached children)
+    const clearedIds = new Set([partId]);
+    if (Array.isArray(cfg.attachedChildren)) {
+      for (let i = 0; i < cfg.attachedChildren.length; i++) {
+        clearedIds.add(cfg.attachedChildren[i]);
+      }
+    }
     for (let i = this._breachSites.length - 1; i >= 0; i--) {
-      if (this._breachSites[i].layerId === partId) {
+      if (clearedIds.has(this._breachSites[i].layerId)) {
         this._breachSites.splice(i, 1);
       }
     }
-    this.status.removePartEffects(partId);
-    this.ordnance.detachForSeveredPart(partId, dirX);
+    for (const cid of clearedIds) {
+      this.status.removePartEffects(cid);
+      this.ordnance.detachForSeveredPart(cid, dirX);
+    }
 
     // Spawn 3-segment FK dangling wire/hose bundles on major severed joints (+ single strand on jaw)
     this.dangling.spawnForSeveredPart(partId, this.engine, dirX);
@@ -2425,7 +2545,12 @@ export class DestructionController {
         : cfg.parentId;
     const [sx, sy] = cfg.socketLocal;
     const parentSurf = this._ensureSurface(parentId);
-    const hasBuiltInSocket = partId === "leg_left" || partId === "leg_right" || partId === "arm_left" || partId === "arm_right";
+    const hasBuiltInSocket =
+      partId === "leg_left" ||
+      partId === "leg_right" ||
+      partId === "arm_left" ||
+      partId === "arm_right" ||
+      partId === "head_base";
     if (parentSurf) {
       this._stampSurface(parentSurf, sx, sy, {
         // Built-in mechanical shoulder/hip sockets stay intact (scorch + cracks + hot rim only; zero hole cutout!)
@@ -2604,19 +2729,36 @@ export class DestructionController {
       const surf = this._ensureSurface(target.layerId);
       if (surf) {
         const steps = clamp(Math.ceil(dist / toolDef.interpStepPx), 1, toolDef.maxInterpSteps || 10);
+        const armorDmgCfg = toolDef.armorDamage || { normal: 0.35, guarded: 0.20 };
+        const armorRadPx = toolDef.armorRadiusPx || 36;
+        const isGuardedArm =
+          (target.layerId === "arm_left" && this._isArmPhysicallyGuarding("left")) ||
+          (target.layerId === "arm_right" && this._isArmPhysicallyGuarding("right"));
+        const stepWearDelta = isGuardedArm ? armorDmgCfg.guarded : armorDmgCfg.normal;
         for (let i = 1; i <= steps; i++) {
           const u = i / steps;
           const sx = prev.lx + (target.lx - prev.lx) * u;
           const sy = prev.ly + (target.ly - prev.ly) * u;
           const alreadyBreached = this._sampleBreachAt(target.layerId, sx, sy) >= EXT_BREACH_CAP * 0.72;
+          let stepWear = this._sampleArmorWearAt(target.layerId, sx, sy);
+          if (!alreadyBreached && stepWearDelta > 0) {
+            stepWear = this._addArmorWear(surf, sx, sy, armorRadPx, stepWearDelta);
+          }
+          const stepShouldBreach = alreadyBreached || stepWear >= 0.995;
           const stepSpec = {
             ...(typeof toolDef.buildStamp === "function"
-              ? toolDef.buildStamp({ shouldBreach: true, isInternalHit: alreadyBreached, guarded: false, isDragStep: true })
+              ? toolDef.buildStamp({
+                  shouldBreach: stepShouldBreach,
+                  isInternalHit: alreadyBreached,
+                  guarded: isGuardedArm,
+                  isDragStep: true,
+                  localWear: stepWear,
+                })
               : toolDef.stamp),
             seed: ++this._stampSeq,
           };
           this._stampSurface(surf, sx, sy, stepSpec);
-          if (i === steps) this._recordArmSleeveStamp(target.layerId, sx, sy, stepSpec);
+          if (i === steps) this._recordArmSleeveStamp(target.layerId, sx, sy, stepSpec, stepWearDelta, armorRadPx);
         }
         skipPrimaryStamp = true;
       }
@@ -2813,7 +2955,7 @@ export class DestructionController {
     sa.plugActive = false;
 
     const coreTorsoShort = Boolean(statusFlags?.torsoShorted && this.components.power_core.hp < 0.72);
-    if (!this.autoGuard || this.faults.coreOffline || coreTorsoShort || isSleeping) {
+    if (!this.autoGuard || this.faults.coreOffline || this.faults.headSevered || coreTorsoShort || isSleeping) {
       sa.action = "none";
       sa.armSide = null;
       sa.targetPartId = null;
@@ -3049,7 +3191,7 @@ export class DestructionController {
       this._blindReaction.pending = false;
       this._blindReaction.active = false;
       t.visionActive = false;
-    } else if (this.autoGuard && !this.faults.coreOffline) {
+    } else if (this.autoGuard && !this.faults.coreOffline && !this.faults.headSevered) {
       if (canSee) {
         // Working optics: calm aim-dwell ignores casual cursor pass-throughs, then raises deliberate boxing guard!
         this._blindReaction.pending = false;
