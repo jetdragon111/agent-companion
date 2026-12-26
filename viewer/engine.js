@@ -912,10 +912,6 @@ export function mat3MultiplyInto(a, b, out) {
   return out;
 }
 
-export function mat3Multiply(a, b) {
-  return mat3MultiplyInto(a, b, new Float32Array(9));
-}
-
 export function mat3InvertInto(m, out) {
   const a00 = m[0], a01 = m[1], a02 = m[2];
   const a10 = m[3], a11 = m[4], a12 = m[5];
@@ -946,10 +942,6 @@ export function mat3InvertInto(m, out) {
   return out;
 }
 
-export function mat3Invert(m) {
-  return mat3InvertInto(m, new Float32Array(9));
-}
-
 /**
  * Local transform around pivot (px, py) in pixel coordinates:
  * T(pivot + (tx, ty)) * R(rot) * S(sx, sy) * T(-pivot)
@@ -967,10 +959,6 @@ export function mat3LocalPivotInto(px, py, tx, ty, rot, sx, sy, out) {
   out[3] = m10; out[4] = m11; out[5] = 0;
   out[6] = ox;  out[7] = oy;  out[8] = 1;
   return out;
-}
-
-export function mat3LocalPivot(px, py, tx, ty, rot, sx, sy) {
-  return mat3LocalPivotInto(px, py, tx, ty, rot, sx, sy, new Float32Array(9));
 }
 
 const DEFORM_MODE_MAP = {

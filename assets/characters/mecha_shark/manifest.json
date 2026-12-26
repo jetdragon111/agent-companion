@@ -1,5 +1,5 @@
 {
-  "version": "1.5.3",
+  "version": "2.0.0",
   "character": "mecha_shark",
   "defaultVariant": "standard",
   "variants": {
@@ -297,51 +297,118 @@
         }
       },
       "components": {
-        "optic_l": [939, 231, 995, 287],
-        "optic_r": [760, 232, 814, 282],
-        "jaw_servo": [725, 250, 1027, 465],
-        "power_core": [620, 560, 1132, 870],
-        "fuel_tank": [660, 990, 1092, 1310]
+        "optic_l": [
+          939,
+          231,
+          995,
+          287
+        ],
+        "optic_r": [
+          760,
+          232,
+          814,
+          282
+        ],
+        "jaw_servo": [
+          725,
+          250,
+          1027,
+          465
+        ],
+        "power_core": [
+          620,
+          560,
+          1132,
+          870
+        ],
+        "fuel_tank": [
+          660,
+          990,
+          1092,
+          1310
+        ]
       },
       "guardCalibration": {
         "left": {
-          "collarAnchor": [1310, 580],
+          "collarAnchor": [
+            1310,
+            580
+          ],
           "guard_high": {
-            "shield": [1015, 425],
-            "rotRange": [-0.07, 0.07],
+            "shield": [
+              1015,
+              425
+            ],
+            "rotRange": [
+              -0.07,
+              0.07
+            ],
             "protractMaxPx": 6,
             "shrugMaxPx": 0
           },
           "guard_middle": {
-            "shield": [1110, 825],
-            "rotRange": [-0.08, 0.105],
+            "shield": [
+              1110,
+              825
+            ],
+            "rotRange": [
+              -0.08,
+              0.105
+            ],
             "protractMaxPx": 12,
             "shrugMaxPx": 0
           },
           "guard_low": {
-            "shield": [1185, 1230],
-            "rotRange": [-0.08, 0.105],
+            "shield": [
+              1185,
+              1230
+            ],
+            "rotRange": [
+              -0.08,
+              0.105
+            ],
             "protractMaxPx": 12,
             "shrugMaxPx": 0
           }
         },
         "right": {
-          "collarAnchor": [442, 580],
+          "collarAnchor": [
+            442,
+            580
+          ],
           "guard_high": {
-            "shield": [737, 425],
-            "rotRange": [-0.07, 0.07],
+            "shield": [
+              737,
+              425
+            ],
+            "rotRange": [
+              -0.07,
+              0.07
+            ],
             "protractMaxPx": 6,
             "shrugMaxPx": 0
           },
           "guard_middle": {
-            "shield": [642, 825],
-            "rotRange": [-0.105, 0.08],
+            "shield": [
+              642,
+              825
+            ],
+            "rotRange": [
+              -0.105,
+              0.08
+            ],
             "protractMaxPx": 12,
             "shrugMaxPx": 0
           },
           "guard_low": {
-            "shield": [567, 1230],
-            "rotRange": [-0.105, 0.08],
+            "shield": [
+              567,
+              1230
+            ],
+            "rotRange": [
+              -0.105,
+              0.08
+            ],
             "protractMaxPx": 12,
             "shrugMaxPx": 0
           }
@@ -350,9 +417,18 @@
       "armBones": {
         "left": {
           "normal": {
-            "shoulder": [1325, 595],
-            "elbow": [1460, 960],
-            "wrist": [1425, 1340],
+            "shoulder": [
+              1325,
+              595
+            ],
+            "elbow": [
+              1460,
+              960
+            ],
+            "wrist": [
+              1425,
+              1340
+            ],
             "halfWidth": 135,
             "upperHalfWidth": 135,
             "forearmHalfWidth": 122,
@@ -360,9 +436,18 @@
             "forearmFront": false
           },
           "guard_high": {
-            "shoulder": [1345, 620],
-            "elbow": [1252, 955],
-            "wrist": [1052, 485],
+            "shoulder": [
+              1345,
+              620
+            ],
+            "elbow": [
+              1252,
+              955
+            ],
+            "wrist": [
+              1052,
+              485
+            ],
             "halfWidth": 135,
             "upperHalfWidth": 135,
             "forearmHalfWidth": 125,
@@ -370,9 +455,18 @@
             "forearmFront": true
           },
           "guard_middle": {
-            "shoulder": [1335, 615],
-            "elbow": [1465, 1082],
-            "wrist": [1148, 848],
+            "shoulder": [
+              1335,
+              615
+            ],
+            "elbow": [
+              1465,
+              1082
+            ],
+            "wrist": [
+              1148,
+              848
+            ],
             "halfWidth": 135,
             "upperHalfWidth": 135,
             "forearmHalfWidth": 128,
@@ -380,9 +474,18 @@
             "forearmFront": true
           },
           "guard_low": {
-            "shoulder": [1335, 615],
-            "elbow": [1484, 1022],
-            "wrist": [1218, 1332],
+            "shoulder": [
+              1335,
+              615
+            ],
+            "elbow": [
+              1484,
+              1022
+            ],
+            "wrist": [
+              1218,
+              1332
+            ],
             "halfWidth": 135,
             "upperHalfWidth": 135,
             "forearmHalfWidth": 120,
@@ -392,9 +495,18 @@
         },
         "right": {
           "normal": {
-            "shoulder": [427, 595],
-            "elbow": [292, 960],
-            "wrist": [327, 1340],
+            "shoulder": [
+              427,
+              595
+            ],
+            "elbow": [
+              292,
+              960
+            ],
+            "wrist": [
+              327,
+              1340
+            ],
             "halfWidth": 135,
             "upperHalfWidth": 135,
             "forearmHalfWidth": 122,
@@ -402,9 +514,18 @@
             "forearmFront": false
           },
           "guard_high": {
-            "shoulder": [407, 620],
-            "elbow": [500, 955],
-            "wrist": [700, 485],
+            "shoulder": [
+              407,
+              620
+            ],
+            "elbow": [
+              500,
+              955
+            ],
+            "wrist": [
+              700,
+              485
+            ],
             "halfWidth": 135,
             "upperHalfWidth": 135,
             "forearmHalfWidth": 125,
@@ -412,9 +533,18 @@
             "forearmFront": true
           },
           "guard_middle": {
-            "shoulder": [417, 615],
-            "elbow": [287, 1082],
-            "wrist": [604, 848],
+            "shoulder": [
+              417,
+              615
+            ],
+            "elbow": [
+              287,
+              1082
+            ],
+            "wrist": [
+              604,
+              848
+            ],
             "halfWidth": 135,
             "upperHalfWidth": 135,
             "forearmHalfWidth": 128,
@@ -422,9 +552,18 @@
             "forearmFront": true
           },
           "guard_low": {
-            "shoulder": [417, 615],
-            "elbow": [268, 1022],
-            "wrist": [534, 1332],
+            "shoulder": [
+              417,
+              615
+            ],
+            "elbow": [
+              268,
+              1022
+            ],
+            "wrist": [
+              534,
+              1332
+            ],
             "halfWidth": 135,
             "upperHalfWidth": 135,
             "forearmHalfWidth": 120,
@@ -756,19 +895,34 @@
         "guard_high": {
           "file": "layers/arm_left_guard_high.png",
           "internalFile": "layers/arm_left_guard_high_internal.png",
-          "bbox": [887, 210, 1476, 1080],
+          "bbox": [
+            887,
+            210,
+            1476,
+            1080
+          ],
           "zOverride": 120
         },
         "guard_middle": {
           "file": "layers/arm_left_guard_middle.png",
           "internalFile": "layers/arm_left_guard_middle_internal.png",
-          "bbox": [979, 463, 1578, 1215],
+          "bbox": [
+            979,
+            463,
+            1578,
+            1215
+          ],
           "zOverride": 120
         },
         "guard_low": {
           "file": "layers/arm_left_guard_low.png",
           "internalFile": "layers/arm_left_guard_low_internal.png",
-          "bbox": [1060, 463, 1596, 1463],
+          "bbox": [
+            1060,
+            463,
+            1596,
+            1463
+          ],
           "zOverride": 120
         }
       },
@@ -804,19 +958,34 @@
         "guard_high": {
           "file": "layers/arm_right_guard_high.png",
           "internalFile": "layers/arm_right_guard_high_internal.png",
-          "bbox": [277, 210, 864, 1080],
+          "bbox": [
+            277,
+            210,
+            864,
+            1080
+          ],
           "zOverride": 121
         },
         "guard_middle": {
           "file": "layers/arm_right_guard_middle.png",
           "internalFile": "layers/arm_right_guard_middle_internal.png",
-          "bbox": [174, 461, 764, 1207],
+          "bbox": [
+            174,
+            461,
+            764,
+            1207
+          ],
           "zOverride": 121
         },
         "guard_low": {
           "file": "layers/arm_right_guard_low.png",
           "internalFile": "layers/arm_right_guard_low_internal.png",
-          "bbox": [156, 461, 691, 1463],
+          "bbox": [
+            156,
+            461,
+            691,
+            1463
+          ],
           "zOverride": 121
         }
       },

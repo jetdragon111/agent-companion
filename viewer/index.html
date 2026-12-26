@@ -532,7 +532,7 @@
           </svg>
           <span id="lblCheckUpdate">Check for Updates</span>
         </span>
-        <span class="update-row-ver" id="valUpdateVer">v1.5.3</span>
+        <span class="update-row-ver" id="valUpdateVer">v2.0.0</span>
       </button>
     </div>
     </div>
@@ -2134,7 +2134,7 @@
       const DEFAULT_RELEASES_URL = "https://github.com/jetdragon111/agent-companion/releases/latest";
       const updateState = {
         status: "idle", // "idle" | "checking" | "available" | "up_to_date" | "error"
-        currentVersion: manifest.version || "1.5.3",
+        currentVersion: manifest.version || "2.0.0",
         latestVersion: null,
         releaseUrl: DEFAULT_RELEASES_URL,
       };
@@ -2855,6 +2855,8 @@
         }
       } catch (_) {}
 
+      const DBAR_EDGE_SNAP_PX = 20;
+
       function startDestructionBarDrag(ev) {
         if (ev.button !== 0 || !destructionBarRoot) return;
         // Allow dragging from grip button OR empty toolbar background (ignore tool/action buttons)
@@ -2876,7 +2878,47 @@
         if (!draggingDestructionBar || ev.pointerId !== dbarDragPointerId) return;
         ev.preventDefault();
         const curOrient = dbarCustomPos?.orient || (destructionBarRoot.classList.contains("horizontal") ? "h" : "v");
-        applyDestructionBarPos({ x: ev.clientX - dbarDragOffX, y: ev.clientY - dbarDragOffY, orient: curOrient }, false);
+        const W = window.innerWidth;
+        const H = window.innerHeight;
+        const px = ev.clientX;
+        const py = ev.clientY;
+        const dTop = Math.max(0, py);
+        const dBottom = Math.max(0, H - py);
+        const dLeft = Math.max(0, px);
+        const dRight = Math.max(0, W - px);
+        const minH = Math.min(dTop, dBottom);
+        const minV = Math.min(dLeft, dRight);
+
+        let nextOrient = curOrient;
+        if (curOrient === "v" && minH <= DBAR_EDGE_SNAP_PX && minH + 4 < minV) {
+          nextOrient = "h";
+        } else if (curOrient === "h" && minV <= DBAR_EDGE_SNAP_PX && minV + 4 < minH) {
+          nextOrient = "v";
+        }
+
+        if (nextOrient !== curOrient) {
+          destructionBarRoot.classList.add("custom-pos");
+          destructionBarRoot.classList.toggle("horizontal", nextOrient === "h");
+          const newRect = destructionBarRoot.getBoundingClientRect();
+          const newW = newRect.width > 0 ? newRect.width : (nextOrient === "h" ? 370 : 40);
+          const newH = newRect.height > 0 ? newRect.height : (nextOrient === "h" ? 40 : 370);
+          let nx, ny;
+          if (nextOrient === "h") {
+            nx = px - newW * 0.5;
+            ny = dTop <= dBottom ? 8 : (H - newH - 8);
+          } else {
+            nx = dLeft <= dRight ? 8 : (W - newW - 8);
+            ny = py - newH * 0.5;
+          }
+          applyDestructionBarPos({ x: nx, y: ny, orient: nextOrient }, false);
+          if (dbarCustomPos) {
+            dbarDragOffX = Math.max(8, Math.min(newW - 8, px - dbarCustomPos.x));
+            dbarDragOffY = Math.max(8, Math.min(newH - 8, py - dbarCustomPos.y));
+          }
+          return;
+        }
+
+        applyDestructionBarPos({ x: px - dbarDragOffX, y: py - dbarDragOffY, orient: curOrient }, false);
       }
 
       function endDestructionBarDrag(ev) {
@@ -2885,13 +2927,7 @@
         dbarDragPointerId = null;
         destructionBarRoot?.classList.remove("dragging");
         if (dbarCustomPos && destructionBarRoot) {
-          const rect = destructionBarRoot.getBoundingClientRect();
-          const nearTopOrBottom = rect.top <= 12 || rect.bottom >= window.innerHeight - 12;
-          applyDestructionBarPos({
-            x: dbarCustomPos.x,
-            y: dbarCustomPos.y,
-            orient: nearTopOrBottom ? "h" : "v",
-          }, true);
+          applyDestructionBarPos(dbarCustomPos, true);
         }
         invalidateUiRects();
       }

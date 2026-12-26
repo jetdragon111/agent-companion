@@ -2,6 +2,20 @@
 
 All notable changes to Agent Companion are documented in this file.
 
+## v2.0.0
+
+### Opt-In 2.5D Mechanical Destruction Mode (Mecha-Shark, Full Edition)
+- Added an opt-in 2.5D mechanical destruction and physical active defense sandbox for Mecha-Shark (`viewer/destruction.js`, `viewer/destruction-tools.js`, `viewer/destruction-status.js`, `viewer/destruction-physics.js`). Destruction Mode defaults to OFF (`0 MB` extra VRAM/RAM until enabled) and stays automatically hidden/disabled on Quasar.
+- Added single-codebase dual-edition packaging (`AGY_EDITION=lite|full`, `npm run build` / `npm run build:lite`): releases now ship both `Agent-Companion-windows-x64.zip` (lightweight companion-only Lite edition with all destruction code and assets stripped) and `Agent-Companion-Destruction-windows-x64.zip` (Full edition with opt-in Destruction Mode).
+- Added a `Hand` normal-interaction mode alongside 6 distinct tools (`Hammer`, `Laser`, `Railgun`, `Shock`, `Flamethrower`, and 2D ballistic `Sticky Bomb`), controlled via a draggable/collapsible floating rail (`#destructionBar` with tight live window-edge horizontal/vertical snapping) and a collapsed `Destruction Mode` HUD accordion (`#secDestruction`) with live outer/inner armor integrity bars and 1-click `Repair All`.
+- Added shoulder-locked 3-height physical active guarding (`guard_high`, `guard_middle`, `guard_low` with dedicated L/R exterior and internal sprites, shared arm-sleeve damage sync, and body-local slump-aware threat tracking), individual L/R optic destruction with blind-side lag and delayed post-hit blind guarding, `drowsy`/`sleeping` defense scaling, and autonomous self-aid (`brush_off` sticky bombs, `pat_fire`, `plug_leak`).
+- Split Mecha-Shark's lower body into 20 layers (`pelvis_base`, `leg_left`, `leg_right`), added 10 dedicated per-part internal anatomy layers and 6 guard internal layers, localized armor wear and floating armor shard pruning, non-destructive concave dent buckling, neck-bore background cutout protection, per-part status effects (`short_circuit`, `fire`, `oil_leak`), unified cel-shaded 2D metaball fluid leaks/ruptures, non-explosive `power_core` shutdown freeze, composite head/limb severance with 1-leg tilt, 2-leg gravity floor slump and floor-curled tail, and socket-welded 3-segment FK dangling wires and hydraulic hoses.
+
+### Performance, Memory & Cleanup
+- Added on-demand lazy GPU loading and Repair-time unloading (`disposeDamagedInternals()`) for guard poses, per-part internals (staged at `0.75x` lossless WebP without mipmaps), dangling cables, and shared BFS island-pruning scratch buffers, keeping Full Edition runtime RAM around ~250 MB while armed and ~310 MB at peak damage (Lite Edition ~190 MB).
+- Optimized Destruction Mode shaders, damage uploads, and LTPO frame pacing: skipped 9-tap vertex damage sampling on rigid layers, removed duplicate fragment samples and dead shader helpers, switched thermal glow decay to framerate-independent hot-rect `texSubImage2D` dirty uploads, pooled ordnance visuals, prevented resting severed cables from locking `120 Auto` at 120 fps, and fixed async guard-pose cancellation VRAM leaks.
+- Removed obsolete pre-Tauri browser popup scripts (`bridge/launch_widget.ps1`, `bridge/start_widget.bat`) and unused matrix helper wrappers in `viewer/engine.js`, and expanded automated rigging & destruction QA (`scripts/qa_mesh_deform.mjs`, 103 Suite 9 checks).
+
 ## v1.5.3
 
 ### Antigravity Live Sync & Bilingual UIA

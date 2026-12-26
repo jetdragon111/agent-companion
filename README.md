@@ -75,7 +75,8 @@
 ## Features
 
 - **Touch Interaction & Agent Sync**: Pet or poke the character directly on your desktop, or connect to Antigravity and OpenAI Codex (Desktop App & CLI) to reflect 9 live agent states (`idle`, `drowsy`, `sleeping`, `thinking`, `working`, `waiting`, `responding`, `done`, `error`).
-- **Low Resource Usage**: Uses around 220 MB RAM during normal use, scales frame rate down when idle, and pauses rendering when hidden or on another virtual desktop.
+- **Optional 2.5D Destruction Mode (Full Edition)**: Opt-in mechanical destruction sandbox for Mecha-Shark with 6 tools (`Hammer`, `Laser`, `Railgun`, `Shock`, `Flamethrower`, `Sticky Bomb`), active physical arm guarding, autonomous self-aid, internal anatomy, fluid leaks, part severance, and 1-click Repair (OFF by default; excluded from the Lite edition).
+- **Low Resource Usage**: Uses around 190-220 MB RAM during normal use (Full edition ~250-310 MB with Destruction Mode active), scales frame rate down when idle, and pauses rendering when hidden or on another virtual desktop.
 - **Click-Through Overlay**: Clicks outside the character silhouette pass directly through to windows underneath.
 - **Screen Rim Light & Audio Reactive**: Optional desktop-edge color reflection and system audio beat/speech reactivity (audio reactive is off by default).
 - **Custom Skins**: Swap character layer PNG/WebP files at runtime without rebuilding the app.
@@ -114,7 +115,7 @@ Batch helpers for skin packs are included in [scripts/Install-Skin.bat](scripts/
 <details>
 <summary><b>How much RAM and CPU does it use?</b></summary>
 
-Normal usage sits around 220 MB RAM. Frame rate throttles down automatically while idle or hidden, and optional background watchers (UI Automation, ambient rim sampling, WASAPI audio) stay dormant when not in use.
+Normal usage sits around 190-220 MB RAM (Lite edition / Destruction Mode OFF), or ~250-310 MB when Destruction Mode is actively used in the Full edition. Frame rate throttles down automatically while idle or hidden, and optional background watchers (UI Automation, ambient rim sampling, WASAPI audio) stay dormant when not in use.
 
 </details>
 
