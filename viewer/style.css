@@ -32,6 +32,9 @@
   --text-muted: #64748b;
   --accent-active: #2563eb;
   --accent-hover: #1d4ed8;
+  --accent-destruct: #c2410c;
+  --accent-destruct-hover: #9a3412;
+  --accent-destruct-bg: #ffedd5;
   --accent-thumb: #ffffff;
   --accent-danger: #dc2626;
   --accent-danger-bg: #fee2e2;
@@ -78,6 +81,9 @@
   --text-muted: #94a3b8;
   --accent-active: #3b82f6;
   --accent-hover: #60a5fa;
+  --accent-destruct: #fb923c;
+  --accent-destruct-hover: #fdba74;
+  --accent-destruct-bg: #431407;
   --accent-thumb: #ffffff;
   --accent-danger: #ef4444;
   --accent-danger-bg: #451a1a;
@@ -209,7 +215,6 @@ body.hud-hidden .bubble-stack {
   border-radius: 10px;
   background: var(--bg-bubble);
   border: 1px solid var(--border-panel);
-  border-left: 3.5px solid var(--accent-active);
   box-shadow: var(--shadow-bubble);
   color: var(--text-primary);
   font-size: 14.5px;
@@ -220,7 +225,19 @@ body.hud-hidden .bubble-stack {
   opacity: 0;
   transform: translateY(6px) scale(0.97);
   pointer-events: none;
-  transition: opacity 0.2s ease, transform 0.2s ease, border-left-color 0.24s ease;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.speech-bubble.has-dot::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bubble-accent, var(--accent-active));
+  margin-right: 8px;
+  vertical-align: 1px;
+  flex-shrink: 0;
 }
 
 .speech-bubble.visible {
@@ -244,7 +261,6 @@ body.hud-hidden .bubble-stack {
   font-size: 13.5px;
   font-weight: 600;
   color: var(--text-primary);
-  border-left-color: var(--accent-active);
 }
 
 .speech-bubble.update-style:hover {
@@ -317,10 +333,85 @@ body:not(.hud-hidden) .hud-toggle {
   border-color: var(--border-control);
 }
 
-.hud-toggle svg {
+.hud-toggle svg:not(.hud-trace) {
   width: 16px;
   height: 16px;
   display: block;
+}
+
+.hud-toggle .hud-trace {
+  position: absolute;
+  inset: -1px;
+  width: calc(100% + 2px);
+  height: calc(100% + 2px);
+  pointer-events: none;
+  fill: none;
+  stroke: var(--accent-destruct);
+  stroke-width: 1.6;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  opacity: 0;
+}
+
+@keyframes hudTrace {
+  0% {
+    stroke-dashoffset: 100;
+    opacity: 1;
+  }
+  32% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  75% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0;
+  }
+}
+
+body.destruct-arming .hud-toggle .hud-trace {
+  animation: hudTrace 2.2s ease forwards;
+}
+
+.destruct-arm-toast {
+  position: fixed;
+  top: 14px;
+  right: 56px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 9px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-panel);
+  box-shadow: var(--shadow-pill);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateX(6px);
+  z-index: 31;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.destruct-arm-toast::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent-destruct);
+  flex-shrink: 0;
+}
+
+.destruct-arm-toast.show {
+  opacity: 1;
+  transform: translateX(0);
 }
 
 /* Control Panel Shell (Translucent backdrop only; child controls 100% opaque) */
@@ -421,20 +512,30 @@ body.hud-hidden .panel {
   overflow: hidden;
 }
 
+.panel-scroll-wrap::before,
 .panel-scroll-wrap::after {
   content: "";
   position: absolute;
   left: 0;
   right: 8px;
-  bottom: 0;
   height: 28px;
   pointer-events: none;
-  background: linear-gradient(to bottom, var(--scroll-fade-0), var(--scroll-fade-1));
   opacity: 0;
   transition: opacity 0.18s ease;
   z-index: 2;
 }
 
+.panel-scroll-wrap::before {
+  top: 0;
+  background: linear-gradient(to top, var(--scroll-fade-0), var(--scroll-fade-1));
+}
+
+.panel-scroll-wrap::after {
+  bottom: 0;
+  background: linear-gradient(to bottom, var(--scroll-fade-0), var(--scroll-fade-1));
+}
+
+.panel-scroll-wrap.has-overflow-top::before,
 .panel-scroll-wrap.has-overflow-bottom::after {
   opacity: 1;
 }
@@ -718,6 +819,16 @@ body.hud-hidden .panel {
 .switch-row[aria-checked="true"]:hover .switch-pill {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
+}
+
+#swDestructionMode[aria-checked="true"] .switch-pill {
+  background: var(--accent-destruct);
+  border-color: var(--accent-destruct);
+}
+
+#swDestructionMode[aria-checked="true"]:hover .switch-pill {
+  background: var(--accent-destruct-hover);
+  border-color: var(--accent-destruct-hover);
 }
 
 .switch-row[aria-checked="true"] .switch-pill::after {
@@ -1200,19 +1311,21 @@ body.destruction-mode:not(.destruction-hand-mode):not(.move-unlocked):not(.pan-v
   cursor: crosshair;
 }
 
-/* Destruction Mode: Compact Floating Tool Pill (hidden when OFF; docked beside gear by default & freely draggable; UI_GUIDELINES compliant) */
+/* Destruction Mode: Vertical Collapsible Floating Tool Rail (docked under gear by default; auto-horizontal at top/bottom edge or <=460px height) */
 .destruction-bar {
   position: fixed;
-  top: 14px;
-  right: 56px;
+  top: 56px;
+  right: 14px;
   z-index: 36;
   display: none;
+  flex-direction: column;
   align-items: center;
-  gap: 4px;
-  height: 34px;
-  max-width: calc(100vw - 70px);
-  padding: 3px 4px;
-  border-radius: 9px;
+  gap: 3px;
+  width: 40px;
+  height: auto;
+  max-height: calc(100vh - 16px);
+  padding: 4px;
+  border-radius: 10px;
   background: var(--bg-panel);
   border: 1px solid var(--border-panel);
   box-shadow: var(--shadow-pill);
@@ -1237,8 +1350,8 @@ body.destruction-mode .destruction-bar {
   border: none;
   background: transparent;
   color: var(--text-muted);
-  width: 18px;
-  height: 26px;
+  width: 30px;
+  height: 16px;
   padding: 0;
   border-radius: 5px;
   cursor: grab;
@@ -1259,38 +1372,41 @@ body.destruction-mode .destruction-bar {
 }
 
 .dbar-grip svg {
-  width: 12px;
-  height: 14px;
+  width: 16px;
+  height: 10px;
   display: block;
 }
 
 .dtool-group {
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--surface-track);
 }
 
 .dtool-btn {
+  position: relative;
   appearance: none;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  width: 26px;
-  height: 24px;
+  width: 32px;
+  height: 32px;
   padding: 0;
-  border-radius: 5px;
+  border-radius: 7px;
   cursor: pointer;
   display: grid;
   place-items: center;
+  flex-shrink: 0;
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
 .dtool-btn svg {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   display: block;
 }
 
@@ -1300,35 +1416,43 @@ body.destruction-mode .destruction-bar {
 }
 
 .dtool-btn.active {
-  background: var(--surface-elevated);
+  background: var(--accent-destruct-bg);
   border-color: var(--border-control);
-  box-shadow: var(--shadow-pill);
-  color: var(--text-primary);
+  color: var(--accent-destruct);
 }
 
-.dtool-mini-sep {
-  width: 1px;
-  height: 14px;
-  background: var(--border-control);
-  margin: 0 2px;
-  flex-shrink: 0;
+.dtool-btn.dtool-drag::after {
+  content: "";
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--text-muted);
+  pointer-events: none;
+}
+
+.dtool-btn.dtool-drag.active::after {
+  background: var(--accent-destruct);
 }
 
 .dbar-sep {
-  width: 1px;
-  height: 18px;
+  width: 22px;
+  height: 1px;
   background: var(--border-subtle);
-  margin: 0 1px;
+  margin: 1px 0;
+  flex-shrink: 0;
 }
 
 .dbar-action {
   appearance: none;
-  border: 1px solid var(--border-control);
-  background: var(--surface-elevated);
-  color: var(--text-primary);
-  height: 26px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  height: 32px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: 7px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -1337,106 +1461,300 @@ body.destruction-mode .destruction-bar {
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
+  flex-shrink: 0;
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
 .dbar-action svg {
-  width: 13px;
-  height: 13px;
+  width: 16px;
+  height: 16px;
   display: block;
 }
 
 .dbar-action:hover {
   background: var(--surface-hover);
+  color: var(--text-primary);
 }
 
 .dbar-action.icon-only {
-  width: 26px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   color: var(--text-secondary);
 }
 
-.dbar-action.icon-only:hover {
+#btnFloatExitDestruction:hover {
   color: var(--accent-danger);
+  background: var(--accent-danger-bg);
 }
 
-@media (max-width: 500px) {
-  .destruction-bar .dbar-action span {
-    display: none;
-  }
-  .destruction-bar .dbar-action {
-    width: 26px;
-    padding: 0;
-  }
-}
-
-.hand-tool-btn {
+.dbar-collapse {
   appearance: none;
-  width: 100%;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 9px;
-  border: 1px solid transparent;
-  background: var(--surface-track);
-  color: var(--text-secondary);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 500;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  width: 32px;
+  height: 22px;
+  padding: 0;
+  border-radius: 7px;
   cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
-}
-
-.hand-tool-btn svg {
-  width: 14px;
-  height: 14px;
+  display: grid;
+  place-items: center;
   flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease;
 }
 
-.hand-tool-btn:hover {
+.dbar-collapse:hover {
   background: var(--surface-hover);
   color: var(--text-primary);
 }
 
-.hand-tool-btn.active {
-  background: var(--surface-elevated);
-  border-color: var(--border-control);
-  box-shadow: var(--shadow-pill);
+.dbar-collapse svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+  transition: transform 0.16s ease;
+}
+
+/* Horizontal variant (top/bottom edge drag) */
+.destruction-bar.horizontal {
+  width: auto;
+  height: auto;
+  max-width: calc(100vw - 16px);
+  max-height: none;
+  flex-direction: row;
+}
+
+.destruction-bar.horizontal .dbar-grip {
+  width: 16px;
+  height: 30px;
+}
+
+.destruction-bar.horizontal .dbar-grip svg {
+  transform: rotate(90deg);
+}
+
+.destruction-bar.horizontal .dtool-group {
+  flex-direction: row;
+}
+
+.destruction-bar.horizontal .dbar-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 1px;
+}
+
+.destruction-bar.horizontal .dbar-collapse {
+  width: 22px;
+  height: 32px;
+}
+
+.destruction-bar.horizontal .dbar-collapse svg {
+  transform: rotate(-90deg);
+}
+
+/* Short-window automatic horizontal fallback when docked */
+@media (max-height: 460px) {
+  .destruction-bar:not(.custom-pos) {
+    top: 14px;
+    right: 56px;
+    width: auto;
+    height: auto;
+    max-width: calc(100vw - 70px);
+    max-height: none;
+    flex-direction: row;
+  }
+
+  .destruction-bar:not(.custom-pos) .dbar-grip {
+    width: 16px;
+    height: 30px;
+  }
+
+  .destruction-bar:not(.custom-pos) .dbar-grip svg {
+    transform: rotate(90deg);
+  }
+
+  .destruction-bar:not(.custom-pos) .dtool-group {
+    flex-direction: row;
+  }
+
+  .destruction-bar:not(.custom-pos) .dbar-sep {
+    width: 1px;
+    height: 18px;
+    margin: 0 1px;
+  }
+
+  .destruction-bar:not(.custom-pos) .dbar-collapse {
+    width: 22px;
+    height: 32px;
+  }
+
+  .destruction-bar:not(.custom-pos) .dbar-collapse svg {
+    transform: rotate(-90deg);
+  }
+}
+
+/* Collapsed rail state (shows grip + active tool + expand chevron) */
+.destruction-bar.collapsed .dtool-btn:not(.active),
+.destruction-bar.collapsed .dbar-sep,
+.destruction-bar.collapsed .dbar-action {
+  display: none;
+}
+
+.destruction-bar.collapsed .dtool-group:not(:has(.dtool-btn.active)) {
+  display: none;
+}
+
+.destruction-bar.collapsed .dtool-group {
+  padding: 0;
+  background: transparent;
+}
+
+.destruction-bar.collapsed .dbar-collapse svg {
+  transform: rotate(180deg);
+}
+
+.destruction-bar.collapsed.horizontal .dbar-collapse svg {
+  transform: rotate(90deg);
+}
+
+@media (max-height: 460px) {
+  .destruction-bar.collapsed:not(.custom-pos) .dbar-collapse svg {
+    transform: rotate(90deg);
+  }
+}
+
+/* Destruction Mode Settings Accordion */
+.destruct-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent-destruct);
+  display: none;
+  flex-shrink: 0;
+}
+
+.destruct-dot.visible {
+  display: inline-block;
+}
+
+#destructionStatusLabel.is-on {
   color: var(--text-primary);
   font-weight: 600;
 }
 
-.destruction-hud-tools {
+.destruction-mode-seg {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: 1fr 1fr;
   gap: 3px;
   padding: 3px;
   border-radius: 10px;
   background: var(--surface-track);
 }
 
-.destruction-hud-tools .seg-btn {
+.destruction-mode-seg .seg-btn {
+  height: 34px;
+  padding: 0 8px;
+  font-size: 13px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 0 4px;
-  font-size: 12.5px;
+  gap: 6px;
 }
 
-.destruction-hud-tools .seg-btn svg {
-  width: 14px;
-  height: 14px;
+.destruction-mode-seg .seg-btn svg {
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
+}
+
+.destruction-hud-tools {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--surface-track);
+  transition: opacity 0.16s ease;
+}
+
+.destruction-hud-tools.dimmed {
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+.weapon-tile {
+  position: relative;
+  appearance: none;
+  height: 58px;
+  padding: 6px 4px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.weapon-tile svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.weapon-tile .wt-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.weapon-tile .wt-drag {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 14px;
+  background: var(--surface-hover);
+  color: var(--text-muted);
+}
+
+.weapon-tile:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.weapon-tile.active {
+  background: var(--surface-elevated);
+  border-color: var(--border-control);
+  box-shadow: var(--shadow-pill);
+  color: var(--accent-destruct);
+}
+
+.weapon-tile.active .wt-label {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.weapon-tile.active .wt-drag {
+  background: var(--accent-destruct-bg);
+  color: var(--accent-destruct);
 }
 
 .destruction-controls-wrap {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .destruction-controls-wrap.dimmed {
@@ -1444,17 +1762,71 @@ body.destruction-mode .destruction-bar {
   pointer-events: none;
 }
 
+.destruction-divider {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 0;
+}
+
+.destruction-subhead {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: -4px;
+}
+
+.destruction-integrity {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.integrity-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.integrity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.integrity-val {
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.integrity-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--surface-track);
+  overflow: hidden;
+}
+
+.integrity-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--accent-destruct);
+  transition: width 0.2s ease;
+}
+
 .repair-action-btn {
   appearance: none;
   width: 100%;
   height: 32px;
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: 7px;
   border: 1px solid var(--border-control);
   background: var(--surface-elevated);
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;

@@ -757,6 +757,22 @@ export class DestructionController {
     );
   }
 
+  getIntegritySummary(out = { outer: 1, inner: 1 }) {
+    const zoneVals = Object.values(this.zones);
+    let outerSum = 0;
+    for (let i = 0; i < zoneVals.length; i++) {
+      outerSum += clamp(zoneVals[i], 0, 1);
+    }
+    const compVals = Object.values(this.components);
+    let innerSum = 0;
+    for (let i = 0; i < compVals.length; i++) {
+      innerSum += clamp(compVals[i]?.hp ?? 1, 0, 1);
+    }
+    out.outer = zoneVals.length > 0 ? clamp(outerSum / zoneVals.length, 0, 1) : 1;
+    out.inner = compVals.length > 0 ? clamp(innerSum / compVals.length, 0, 1) : 1;
+    return out;
+  }
+
   getSeveredDebris() {
     return this.enabled ? this.debris.getRenderList() : null;
   }

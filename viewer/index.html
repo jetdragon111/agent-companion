@@ -38,17 +38,21 @@
       <circle cx="12" cy="12" r="3.2"></circle>
       <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
     </svg>
+    <svg class="hud-trace" viewBox="0 0 34 34" aria-hidden="true">
+      <rect x="0.75" y="0.75" width="32.5" height="32.5" rx="8.25" pathLength="100"></rect>
+    </svg>
   </button>
+  <div class="destruct-arm-toast" id="destructArmToast" aria-live="polite"></div>
 
   <div class="destruction-bar" id="destructionBar" role="toolbar" aria-label="Destruction Tools">
     <button type="button" class="dbar-grip" id="dbarGrip" title="Drag to move (double-click to reset)" aria-label="Drag toolbar">
-      <svg viewBox="0 0 12 16" fill="currentColor" aria-hidden="true">
-        <circle cx="3.5" cy="3.5" r="1.25"></circle>
-        <circle cx="8.5" cy="3.5" r="1.25"></circle>
-        <circle cx="3.5" cy="8" r="1.25"></circle>
-        <circle cx="8.5" cy="8" r="1.25"></circle>
-        <circle cx="3.5" cy="12.5" r="1.25"></circle>
-        <circle cx="8.5" cy="12.5" r="1.25"></circle>
+      <svg viewBox="0 0 16 10" fill="currentColor" aria-hidden="true">
+        <circle cx="3.5" cy="3" r="1.2"></circle>
+        <circle cx="8" cy="3" r="1.2"></circle>
+        <circle cx="12.5" cy="3" r="1.2"></circle>
+        <circle cx="3.5" cy="7" r="1.2"></circle>
+        <circle cx="8" cy="7" r="1.2"></circle>
+        <circle cx="12.5" cy="7" r="1.2"></circle>
       </svg>
     </button>
     <div class="dtool-group">
@@ -60,7 +64,9 @@
           <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"></path>
         </svg>
       </button>
-      <span class="dtool-mini-sep" aria-hidden="true"></span>
+    </div>
+    <span class="dbar-sep" aria-hidden="true"></span>
+    <div class="dtool-group">
       <button class="dtool-btn active" data-dtool="hammer" title="Impact Hammer" aria-label="Impact Hammer" aria-pressed="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="m15 12-8.5 8.5a2.12 2.12 0 1 1-3-3L12 9"></path>
@@ -68,7 +74,7 @@
           <path d="m20.91 11.7-1.25-1.25c-.6-.6-.93-1.4-.93-2.25v-.86L16.01 4.6a5.56 5.56 0 0 0-3.94-1.64H9l.92.82A6.18 6.18 0 0 1 12 8.4v1.56l2 2h2.47l2.26 1.91"></path>
         </svg>
       </button>
-      <button class="dtool-btn" data-dtool="laser" title="Laser Cutter (Drag)" aria-label="Laser Cutter" aria-pressed="false">
+      <button class="dtool-btn dtool-drag" data-dtool="laser" title="Laser Cutter (Drag)" aria-label="Laser Cutter" aria-pressed="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <line x1="4" y1="20" x2="15" y2="9"></line>
           <path d="M15 4v3"></path>
@@ -93,7 +99,7 @@
           <polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2"></polygon>
         </svg>
       </button>
-      <button class="dtool-btn" data-dtool="flamethrower" title="Flamethrower (Drag)" aria-label="Flamethrower" aria-pressed="false">
+      <button class="dtool-btn dtool-drag" data-dtool="flamethrower" title="Flamethrower (Drag)" aria-label="Flamethrower" aria-pressed="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 22c4.2 0 7-2.9 7-7 0-3.2-2-6.1-4.8-8.7-.3 2-1.3 3.2-2.7 3.7.4-2.8-.6-5.7-3-8C8 5.2 5 8.8 5 14.5 5 19 8.1 22 12 22z"></path>
         </svg>
@@ -108,17 +114,21 @@
       </button>
     </div>
     <span class="dbar-sep" aria-hidden="true"></span>
-    <button class="dbar-action" id="btnFloatRepair" title="Repair All (R)">
+    <button class="dbar-action icon-only" id="btnFloatRepair" title="Repair All (R)" aria-label="Repair All (R)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
         <path d="M3 3v5h5"></path>
       </svg>
-      <span data-i18n="btnRepairShort">Repair</span>
     </button>
     <button class="dbar-action icon-only" id="btnFloatExitDestruction" title="Exit Destruction Mode" aria-label="Exit Destruction Mode">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <line x1="18" y1="6" x2="6" y2="18"></line>
         <line x1="6" y1="6" x2="18" y2="18"></line>
+      </svg>
+    </button>
+    <button type="button" class="dbar-collapse" id="dbarCollapse" title="Collapse toolbar" aria-label="Collapse toolbar" aria-expanded="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polyline points="6 15 12 9 18 15"></polyline>
       </svg>
     </button>
   </div>
@@ -331,7 +341,8 @@
           <summary class="acc-head">
             <span data-i18n="secDestruction">Destruction Mode</span>
             <span class="acc-right">
-              <span id="destructionStatusLabel">OFF</span>
+              <span class="destruct-dot" id="destructionStatusDot" aria-hidden="true"></span>
+              <span id="destructionStatusLabel">Off</span>
               <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
             </span>
           </summary>
@@ -341,39 +352,78 @@
               <span class="switch-pill" aria-hidden="true"></span>
             </button>
             <div class="destruction-controls-wrap dimmed" id="destructionControlsWrap">
-              <button class="hand-tool-btn" data-dtool="hand" title="Hand (Interact / Pet)" aria-pressed="false">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2"></path>
-                  <path d="M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2"></path>
-                  <path d="M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8"></path>
-                  <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"></path>
-                </svg>
-                <span data-i18n="btnHandLabel">Hand (Interact / Pet)</span>
-              </button>
-              <div class="destruction-hud-tools" id="destructionHudTools" role="group" aria-label="Destruction Tool">
-                <button class="seg-btn active" data-dtool="hammer" title="Impact Hammer" aria-pressed="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 12-8.5 8.5a2.12 2.12 0 1 1-3-3L12 9"></path><path d="M17.64 15 22 10.64"></path><path d="m20.91 11.7-1.25-1.25c-.6-.6-.93-1.4-.93-2.25v-.86L16.01 4.6a5.56 5.56 0 0 0-3.94-1.64H9l.92.82A6.18 6.18 0 0 1 12 8.4v1.56l2 2h2.47l2.26 1.91"></path></svg>
+              <div class="destruction-mode-seg" role="group" aria-label="Interaction Mode">
+                <button class="seg-btn" data-dtool="hand" title="Hand (Interact / Pet)" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2"></path>
+                    <path d="M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2"></path>
+                    <path d="M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8"></path>
+                    <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"></path>
+                  </svg>
+                  <span data-i18n="btnHandMode">Hand (Pet)</span>
                 </button>
-                <button class="seg-btn" data-dtool="laser" title="Laser Cutter (Drag)" aria-pressed="false">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="20" x2="15" y2="9"></line><path d="M15 4v3"></path><path d="M20 9h-3"></path><path d="m18.5 5.5-2 2"></path><path d="m18.5 12.5-2-2"></path></svg>
-                </button>
-                <button class="seg-btn" data-dtool="railgun" title="Railgun Shot" aria-pressed="false">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"></circle><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line></svg>
-                </button>
-                <button class="seg-btn" data-dtool="shock" title="Arc Taser" aria-pressed="false">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2"></polygon></svg>
-                </button>
-                <button class="seg-btn" data-dtool="flamethrower" title="Flamethrower (Drag)" aria-pressed="false">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22c4.2 0 7-2.9 7-7 0-3.2-2-6.1-4.8-8.7-.3 2-1.3 3.2-2.7 3.7.4-2.8-.6-5.7-3-8C8 5.2 5 8.8 5 14.5 5 19 8.1 22 12 22z"></path></svg>
-                </button>
-                <button class="seg-btn" data-dtool="sticky_bomb" title="Sticky Bomb" aria-pressed="false">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="14" r="7"></circle><path d="M14.5 7.5 17 5"></path><path d="M17 5c1.5-1.5 3.5-1 4 .5"></path><circle cx="11" cy="14" r="2" fill="currentColor"></circle></svg>
+                <button class="seg-btn active" id="btnDestructionWeaponMode" type="button" aria-pressed="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="7"></circle>
+                    <line x1="12" y1="2" x2="12" y2="6"></line>
+                    <line x1="12" y1="18" x2="12" y2="22"></line>
+                    <line x1="2" y1="12" x2="6" y2="12"></line>
+                    <line x1="18" y1="12" x2="22" y2="12"></line>
+                  </svg>
+                  <span data-i18n="btnWeaponMode">Weapons</span>
                 </button>
               </div>
+              <div class="destruction-hud-tools" id="destructionHudTools" role="group" aria-label="Destruction Tool">
+                <button class="weapon-tile active" data-dtool="hammer" title="Impact Hammer" aria-pressed="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 12-8.5 8.5a2.12 2.12 0 1 1-3-3L12 9"></path><path d="M17.64 15 22 10.64"></path><path d="m20.91 11.7-1.25-1.25c-.6-.6-.93-1.4-.93-2.25v-.86L16.01 4.6a5.56 5.56 0 0 0-3.94-1.64H9l.92.82A6.18 6.18 0 0 1 12 8.4v1.56l2 2h2.47l2.26 1.91"></path></svg>
+                  <span class="wt-label" data-i18n="toolShortHammer">Hammer</span>
+                </button>
+                <button class="weapon-tile" data-dtool="laser" title="Laser Cutter (Drag)" aria-pressed="false">
+                  <span class="wt-drag" data-i18n="badgeDrag">Drag</span>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="20" x2="15" y2="9"></line><path d="M15 4v3"></path><path d="M20 9h-3"></path><path d="m18.5 5.5-2 2"></path><path d="m18.5 12.5-2-2"></path></svg>
+                  <span class="wt-label" data-i18n="toolShortLaser">Laser</span>
+                </button>
+                <button class="weapon-tile" data-dtool="railgun" title="Railgun Shot" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"></circle><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><circle cx="12" cy="12" r="1.5" fill="currentColor"></circle></svg>
+                  <span class="wt-label" data-i18n="toolShortRailgun">Railgun</span>
+                </button>
+                <button class="weapon-tile" data-dtool="shock" title="Arc Taser" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2"></polygon></svg>
+                  <span class="wt-label" data-i18n="toolShortShock">Taser</span>
+                </button>
+                <button class="weapon-tile" data-dtool="flamethrower" title="Flamethrower (Drag)" aria-pressed="false">
+                  <span class="wt-drag" data-i18n="badgeDrag">Drag</span>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22c4.2 0 7-2.9 7-7 0-3.2-2-6.1-4.8-8.7-.3 2-1.3 3.2-2.7 3.7.4-2.8-.6-5.7-3-8C8 5.2 5 8.8 5 14.5 5 19 8.1 22 12 22z"></path></svg>
+                  <span class="wt-label" data-i18n="toolShortFlamethrower">Flamer</span>
+                </button>
+                <button class="weapon-tile" data-dtool="sticky_bomb" title="Sticky Bomb" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="14" r="7"></circle><path d="M14.5 7.5 17 5"></path><path d="M17 5c1.5-1.5 3.5-1 4 .5"></path><circle cx="11" cy="14" r="2" fill="currentColor"></circle></svg>
+                  <span class="wt-label" data-i18n="toolShortStickyBomb">Sticky Bomb</span>
+                </button>
+              </div>
+              <div class="destruction-divider" aria-hidden="true"></div>
+              <div class="destruction-subhead" data-i18n="subOptions">Options</div>
               <button class="switch-row" id="swAutoGuard" role="switch" aria-checked="true" title="Automatically raise intact left/right arm to guard incoming weapon strikes">
                 <span data-i18n="lblAutoGuard">Auto Guard</span>
                 <span class="switch-pill" aria-hidden="true"></span>
               </button>
+              <div class="destruction-divider" aria-hidden="true"></div>
+              <div class="destruction-integrity" id="destructionIntegrity">
+                <div class="integrity-row">
+                  <div class="integrity-head">
+                    <span data-i18n="lblOuterArmor">Outer Armor</span>
+                    <span class="integrity-val" id="integrityOuterVal">100%</span>
+                  </div>
+                  <div class="integrity-track"><div class="integrity-fill" id="integrityOuterFill"></div></div>
+                </div>
+                <div class="integrity-row">
+                  <div class="integrity-head">
+                    <span data-i18n="lblInnerArmor">Inner Armor</span>
+                    <span class="integrity-val" id="integrityInnerVal">100%</span>
+                  </div>
+                  <div class="integrity-track"><div class="integrity-fill" id="integrityInnerFill"></div></div>
+                </div>
+              </div>
               <button class="repair-action-btn" id="btnRepairAll" title="Restore all armor &amp; limbs (R)">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
@@ -568,6 +618,7 @@
         getLayerDamageTexture() { return null; },
         getSeveredDebris() { return null; },
         getOrdnanceVisuals() { return null; },
+        getIntegritySummary(out = { outer: 1, inner: 1 }) { return out; },
         getSnapshot() { return { enabled: false, supported: false }; },
       };
     }
@@ -812,8 +863,10 @@
       } else {
         const secDestructionEl = document.getElementById("secDestruction");
         const destructionBarHideEl = document.getElementById("destructionBar");
+        const destructArmToastHideEl = document.getElementById("destructArmToast");
         if (secDestructionEl) secDestructionEl.style.display = "none";
         if (destructionBarHideEl) destructionBarHideEl.style.display = "none";
+        if (destructArmToastHideEl) destructArmToastHideEl.style.display = "none";
       }
 
       const unlockAudio = () => sfx.unlock();
@@ -876,11 +929,26 @@
           btnHeat2: "Heat T2",
           secDestruction: "Destruction Mode",
           lblDestructionMode: "Enable Destruction",
+          destructionOff: "Off",
+          toastDestructionOn: "Destruction Mode ON",
           lblAutoGuard: "Auto Guard",
           btnRepairAll: "Repair All",
           btnRepairShort: "Repair",
+          tipRepairAll: "Repair All (R)",
           toolHand: "Hand (Interact / Pet)",
-          btnHandLabel: "Hand (Interact / Pet)",
+          btnHandMode: "Hand (Pet)",
+          btnWeaponMode: "Weapons",
+          toolShortHand: "Hand",
+          toolShortHammer: "Hammer",
+          toolShortLaser: "Laser",
+          toolShortRailgun: "Railgun",
+          toolShortShock: "Taser",
+          toolShortFlamethrower: "Flamer",
+          toolShortStickyBomb: "Sticky Bomb",
+          badgeDrag: "Drag",
+          subOptions: "Options",
+          lblOuterArmor: "Outer Armor",
+          lblInnerArmor: "Inner Armor",
           toolHammer: "Impact Hammer",
           toolLaser: "Laser Cutter (Drag)",
           toolRailgun: "Railgun Shot",
@@ -888,7 +956,9 @@
           toolFlamethrower: "Flamethrower (Drag)",
           toolStickyBomb: "Sticky Bomb",
           tipExitDestruction: "Exit Destruction Mode",
-          tipDragDestructionBar: "Drag to move (double-click to dock beside settings)",
+          tipDragDestructionBar: "Drag to move (double-click to dock under settings)",
+          tipCollapseBar: "Collapse toolbar",
+          tipExpandBar: "Expand toolbar",
           dmgBubbles: {
             guard_block: "Guard absorbed impact.",
             armor_breach: "Exterior armor breached.",
@@ -1024,11 +1094,26 @@
           btnHeat2: "과열 2단계",
           secDestruction: "파괴 모드",
           lblDestructionMode: "파괴 모드 켜기",
+          destructionOff: "꺼짐",
+          toastDestructionOn: "파괴 모드 켜짐",
           lblAutoGuard: "자동 방어 (가드)",
           btnRepairAll: "전체 수리",
           btnRepairShort: "수리",
+          tipRepairAll: "전체 수리 (R)",
           toolHand: "손 (쓰다듬기 · 일반 조작)",
-          btnHandLabel: "손 (일반 조작 · 쓰다듬기)",
+          btnHandMode: "손 (쓰다듬기)",
+          btnWeaponMode: "무기",
+          toolShortHand: "손",
+          toolShortHammer: "해머",
+          toolShortLaser: "레이저",
+          toolShortRailgun: "레일건",
+          toolShortShock: "테이저",
+          toolShortFlamethrower: "화염방사",
+          toolShortStickyBomb: "점착폭탄",
+          badgeDrag: "드래그",
+          subOptions: "옵션",
+          lblOuterArmor: "외부 장갑",
+          lblInnerArmor: "내부 장갑",
           toolHammer: "충격 해머",
           toolLaser: "레이저 커터 (드래그)",
           toolRailgun: "관통 레일건",
@@ -1036,7 +1121,9 @@
           toolFlamethrower: "화염방사기 (드래그)",
           toolStickyBomb: "점착 폭탄",
           tipExitDestruction: "파괴 모드 종료",
-          tipDragDestructionBar: "드래그하여 위치 이동 (더블클릭 시 설정 옆으로 복귀)",
+          tipDragDestructionBar: "드래그하여 위치 이동 (더블클릭 시 설정 아래로 복귀)",
+          tipCollapseBar: "도구 바 접기",
+          tipExpandBar: "도구 바 펼치기",
           dmgBubbles: {
             guard_block: "가드로 충격을 막아냈습니다.",
             armor_breach: "외장갑 손상 감지.",
@@ -1163,8 +1250,10 @@
       function updatePanelScrollAffordance() {
         if (!panelScrollWrapEl || !panelScrollEl) return;
         if (document.body.classList.contains("hud-hidden")) return;
+        const hasMoreAbove = panelScrollEl.scrollTop > 2;
         const hasMoreBelow =
           panelScrollEl.scrollHeight - panelScrollEl.scrollTop - panelScrollEl.clientHeight > 4;
+        panelScrollWrapEl.classList.toggle("has-overflow-top", hasMoreAbove);
         panelScrollWrapEl.classList.toggle("has-overflow-bottom", hasMoreBelow);
       }
       panelScrollEl?.addEventListener("scroll", updatePanelScrollAffordance, { passive: true });
@@ -1259,7 +1348,12 @@
               existing.el.textContent = clean;
               invalidateUiRects();
             }
-            if (opts.accentColor) existing.el.style.borderLeftColor = opts.accentColor;
+            if (opts.accentColor && !isUpdate) {
+              existing.el.style.setProperty("--bubble-accent", opts.accentColor);
+              existing.el.classList.add("has-dot");
+            } else {
+              existing.el.classList.remove("has-dot");
+            }
             if (existing.hideTimer) clearTimeout(existing.hideTimer);
             if (durationMs > 0) {
               existing.hideTimer = setTimeout(() => removeBubbleEntry(existing), durationMs);
@@ -1288,7 +1382,12 @@
         const el = document.createElement("div");
         el.className = "speech-bubble" + (isUpdate ? " update-style" : isStatus ? " status-style" : "");
         el.title = opts.title || "Click to dismiss";
-        if (opts.accentColor) el.style.borderLeftColor = opts.accentColor;
+        if (opts.accentColor && !isUpdate) {
+          el.style.setProperty("--bubble-accent", opts.accentColor);
+          el.classList.add("has-dot");
+        } else {
+          el.classList.remove("has-dot");
+        }
         if (isUpdate) {
           const txtSpan = document.createElement("span");
           txtSpan.textContent = clean;
@@ -1997,11 +2096,20 @@
             b.setAttribute("aria-label", tip);
           }
         });
+        const btnRepairD = document.getElementById("btnFloatRepair");
+        if (btnRepairD && dict.tipRepairAll) {
+          btnRepairD.title = dict.tipRepairAll;
+          btnRepairD.setAttribute("aria-label", dict.tipRepairAll);
+        }
         const btnExitD = document.getElementById("btnFloatExitDestruction");
-        if (btnExitD && dict.tipExitDestruction) btnExitD.title = dict.tipExitDestruction;
+        if (btnExitD && dict.tipExitDestruction) {
+          btnExitD.title = dict.tipExitDestruction;
+          btnExitD.setAttribute("aria-label", dict.tipExitDestruction);
+        }
         const dbarGripEl = document.getElementById("dbarGrip");
         if (dbarGripEl && dict.tipDragDestructionBar) dbarGripEl.title = dict.tipDragDestructionBar;
         syncStateBadgeUi(rig.stateName, currentStatusDetail);
+        syncDestructionUi();
         syncUpdateUi();
         if (persistLocal) {
           try {
@@ -2183,7 +2291,7 @@
           } else {
             showBubbleSequence(bubbleList, {
               statusStyle: key === "working",
-              accentColor: col,
+              accentColor: key === "responding" ? null : col,
             });
           }
         } else if (
@@ -2343,6 +2451,7 @@
       }
 
       let refreshSystemToggles = () => {};
+      let syncIntegrityPolling = () => {};
 
       function toggleHudVisibility() {
         bumpRenderActivity(true);
@@ -2350,6 +2459,7 @@
         if (controlPanelRootEl) controlPanelRootEl.inert = hidden;
         invalidateUiRects();
         syncHudViewportLayout();
+        syncIntegrityPolling();
         if (!hidden) {
           fpsLabel.textContent = currentFpsDisplay;
           refreshStateStatusTooltip();
@@ -2367,6 +2477,7 @@
       // Keep expanded accordion content visible inside scrollable HUD on small windows
       document.querySelectorAll("details.acc-item").forEach((det) => {
         det.addEventListener("toggle", () => {
+          if (det.id === "secDestruction") syncIntegrityPolling();
           requestAnimationFrame(() => {
             if (det.open) {
               det.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -2612,30 +2723,95 @@
       });
 
       // Destruction Mode Controls (default OFF; zero overhead when off)
+      const secDestructionEl = document.getElementById("secDestruction");
       const swDestructionMode = document.getElementById("swDestructionMode");
       const swAutoGuard = document.getElementById("swAutoGuard");
+      const destructionStatusDot = document.getElementById("destructionStatusDot");
       const destructionStatusLabel = document.getElementById("destructionStatusLabel");
       const destructionControlsWrap = document.getElementById("destructionControlsWrap");
+      const destructionHudTools = document.getElementById("destructionHudTools");
+      const btnDestructionWeaponMode = document.getElementById("btnDestructionWeaponMode");
+      const integrityOuterVal = document.getElementById("integrityOuterVal");
+      const integrityOuterFill = document.getElementById("integrityOuterFill");
+      const integrityInnerVal = document.getElementById("integrityInnerVal");
+      const integrityInnerFill = document.getElementById("integrityInnerFill");
       const btnRepairAll = document.getElementById("btnRepairAll");
       const btnFloatRepair = document.getElementById("btnFloatRepair");
       const btnFloatExitDestruction = document.getElementById("btnFloatExitDestruction");
       const destructionBarRoot = document.getElementById("destructionBar");
       const dbarGripBtn = document.getElementById("dbarGrip");
+      const dbarCollapseBtn = document.getElementById("dbarCollapse");
+      const destructArmToastEl = document.getElementById("destructArmToast");
       const allDtoolBtns = Array.from(document.querySelectorAll("[data-dtool]"));
 
-      // Draggable Destruction Toolbar (docked right beside gear icon by default; custom position persisted)
+      // Draggable & Collapsible Vertical Destruction Rail (docked under gear by default; custom position/orientation/collapse persisted)
       const DBAR_POS_KEY = "mechaShark.destructionBarPos";
+      const DBAR_COLLAPSE_KEY = "mechaShark.destructionBarCollapsed";
       let draggingDestructionBar = false;
       let dbarCustomPos = null;
+      let dbarCollapsed = false;
       let dbarDragPointerId = null;
       let dbarDragOffX = 0;
       let dbarDragOffY = 0;
+      let lastWeaponTool = "hammer";
+      let prevDestructionOn = false;
+      let armCueReady = false;
+      let armToastTimer = null;
+      let armClassTimer = null;
+      const integrityScratch = { outer: 1, inner: 1 };
+      let integrityTimer = null;
+
+      function getShortToolName(toolId) {
+        const dict = tr();
+        const map = {
+          hand: dict.toolShortHand,
+          hammer: dict.toolShortHammer,
+          laser: dict.toolShortLaser,
+          railgun: dict.toolShortRailgun,
+          shock: dict.toolShortShock,
+          flamethrower: dict.toolShortFlamethrower,
+          sticky_bomb: dict.toolShortStickyBomb,
+        };
+        return map[toolId] || toolId;
+      }
+
+      function syncCollapseUi() {
+        if (!destructionBarRoot) return;
+        destructionBarRoot.classList.toggle("collapsed", dbarCollapsed);
+        if (dbarCollapseBtn) {
+          const dict = tr();
+          const tip = dbarCollapsed ? dict.tipExpandBar : dict.tipCollapseBar;
+          dbarCollapseBtn.setAttribute("aria-expanded", dbarCollapsed ? "false" : "true");
+          if (tip) {
+            dbarCollapseBtn.title = tip;
+            dbarCollapseBtn.setAttribute("aria-label", tip);
+          }
+        }
+      }
+
+      function setDestructionBarCollapsed(next, persist = true) {
+        dbarCollapsed = !!next;
+        syncCollapseUi();
+        if (persist) {
+          try { localStorage.setItem(DBAR_COLLAPSE_KEY, dbarCollapsed ? "1" : "0"); } catch (_) {}
+        }
+        if (dbarCustomPos) {
+          requestAnimationFrame(() => applyDestructionBarPos(dbarCustomPos, false));
+        } else {
+          invalidateUiRects();
+        }
+      }
+
+      try {
+        dbarCollapsed = localStorage.getItem(DBAR_COLLAPSE_KEY) === "1";
+      } catch (_) {}
+      syncCollapseUi();
 
       function applyDestructionBarPos(pos, persist = false) {
         if (!destructionBarRoot) return;
         if (!pos || typeof pos.x !== "number" || typeof pos.y !== "number") {
           dbarCustomPos = null;
-          destructionBarRoot.classList.remove("custom-pos");
+          destructionBarRoot.classList.remove("custom-pos", "horizontal");
           destructionBarRoot.style.left = "";
           destructionBarRoot.style.top = "";
           if (persist) {
@@ -2644,15 +2820,19 @@
           invalidateUiRects();
           return;
         }
+        const orient = pos.orient === "h" ? "h" : "v";
         destructionBarRoot.classList.add("custom-pos");
+        destructionBarRoot.classList.toggle("horizontal", orient === "h");
         const rect = destructionBarRoot.getBoundingClientRect();
-        const w = rect.width > 0 ? rect.width : 318;
-        const h = rect.height > 0 ? rect.height : 34;
+        const fallbackW = orient === "h" ? 370 : 40;
+        const fallbackH = orient === "h" ? 40 : 370;
+        const w = rect.width > 0 ? rect.width : fallbackW;
+        const h = rect.height > 0 ? rect.height : fallbackH;
         const maxX = Math.max(8, window.innerWidth - w - 8);
         const maxY = Math.max(8, window.innerHeight - h - 8);
         const cx = Math.max(8, Math.min(maxX, Math.round(pos.x)));
         const cy = Math.max(8, Math.min(maxY, Math.round(pos.y)));
-        dbarCustomPos = { x: cx, y: cy };
+        dbarCustomPos = { x: cx, y: cy, orient };
         destructionBarRoot.style.left = `${cx}px`;
         destructionBarRoot.style.top = `${cy}px`;
         if (persist) {
@@ -2666,7 +2846,11 @@
         if (rawPos) {
           const parsed = JSON.parse(rawPos);
           if (typeof parsed?.x === "number" && typeof parsed?.y === "number") {
-            dbarCustomPos = { x: parsed.x, y: parsed.y };
+            dbarCustomPos = {
+              x: parsed.x,
+              y: parsed.y,
+              orient: parsed.orient === "h" ? "h" : "v",
+            };
           }
         }
       } catch (_) {}
@@ -2691,7 +2875,8 @@
       function moveDestructionBarDrag(ev) {
         if (!draggingDestructionBar || ev.pointerId !== dbarDragPointerId) return;
         ev.preventDefault();
-        applyDestructionBarPos({ x: ev.clientX - dbarDragOffX, y: ev.clientY - dbarDragOffY }, false);
+        const curOrient = dbarCustomPos?.orient || (destructionBarRoot.classList.contains("horizontal") ? "h" : "v");
+        applyDestructionBarPos({ x: ev.clientX - dbarDragOffX, y: ev.clientY - dbarDragOffY, orient: curOrient }, false);
       }
 
       function endDestructionBarDrag(ev) {
@@ -2699,7 +2884,15 @@
         draggingDestructionBar = false;
         dbarDragPointerId = null;
         destructionBarRoot?.classList.remove("dragging");
-        if (dbarCustomPos) applyDestructionBarPos(dbarCustomPos, true);
+        if (dbarCustomPos && destructionBarRoot) {
+          const rect = destructionBarRoot.getBoundingClientRect();
+          const nearTopOrBottom = rect.top <= 12 || rect.bottom >= window.innerHeight - 12;
+          applyDestructionBarPos({
+            x: dbarCustomPos.x,
+            y: dbarCustomPos.y,
+            orient: nearTopOrBottom ? "h" : "v",
+          }, true);
+        }
         invalidateUiRects();
       }
 
@@ -2712,21 +2905,94 @@
         ev.stopPropagation();
         applyDestructionBarPos(null, true);
       });
+      dbarCollapseBtn?.addEventListener("click", () => {
+        setDestructionBarCollapsed(!dbarCollapsed, true);
+        bumpRenderActivity();
+      });
+
+      function triggerDestructionArmCue() {
+        if (armToastTimer) { clearTimeout(armToastTimer); armToastTimer = null; }
+        if (armClassTimer) { clearTimeout(armClassTimer); armClassTimer = null; }
+        document.body.classList.remove("destruct-arming");
+        void document.body.offsetWidth;
+        document.body.classList.add("destruct-arming");
+        if (destructArmToastEl) {
+          destructArmToastEl.textContent = tr().toastDestructionOn || "Destruction Mode ON";
+          destructArmToastEl.classList.add("show");
+        }
+        armToastTimer = setTimeout(() => {
+          armToastTimer = null;
+          destructArmToastEl?.classList.remove("show");
+        }, 1800);
+        armClassTimer = setTimeout(() => {
+          armClassTimer = null;
+          document.body.classList.remove("destruct-arming");
+        }, 2300);
+        bumpRenderActivity();
+      }
+
+      function refreshIntegrityUi() {
+        if (!destruction.getIntegritySummary) return;
+        const res = destruction.getIntegritySummary(integrityScratch);
+        const outerPct = Math.round((res?.outer ?? 1) * 100);
+        const innerPct = Math.round((res?.inner ?? 1) * 100);
+        if (integrityOuterVal) integrityOuterVal.textContent = `${outerPct}%`;
+        if (integrityOuterFill) integrityOuterFill.style.width = `${outerPct}%`;
+        if (integrityInnerVal) integrityInnerVal.textContent = `${innerPct}%`;
+        if (integrityInnerFill) integrityInnerFill.style.width = `${innerPct}%`;
+      }
+
+      syncIntegrityPolling = () => {
+        const shouldPoll = Boolean(
+          destruction.enabled &&
+          !document.body.classList.contains("hud-hidden") &&
+          secDestructionEl?.open
+        );
+        if (shouldPoll) {
+          refreshIntegrityUi();
+          if (!integrityTimer) {
+            integrityTimer = setInterval(refreshIntegrityUi, 400);
+          }
+        } else if (integrityTimer) {
+          clearInterval(integrityTimer);
+          integrityTimer = null;
+        }
+      };
 
       syncDestructionUi = () => {
         const on = destruction.enabled;
         const handMode = on && Boolean(destruction.isHandTool?.());
+        if (destruction.tool && destruction.tool !== "hand") {
+          lastWeaponTool = destruction.tool;
+        }
         document.body.classList.toggle("destruction-mode", on);
         document.body.classList.toggle("destruction-hand-mode", handMode);
         if (swDestructionMode) swDestructionMode.setAttribute("aria-checked", on ? "true" : "false");
         if (swAutoGuard) swAutoGuard.setAttribute("aria-checked", destruction.autoGuard ? "true" : "false");
-        if (destructionStatusLabel) destructionStatusLabel.textContent = on ? "ON" : "OFF";
+        if (destructionStatusDot) destructionStatusDot.classList.toggle("visible", on);
+        if (destructionStatusLabel) {
+          destructionStatusLabel.textContent = on ? getShortToolName(destruction.tool) : (tr().destructionOff || "Off");
+          destructionStatusLabel.classList.toggle("is-on", on);
+        }
         if (destructionControlsWrap) destructionControlsWrap.classList.toggle("dimmed", !on);
+        if (destructionHudTools) destructionHudTools.classList.toggle("dimmed", destruction.tool === "hand");
+        if (btnDestructionWeaponMode) {
+          const weaponActive = destruction.tool !== "hand";
+          btnDestructionWeaponMode.classList.toggle("active", weaponActive);
+          btnDestructionWeaponMode.setAttribute("aria-pressed", weaponActive ? "true" : "false");
+        }
         for (const b of allDtoolBtns) {
           const active = b.dataset.dtool === destruction.tool;
           b.classList.toggle("active", active);
           b.setAttribute("aria-pressed", active ? "true" : "false");
         }
+        syncCollapseUi();
+        if (on && !prevDestructionOn && armCueReady) {
+          triggerDestructionArmCue();
+        }
+        prevDestructionOn = on;
+        refreshIntegrityUi();
+        syncIntegrityPolling();
         if (on && dbarCustomPos) {
           requestAnimationFrame(() => applyDestructionBarPos(dbarCustomPos, false));
         }
@@ -2750,6 +3016,11 @@
         try { localStorage.setItem("mechaShark.destructionAutoGuard", destruction.autoGuard ? "1" : "0"); } catch (_) {}
         bumpRenderActivity();
       });
+      btnDestructionWeaponMode?.addEventListener("click", () => {
+        sfx.unlock();
+        destruction.setTool(lastWeaponTool || "hammer");
+        bumpRenderActivity();
+      });
       if (DESTRUCTION_FEATURE_ENABLED) {
         const savedAutoGuard = localStorage.getItem("mechaShark.destructionAutoGuard");
         if (savedAutoGuard === "0") destruction.setAutoGuard(false);
@@ -2757,8 +3028,14 @@
           destruction.setEnabled(true);
         }
       }
+      armCueReady = true;
       for (const btn of allDtoolBtns) {
         btn.addEventListener("click", () => {
+          if (dbarCollapsed && destructionBarRoot?.contains(btn)) {
+            setDestructionBarCollapsed(false, true);
+            bumpRenderActivity();
+            return;
+          }
           sfx.unlock();
           if (btn.dataset.dtool) destruction.setTool(btn.dataset.dtool);
           bumpRenderActivity();
@@ -2767,6 +3044,7 @@
       const triggerRepair = () => {
         sfx.unlock();
         destruction.repairAll(true);
+        refreshIntegrityUi();
         bumpRenderActivity(true);
       };
       btnRepairAll?.addEventListener("click", triggerRepair);
