@@ -545,19 +545,19 @@ export class DestructionController {
     this._guardCalib = {
       left: {
         pivot: [pivL[0], pivL[1]],
-        collarAnchor: gc?.left?.collarAnchor || [pivL[0] + 34.0, pivL[1] - 115.0],
-        guard_high: buildPoseCalib("left", "guard_high", [W * 0.58, H * 0.18], [-0.16, 0.16], 26, 20),
-        guard_middle: buildPoseCalib("left", "guard_middle", [W * 0.63, H * 0.35], [-0.16, 0.24], 72, 26),
-        guard_low: buildPoseCalib("left", "guard_low", [W * 0.68, H * 0.53], [-0.14, 0.22], 72, 24),
-        normal: buildPoseCalib("left", "normal", [W * 0.80, H * 0.48], [-0.10, 0.18], 18, 10),
+        collarAnchor: gc?.left?.collarAnchor || [pivL[0] + 84.0, pivL[1] - 51.0],
+        guard_high: buildPoseCalib("left", "guard_high", [W * 0.58, H * 0.18], [-0.07, 0.07], 6, 0),
+        guard_middle: buildPoseCalib("left", "guard_middle", [W * 0.63, H * 0.35], [-0.08, 0.105], 12, 0),
+        guard_low: buildPoseCalib("left", "guard_low", [W * 0.68, H * 0.53], [-0.08, 0.105], 12, 0),
+        normal: buildPoseCalib("left", "normal", [W * 0.80, H * 0.48], [-0.07, 0.09], 8, 0),
       },
       right: {
         pivot: [pivR[0], pivR[1]],
-        collarAnchor: gc?.right?.collarAnchor || [pivR[0] - 34.0, pivR[1] - 115.0],
-        guard_high: buildPoseCalib("right", "guard_high", [W * 0.42, H * 0.18], [-0.16, 0.16], 26, 20),
-        guard_middle: buildPoseCalib("right", "guard_middle", [W * 0.37, H * 0.35], [-0.24, 0.16], 72, 26),
-        guard_low: buildPoseCalib("right", "guard_low", [W * 0.32, H * 0.53], [-0.22, 0.14], 72, 24),
-        normal: buildPoseCalib("right", "normal", [W * 0.20, H * 0.48], [-0.18, 0.10], 18, 10),
+        collarAnchor: gc?.right?.collarAnchor || [pivR[0] - 84.0, pivR[1] - 51.0],
+        guard_high: buildPoseCalib("right", "guard_high", [W * 0.42, H * 0.18], [-0.07, 0.07], 6, 0),
+        guard_middle: buildPoseCalib("right", "guard_middle", [W * 0.37, H * 0.35], [-0.105, 0.08], 12, 0),
+        guard_low: buildPoseCalib("right", "guard_low", [W * 0.32, H * 0.53], [-0.105, 0.08], 12, 0),
+        normal: buildPoseCalib("right", "normal", [W * 0.20, H * 0.48], [-0.09, 0.07], 8, 0),
       },
     };
 
@@ -1340,15 +1340,15 @@ export class DestructionController {
     const rotShieldX = ax + (sdx * c - sdy * s);
     const rotShieldY = ay + (sdx * s + sdy * c);
 
-    // Strictly inward shoulder protraction (0px outward separation; pauldron stays over torso socket)
-    const maxProtract = cfg.protractMaxPx ?? (poseName === "guard_high" ? 26 : poseName === "normal" ? 18 : 72);
+    // Strictly bounded minimal inward shoulder protraction (<= 12px max, 0px vertical shrug)
+    // so the shoulder pauldron NEVER detaches from or exposes torso_base's outer shoulder socket!
+    const maxProtract = clamp(cfg.protractMaxPx ?? (poseName === "guard_high" ? 6 : 12), 0, 12);
     const inwardNeed = (rotShieldX - aimX) * sideSign;
-    const protractMag = clamp(inwardNeed * 0.92, 0, maxProtract);
+    const protractMag = clamp(inwardNeed * 0.35, 0, maxProtract);
     const protractX = -sideSign * protractMag;
 
-    // Subtle vertical shoulder shrug/drop bridges height transitions smoothly
-    const maxShrug = cfg.shrugMaxPx ?? (poseName === "normal" ? 10 : 24);
-    const shrugY = clamp((aimY - rotShieldY) * 0.24, -maxShrug, maxShrug);
+    const maxShrug = clamp(cfg.shrugMaxPx ?? 0, 0, 4);
+    const shrugY = maxShrug > 0 ? clamp((aimY - rotShieldY) * 0.12, -maxShrug, maxShrug) : 0;
 
     return { rot, tx: compTx + protractX, ty: compTy + shrugY };
   }
@@ -2396,13 +2396,12 @@ export class DestructionController {
       const prevShield = sideCalib?.[prevPose]?.shield || sideCalib?.normal?.shield;
       const nextShield = sideCalib?.[desiredPose]?.shield || sideCalib?.normal?.shield;
       if (prevShield && nextShield) {
-        const sdx = prevShield[0] - nextShield[0];
         const sdy = prevShield[1] - nextShield[1];
         const sideSign = side === "left" ? 1 : -1;
-        // Start newly swapped pose biased back toward prior pose's shield position, then settle crisply
-        p.swapOffX = clamp(sdx * 0.28, -36, 36);
-        p.swapOffY = clamp(sdy * 0.14, -46, 46);
-        p.swapOffRot = clamp((-sdy / 420) * 0.11 * sideSign, -0.13, 0.13);
+        // Purely rotational shoulder-locked arrival offset (0px shoulder translation/slip during pose swap!)
+        p.swapOffX = 0;
+        p.swapOffY = 0;
+        p.swapOffRot = clamp((-sdy / 460) * 0.06 * sideSign, -0.06, 0.06);
       }
       this.engine.setLayerPose(layerId, desiredPose);
       this.setArmGuardPose(side, desiredPose);

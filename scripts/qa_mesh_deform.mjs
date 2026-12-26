@@ -1831,14 +1831,25 @@ function runSuite9PhysicalDestruction(manifest) {
     assert(dmg.zones.abs < 1.0, "[Suite 9] Belly failed to take unguarded hit");
     assert(cueLog.some((c) => c.tool === "hammer"), "[Suite 9] Missing hammer weapon visual cue");
 
-    // Move threat to center chest -> arms track cleanly via distortion-free rigid rotation + inward shoulder protraction
+    // Move threat to center chest -> arms track cleanly via shoulder-locked rigid rotation + minimal (<=12px) protraction (0px shoulder socket detachment!)
     dmg.updateThreatPointer(876, 760, true);
     for (let i = 0; i < 65; i++) rig.update(1 / 60, 1 / 60);
     assert(dmg.threat.armLGuardPose === "guard_middle", `[Suite 9] Expected guard_middle on chest, got ${dmg.threat.armLGuardPose}`);
     assert(
-      dmg.threat.armLRot > 0.10 && dmg.threat.armLRot <= 0.25 && dmg.threat.armLTx < -60 && Math.abs(dmg.threat.armLTx) <= 104,
-      `[Suite 9] Rigid collarbone-anchored guard rotation + inward protraction out of expected bounds: rot=${dmg.threat.armLRot.toFixed(3)}, tx=${dmg.threat.armLTx.toFixed(1)}`
+      dmg.threat.armLRot > 0.04 && dmg.threat.armLRot <= 0.11 && dmg.threat.armLTx < 0 && Math.abs(dmg.threat.armLTx) <= 22 && Math.abs(dmg.threat.armLTy) <= 14,
+      `[Suite 9] Shoulder-locked rigid guard bounds violated on guard_middle (shoulder detachment risk): rot=${dmg.threat.armLRot.toFixed(3)}, tx=${dmg.threat.armLTx.toFixed(1)}, ty=${dmg.threat.armLTy.toFixed(1)}`
     );
+    // Also verify guard_low keeps shoulder strictly locked (no 72px inward drift or vertical shrug notch!)
+    dmg.updateThreatPointer(876, 1180, true);
+    for (let i = 0; i < 65; i++) rig.update(1 / 60, 1 / 60);
+    assert(dmg.threat.armLGuardPose === "guard_low", `[Suite 9] Expected guard_low on abs, got ${dmg.threat.armLGuardPose}`);
+    assert(
+      Math.abs(dmg.threat.armLRot) <= 0.11 && Math.abs(dmg.threat.armLTx) <= 22 && Math.abs(dmg.threat.armLTy) <= 14,
+      `[Suite 9] Shoulder-locked rigid guard bounds violated on guard_low (shoulder detachment risk): rot=${dmg.threat.armLRot.toFixed(3)}, tx=${dmg.threat.armLTx.toFixed(1)}, ty=${dmg.threat.armLTy.toFixed(1)}`
+    );
+    // Restore chest threat for subsequent arm-block durability test
+    dmg.updateThreatPointer(876, 760, true);
+    for (let i = 0; i < 65; i++) rig.update(1 / 60, 1 / 60);
     const armLPose = eng.layerMap.get("arm_left").pose;
     assert(armLPose.deformParams[1] === 0 && armLPose.deformParams[2] === 0 && armLPose.deformParams[3] === 0, "[Suite 9] Guard arm must have zero rubber warping deform");
 

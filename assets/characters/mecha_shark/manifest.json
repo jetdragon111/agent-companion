@@ -305,45 +305,45 @@
       },
       "guardCalibration": {
         "left": {
-          "collarAnchor": [1260, 516],
+          "collarAnchor": [1310, 580],
           "guard_high": {
             "shield": [1015, 425],
-            "rotRange": [-0.16, 0.16],
-            "protractMaxPx": 26,
-            "shrugMaxPx": 20
+            "rotRange": [-0.07, 0.07],
+            "protractMaxPx": 6,
+            "shrugMaxPx": 0
           },
           "guard_middle": {
             "shield": [1110, 825],
-            "rotRange": [-0.16, 0.24],
-            "protractMaxPx": 72,
-            "shrugMaxPx": 26
+            "rotRange": [-0.08, 0.105],
+            "protractMaxPx": 12,
+            "shrugMaxPx": 0
           },
           "guard_low": {
             "shield": [1185, 1230],
-            "rotRange": [-0.14, 0.22],
-            "protractMaxPx": 72,
-            "shrugMaxPx": 24
+            "rotRange": [-0.08, 0.105],
+            "protractMaxPx": 12,
+            "shrugMaxPx": 0
           }
         },
         "right": {
-          "collarAnchor": [492, 516],
+          "collarAnchor": [442, 580],
           "guard_high": {
             "shield": [737, 425],
-            "rotRange": [-0.16, 0.16],
-            "protractMaxPx": 26,
-            "shrugMaxPx": 20
+            "rotRange": [-0.07, 0.07],
+            "protractMaxPx": 6,
+            "shrugMaxPx": 0
           },
           "guard_middle": {
             "shield": [642, 825],
-            "rotRange": [-0.24, 0.16],
-            "protractMaxPx": 72,
-            "shrugMaxPx": 26
+            "rotRange": [-0.105, 0.08],
+            "protractMaxPx": 12,
+            "shrugMaxPx": 0
           },
           "guard_low": {
             "shield": [567, 1230],
-            "rotRange": [-0.22, 0.14],
-            "protractMaxPx": 72,
-            "shrugMaxPx": 24
+            "rotRange": [-0.105, 0.08],
+            "protractMaxPx": 12,
+            "shrugMaxPx": 0
           }
         }
       },
