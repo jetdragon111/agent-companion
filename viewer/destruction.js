@@ -709,8 +709,8 @@ export class DestructionController {
     this.enabled = next;
     if (next) {
       if (this.tool === "hand") this.tool = "hammer";
-      // On-demand memory policy: load only shared guard exterior poses if Auto Guard is active;
-      // internal anatomy & dangling wire textures load lazily on first layer hit / severance.
+      // On-demand memory policy: load guard exterior poses only if Auto Guard is active;
+      // internal anatomy (0.75x staged, no mipmaps) & dangling wire textures load lazily on first hit / severance.
       if (this.autoGuard && this.engine && typeof this.engine.ensureGuardPosesLoaded === "function") {
         this.engine.ensureGuardPosesLoaded();
       } else if (this.autoGuard && this.engine && typeof this.engine.ensureInternalTexturesLoaded === "function") {
@@ -977,7 +977,6 @@ export class DestructionController {
       w,
       h,
       texRect: [tr[0], tr[1], tr[2], tr[3]],
-      mirrorX: Boolean(layer.activeMirrorX),
       dirty: false,
       dMinX: w,
       dMinY: h,
@@ -1004,7 +1003,7 @@ export class DestructionController {
         layer.activePose !== "normal" &&
         typeof this.engine.ensureArmGuardInternalLoaded === "function"
       ) {
-        this.engine.ensureArmGuardInternalLoaded(layer.activePose);
+        this.engine.ensureArmGuardInternalLoaded(layerId, layer.activePose);
       }
     }
     return surf;
@@ -1141,8 +1140,7 @@ export class DestructionController {
 
   _localToMask(surf, lx, ly) {
     const [rx, ry, rw, rh] = surf.texRect;
-    const rawU = (lx - rx) / Math.max(1, rw);
-    const u = surf.mirrorX ? 1.0 - rawU : rawU;
+    const u = (lx - rx) / Math.max(1, rw);
     const v = (ly - ry) / Math.max(1, rh);
     return {
       mx: u * surf.w,
@@ -1377,7 +1375,6 @@ export class DestructionController {
     const [rx, ry, rw, rh] = texRect;
     const invW = rw / Math.max(1, w);
     const invH = rh / Math.max(1, h);
-    const mirrorX = Boolean(surf.mirrorX);
 
     const sampleAlpha = (sm, lx, ly) => {
       if (!sm) return 0;
@@ -1396,7 +1393,7 @@ export class DestructionController {
         const ly = ry + (my + 0.5) * invH;
         const row = my * w;
         for (let mx = 0; mx < w; mx++) {
-          const lx = mirrorX ? rx + rw - (mx + 0.5) * invW : rx + (mx + 0.5) * invW;
+          const lx = rx + (mx + 0.5) * invW;
           const idx = row + mx;
           const extOpaque = sampleAlpha(extMap, lx, ly) >= 34;
           const intOpaque = !isCutoutMode && intMap ? sampleAlpha(intMap, lx, ly) >= 28 : false;
@@ -1483,8 +1480,7 @@ export class DestructionController {
           }
 
           if (vfx && comp.cells.length >= 6 && typeof vfx.spawnDamageImpact === "function") {
-            const avgX = (comp.sumX / comp.cells.length + 0.5) * invW;
-            const lx = mirrorX ? rx + rw - avgX : rx + avgX;
+            const lx = rx + (comp.sumX / comp.cells.length + 0.5) * invW;
             const ly = ry + (comp.sumY / comp.cells.length + 0.5) * invH;
             const wp = this.engine.transformLayerPoint(surf.layerId, lx, ly);
             vfx.spawnDamageImpact(wp.x, wp.y, {
@@ -1504,7 +1500,7 @@ export class DestructionController {
       const ly = ry + (my + 0.5) * invH;
       const row = my * w;
       for (let mx = 0; mx < w; mx++) {
-        const lx = mirrorX ? rx + rw - (mx + 0.5) * invW : rx + (mx + 0.5) * invW;
+        const lx = rx + (mx + 0.5) * invW;
         const idx = row + mx;
         visBuf[idx] = sampleAlpha(extMap, lx, ly) >= 34 && data[idx * 4] < 115 ? 1 : 0;
       }
@@ -1596,12 +1592,11 @@ export class DestructionController {
       this.engine &&
       typeof this.engine.ensureArmGuardInternalLoaded === "function"
     ) {
-      this.engine.ensureArmGuardInternalLoaded(poseName);
+      this.engine.ensureArmGuardInternalLoaded(layerId, poseName);
     }
     if (layer?.texRect) {
       surf.texRect = [layer.texRect[0], layer.texRect[1], layer.texRect[2], layer.texRect[3]];
     }
-    surf.mirrorX = Boolean(layer?.activeMirrorX);
     surf.data.fill(0);
     if (surf.wear) surf.wear.fill(0);
     surf.hasHeat = false;

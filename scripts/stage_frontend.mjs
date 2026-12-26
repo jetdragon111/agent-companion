@@ -22,7 +22,8 @@ const DIST = path.join(ROOT, "dist");
 const CACHE_DIR = path.join(ROOT, ".cache", "staged_webp");
 const VIEWER_SRC = path.join(ROOT, "viewer");
 const ASSETS_SRC = path.join(ROOT, "assets");
-const WEBP_CACHE_VERSION = "webp-lossless-q100-m6-v1";
+const WEBP_CACHE_VERSION = "webp-lossless-q100-m6-v2";
+const INTERNAL_RESIZE_SCALE = 0.75;
 
 // Single-codebase edition selector:
 //   - "full" (default): includes opt-in 2.5D Destruction Mode (modules + internal/guard layers)
@@ -313,6 +314,38 @@ function cropRgba(src, srcW, rx0, ry0, rw, rh) {
   return out;
 }
 
+function resizeRgbaBilinear(src, sw, sh, dw, dh) {
+  if (sw === dw && sh === dh) return src;
+  const out = new Uint8Array(dw * dh * 4);
+  const scaleX = sw / dw;
+  const scaleY = sh / dh;
+  for (let dy = 0; dy < dh; dy++) {
+    const sy = Math.max(0, Math.min(sh - 1, (dy + 0.5) * scaleY - 0.5));
+    const y0 = Math.floor(sy);
+    const y1 = Math.min(sh - 1, y0 + 1);
+    const wy = sy - y0;
+    const wy0 = 1 - wy;
+    for (let dx = 0; dx < dw; dx++) {
+      const sx = Math.max(0, Math.min(sw - 1, (dx + 0.5) * scaleX - 0.5));
+      const x0 = Math.floor(sx);
+      const x1 = Math.min(sw - 1, x0 + 1);
+      const wx = sx - x0;
+      const wx0 = 1 - wx;
+      const i00 = (y0 * sw + x0) * 4;
+      const i10 = (y0 * sw + x1) * 4;
+      const i01 = (y1 * sw + x0) * 4;
+      const i11 = (y1 * sw + x1) * 4;
+      const dst = (dy * dw + dx) * 4;
+      for (let c = 0; c < 4; c++) {
+        const top = src[i00 + c] * wx0 + src[i10 + c] * wx;
+        const bot = src[i01 + c] * wx0 + src[i11 + c] * wx;
+        out[dst + c] = Math.round(top * wy0 + bot * wy);
+      }
+    }
+  }
+  return out;
+}
+
 function computeLayerCropPad(def) {
   const id = def?.id || "";
   const noRim =
@@ -373,6 +406,7 @@ def process_one(job):
     exact = bool(job["exact"])
     fixed_crop = job.get("fixedCrop")
     def_bbox = job.get("defBbox")
+    resize_scale = float(job.get("resizeScale") or 1.0)
 
     with Image.open(src) as im:
         rgba = im.convert("RGBA")
@@ -403,6 +437,12 @@ def process_one(job):
         else:
             out_im = rgba
 
+        if 0.1 < resize_scale < 0.999:
+            tw = max(1, round(out_im.width * resize_scale))
+            th = max(1, round(out_im.height * resize_scale))
+            out_im = out_im.resize((tw, th), Image.Resampling.LANCZOS)
+
+        out_w, out_h = out_im.size
         os.makedirs(os.path.dirname(cache_webp), exist_ok=True)
         tmp_webp = cache_webp + f".{os.getpid()}.tmp"
         out_im.save(tmp_webp, format="WEBP", lossless=True, quality=100, method=6, exact=exact)
@@ -412,6 +452,8 @@ def process_one(job):
             "cropRect": crop_rect,
             "origW": w,
             "origH": h,
+            "outW": out_w,
+            "outH": out_h,
             "webpBytes": webp_bytes,
         }
         tmp_meta = cache_meta + f".{os.getpid()}.tmp"
@@ -430,13 +472,15 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
 json.dump(results, sys.stdout)
 `;
 
-function computeWebpCacheKey(srcBuf, def, pad, exact, fixedCrop) {
+function computeWebpCacheKey(srcBuf, def, pad, exact, fixedCrop, resizeScale = 1.0) {
   const h = crypto.createHash("sha256");
   h.update(WEBP_CACHE_VERSION);
   h.update("|");
   h.update(String(pad));
   h.update("|");
   h.update(exact ? "1" : "0");
+  h.update("|");
+  h.update(String(resizeScale));
   h.update("|");
   h.update(JSON.stringify(fixedCrop || def?.bbox || null));
   h.update("|");
@@ -570,8 +614,9 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
               ? (Array.isArray(poseSpec?.cropRect) && poseSpec.cropRect.length === 4 ? poseSpec.cropRect : null)
               : (Array.isArray(def?.cropRect) && def.cropRect.length === 4 ? def.cropRect : null))
           : null;
+        const resizeScale = isInternal && def ? INTERNAL_RESIZE_SCALE : 1.0;
         const targetBbox = isPose ? (poseSpec?.bbox || null) : (def?.bbox || null);
-        const cacheKey = computeWebpCacheKey(srcBuf, { bbox: targetBbox }, pad, exact, fixedCrop);
+        const cacheKey = computeWebpCacheKey(srcBuf, { bbox: targetBbox }, pad, exact, fixedCrop, resizeScale);
         const cacheWebp = path.join(CACHE_DIR, `${cacheKey}.webp`);
         const cacheMeta = path.join(CACHE_DIR, `${cacheKey}.json`);
 
@@ -586,7 +631,13 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
             }
             if (meta.origW === manifest.canvas.width && meta.origH === manifest.canvas.height) {
               fullPixels += meta.origW * meta.origH;
-              croppedPixels += meta.cropRect ? meta.cropRect[2] * meta.cropRect[3] : meta.origW * meta.origH;
+              const stagedPx =
+                meta.outW && meta.outH
+                  ? meta.outW * meta.outH
+                  : meta.cropRect
+                  ? meta.cropRect[2] * meta.cropRect[3]
+                  : meta.origW * meta.origH;
+              croppedPixels += stagedPx;
             }
             croppedBytes += fs.statSync(dstWebpPath).size;
             stagedExtByName.set(name.toLowerCase(), webpName);
@@ -609,6 +660,7 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
           pad,
           exact,
           fixedCrop,
+          resizeScale,
           defBbox: targetBbox,
         });
       }
@@ -625,6 +677,7 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
           pad: j.pad,
           exact: j.exact,
           fixedCrop: j.fixedCrop,
+          resizeScale: j.resizeScale,
           defBbox: j.defBbox,
         }));
         const res = spawnSync(pythonWebpBin, ["-X", "utf8", "-c", PY_WEBP_WORKER], {
@@ -646,7 +699,13 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
           }
           if (r.origW === manifest.canvas.width && r.origH === manifest.canvas.height) {
             fullPixels += r.origW * r.origH;
-            croppedPixels += r.cropRect ? r.cropRect[2] * r.cropRect[3] : r.origW * r.origH;
+            const stagedPx =
+              r.outW && r.outH
+                ? r.outW * r.outH
+                : r.cropRect
+                ? r.cropRect[2] * r.cropRect[3]
+                : r.origW * r.origH;
+            croppedPixels += stagedPx;
           }
           croppedBytes += r.webpBytes;
           stagedExtByName.set(name.toLowerCase(), job.webpName);
@@ -796,15 +855,22 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
 
       if (cropBox) {
         const [rx0, ry0, rw, rh] = cropBox;
-        const croppedRgba = cropRgba(rgba, width, rx0, ry0, rw, rh);
-        const outPng = encodeRgbaPng(croppedRgba, rw, rh, useOxipng);
+        let outRgba = cropRgba(rgba, width, rx0, ry0, rw, rh);
+        let outW = rw;
+        let outH = rh;
+        if (isInternal && def) {
+          outW = Math.max(1, Math.round(rw * INTERNAL_RESIZE_SCALE));
+          outH = Math.max(1, Math.round(rh * INTERNAL_RESIZE_SCALE));
+          outRgba = resizeRgbaBilinear(outRgba, rw, rh, outW, outH);
+        }
+        const outPng = encodeRgbaPng(outRgba, outW, outH, useOxipng);
         fs.writeFileSync(dstPath, outPng);
         if (isPose && !isVariant && poseSpec) {
           poseSpec.cropRect = [rx0, ry0, rw, rh];
         } else if (!isVariant) {
           def.cropRect = [rx0, ry0, rw, rh];
         }
-        croppedPixels += rw * rh;
+        croppedPixels += outW * outH;
         croppedBytes += outPng.length;
       } else {
         fs.writeFileSync(dstPath, srcBuf);

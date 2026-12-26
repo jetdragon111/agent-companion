@@ -1575,7 +1575,7 @@ export class WebGL2RigEngine {
       }
       if (layer?.poseAssets) {
         for (const pa of layer.poseAssets.values()) {
-          if (pa?.internalTexture && !pa.sharedInternalTexture) this.gl.deleteTexture(pa.internalTexture);
+          if (pa?.internalTexture) this.gl.deleteTexture(pa.internalTexture);
           this._disposeAsset(pa);
         }
         layer.poseAssets.clear();
@@ -1583,7 +1583,6 @@ export class WebGL2RigEngine {
       if (layer) {
         layer.activeInternalFile = null;
         layer.activePose = "normal";
-        layer.activeMirrorX = false;
         layer.zOverride = null;
       }
       const baseTex = layer?.basePoseAsset?.texture || layer?.texture;
@@ -1649,7 +1648,6 @@ export class WebGL2RigEngine {
       layer.internalTexture = layer.baseInternalTexture || null;
       layer.internalSampleMap = layer.baseInternalSampleMap || null;
       layer.activePose = "normal";
-      layer.activeMirrorX = false;
       layer.zOverride = null;
     } else {
       const pa = layer.poseAssets.get(targetPose);
@@ -1665,7 +1663,6 @@ export class WebGL2RigEngine {
       layer.internalTexture = pa.internalTexture || null;
       layer.internalSampleMap = pa.internalSampleMap || null;
       layer.activePose = targetPose;
-      layer.activeMirrorX = Boolean(pa.mirrorX);
       layer.zOverride = typeof pa.zOverride === "number" ? pa.zOverride : 120;
     }
 
@@ -1765,45 +1762,9 @@ export class WebGL2RigEngine {
     return this.assetsBaseUrl + relFile;
   }
 
-  _mirrorSampleMapX(sm, srcTexRect, canvasW) {
-    if (!sm || !sm.data) return null;
-    const { scale, width: sw, height: sh, offsetY, channels, data } = sm;
-    const mirroredOffsetX = srcTexRect
-      ? canvasW - (srcTexRect[0] + srcTexRect[2])
-      : Math.max(0, canvasW - ((sm.offsetX || 0) + sw * scale));
-    const out = new Uint8Array(data.length);
-    if (channels === 2) {
-      for (let sy = 0; sy < sh; sy++) {
-        const row = sy * sw;
-        for (let sx = 0; sx < sw; sx++) {
-          const srcIdx = (row + sx) * 2;
-          const dstIdx = (row + (sw - 1 - sx)) * 2;
-          out[dstIdx] = data[srcIdx];
-          out[dstIdx + 1] = data[srcIdx + 1];
-        }
-      }
-    } else {
-      for (let sy = 0; sy < sh; sy++) {
-        const row = sy * sw;
-        for (let sx = 0; sx < sw; sx++) {
-          out[row + (sw - 1 - sx)] = data[row + sx];
-        }
-      }
-    }
-    return {
-      scale,
-      width: sw,
-      height: sh,
-      offsetX: mirroredOffsetX,
-      offsetY,
-      channels,
-      data: out,
-    };
-  }
-
   /**
    * Unload all damage-triggered GPU resources (internal anatomy textures, guard-pose internal textures,
-   * and severed-socket dangling wire/hose textures) on Repair All while keeping shared guard exterior poses ready.
+   * and severed-socket dangling wire/hose textures) on Repair All while keeping guard exterior poses ready.
    */
   disposeDamagedInternals() {
     this._damagedReqId++;
@@ -1824,13 +1785,12 @@ export class WebGL2RigEngine {
       layer.activeInternalFile = null;
       if (layer.poseAssets && layer.poseAssets.size > 0) {
         for (const pa of layer.poseAssets.values()) {
-          if (pa?.internalTexture && !pa.sharedInternalTexture) {
+          if (pa?.internalTexture) {
             gl.deleteTexture(pa.internalTexture);
           }
           if (pa) {
             pa.internalTexture = null;
             pa.internalSampleMap = null;
-            pa.sharedInternalTexture = false;
           }
         }
       }
@@ -1852,7 +1812,7 @@ export class WebGL2RigEngine {
       }
       if (layer.poseAssets && layer.poseAssets.size > 0) {
         for (const pa of layer.poseAssets.values()) {
-          if (pa?.internalTexture && !pa.sharedInternalTexture) {
+          if (pa?.internalTexture) {
             gl.deleteTexture(pa.internalTexture);
           }
           this._disposeAsset(pa);
@@ -1869,7 +1829,7 @@ export class WebGL2RigEngine {
   }
 
   /**
-   * On-demand loader for a single layer's base internal anatomy texture (no mipmaps -> -25% VRAM).
+   * On-demand loader for a single layer's base internal anatomy texture (0.75x staged, no mipmaps -> -58% VRAM).
    * Triggered on first damage hit to that layer so undamaged parts consume 0 MB VRAM.
    */
   ensureLayerInternalLoaded(layerId, forceReload = false) {
@@ -1905,7 +1865,8 @@ export class WebGL2RigEngine {
 
     const job = (async () => {
       try {
-        const decoded = await this._loadImageSource(url, desiredRect);
+        // `allowScaledCrop = true` maps 0.75x staged internal textures cleanly onto canonical `desiredRect`
+        const decoded = await this._loadImageSource(url, desiredRect, null, true);
         try {
           if (reqId !== this._internalReqId || dmgReqId !== this._damagedReqId || !this.destruction?.enabled) {
             return false;
@@ -1943,8 +1904,8 @@ export class WebGL2RigEngine {
   }
 
   /**
-   * On-demand loader for shared guard-pose exterior textures ONLY (`arm_left` loads 3 poses; `arm_right`
-   * reuses `arm_left`'s GPU texture & rimMaskTex via X-mirrored UVs for 0 MB extra VRAM).
+   * On-demand loader for dedicated L/R guard-pose exterior textures ONLY (preserving native L/R shading).
+   * Guard internal anatomy textures stay unloaded (0 MB) until an arm actually takes damage.
    */
   ensureGuardPosesLoaded(forceReload = false) {
     if (!this.destruction?.enabled || !this.manifest || this.layers.length === 0) {
@@ -1956,88 +1917,21 @@ export class WebGL2RigEngine {
 
     const reqId = this._internalReqId;
     const guardReqId = ++this._guardReqId;
-    const W = this.canvasWidth || 1752;
 
     const job = (async () => {
       try {
-        const leftArmLayer = this.layerMap.get("arm_left") || null;
-        // Load `arm_left` before `arm_right` so `arm_right` can share `arm_left`'s guard textures via mirrorX
-        const poseLayers = this.layers.filter((l) => l?.def?.poses && typeof l.def.poses === "object");
-        poseLayers.sort((a, b) => (a.id === "arm_left" ? -1 : b.id === "arm_left" ? 1 : 0));
-
-        for (const layer of poseLayers) {
+        for (const layer of this.layers) {
           if (reqId !== this._internalReqId || guardReqId !== this._guardReqId || !this.destruction?.enabled) {
             return false;
           }
-          const posesDef = layer.def.poses;
+          const posesDef = layer.def?.poses;
+          if (!posesDef || typeof posesDef !== "object") continue;
           for (const [poseName, poseSpec] of Object.entries(posesDef)) {
             if (reqId !== this._internalReqId || guardReqId !== this._guardReqId || !this.destruction?.enabled) {
               return false;
             }
             if (!poseSpec?.file) continue;
             if (!forceReload && layer.poseAssets.has(poseName)) continue;
-
-            // Share GPU texture + rimMaskTex from `arm_left` for `arm_right` guard poses (0 MB extra VRAM!)
-            const sharedSrc =
-              layer.id === "arm_right" &&
-              poseName.startsWith("guard_") &&
-              leftArmLayer?.poseAssets?.get(poseName);
-            if (sharedSrc && sharedSrc.texture) {
-              const trL = sharedSrc.texRect;
-              const bbL = sharedSrc.bbox;
-              const mirroredTexRect = [W - (trL[0] + trL[2]), trL[1], trL[2], trL[3]];
-              const mirroredBbox = [W - bbL[2], bbL[1], W - bbL[0], bbL[3]];
-              const sampleMap = this._mirrorSampleMapX(sharedSrc.sampleMap, trL, W);
-              const mesh = this._createGridMesh(
-                mirroredBbox,
-                Math.max(8, layer.def.mesh?.cols || 8),
-                Math.max(12, layer.def.mesh?.rows || 12),
-                layer.def.mesh?.softMuscle ? sampleMap : null,
-                layer.id,
-                mirroredTexRect,
-                true
-              );
-              const oldPa = layer.poseAssets.get(poseName);
-              const newPa = {
-                file: sharedSrc.file,
-                texture: sharedSrc.texture,
-                rimMaskTex: sharedSrc.rimMaskTex || null,
-                sharedTexture: true,
-                sharedRimMask: Boolean(sharedSrc.rimMaskTex),
-                hasMipmap: Boolean(sharedSrc.hasMipmap),
-                sampleMap,
-                mesh,
-                texRect: mirroredTexRect,
-                bbox: mirroredBbox,
-                mirrorX: true,
-                zOverride: typeof poseSpec.zOverride === "number" ? poseSpec.zOverride : 120,
-                internalTexture: sharedSrc.internalTexture || null,
-                internalSampleMap: sharedSrc.internalSampleMap
-                  ? this._mirrorSampleMapX(sharedSrc.internalSampleMap, trL, W)
-                  : null,
-                sharedInternalTexture: Boolean(sharedSrc.internalTexture),
-              };
-              layer.poseAssets.set(poseName, newPa);
-              if (layer.activePose === poseName) {
-                layer.texture = newPa.texture;
-                layer.rimMaskTex = newPa.rimMaskTex || null;
-                layer.hasMipmap = Boolean(newPa.hasMipmap);
-                layer.texRect = newPa.texRect;
-                layer.invTexW = 1.0 / (newPa.texRect ? newPa.texRect[2] : this.canvasWidth);
-                layer.invTexH = 1.0 / (newPa.texRect ? newPa.texRect[3] : this.canvasHeight);
-                layer.mesh = newPa.mesh;
-                layer.sampleMap = newPa.sampleMap;
-                layer.activeBbox = newPa.bbox || layer.def.bbox;
-                layer.activeMirrorX = true;
-                layer.internalTexture = newPa.internalTexture || null;
-                layer.internalSampleMap = newPa.internalSampleMap || null;
-              }
-              if (oldPa) {
-                if (oldPa.internalTexture && !oldPa.sharedInternalTexture) this.gl.deleteTexture(oldPa.internalTexture);
-                this._disposeAsset(oldPa);
-              }
-              continue;
-            }
 
             const url = this._resolveAssetUrl(poseSpec.file);
             const poseDefProxy = {
@@ -2065,26 +1959,21 @@ export class WebGL2RigEngine {
                   Math.max(12, layer.def.mesh?.rows || 12),
                   layer.def.mesh?.softMuscle ? sampleMap : null,
                   layer.id,
-                  texRect,
-                  false
+                  texRect
                 );
                 const oldPa = layer.poseAssets.get(poseName);
                 const newPa = {
                   file: poseSpec.file,
                   texture,
                   rimMaskTex,
-                  sharedTexture: false,
-                  sharedRimMask: false,
                   hasMipmap: true,
                   sampleMap,
                   mesh,
                   texRect,
                   bbox: poseDefProxy.bbox,
-                  mirrorX: false,
                   zOverride: typeof poseSpec.zOverride === "number" ? poseSpec.zOverride : 120,
                   internalTexture: oldPa?.internalTexture && !forceReload ? oldPa.internalTexture : null,
                   internalSampleMap: oldPa?.internalSampleMap && !forceReload ? oldPa.internalSampleMap : null,
-                  sharedInternalTexture: false,
                 };
                 layer.poseAssets.set(poseName, newPa);
                 if (layer.activePose === poseName) {
@@ -2097,12 +1986,11 @@ export class WebGL2RigEngine {
                   layer.mesh = newPa.mesh;
                   layer.sampleMap = newPa.sampleMap;
                   layer.activeBbox = newPa.bbox || layer.def.bbox;
-                  layer.activeMirrorX = false;
                   layer.internalTexture = newPa.internalTexture || null;
                   layer.internalSampleMap = newPa.internalSampleMap || null;
                 }
                 if (oldPa) {
-                  if (oldPa.internalTexture && oldPa.internalTexture !== newPa.internalTexture && !oldPa.sharedInternalTexture) {
+                  if (oldPa.internalTexture && oldPa.internalTexture !== newPa.internalTexture) {
                     this.gl.deleteTexture(oldPa.internalTexture);
                   }
                   this._disposeAsset(oldPa);
@@ -2129,43 +2017,31 @@ export class WebGL2RigEngine {
   }
 
   /**
-   * On-demand loader for a guard pose's internal anatomy texture (no mipmaps, shared L/R -> 1 texture per pose).
-   * Loaded only when an arm actually takes damage in or switches into that guard pose.
+   * On-demand loader for a specific arm & guard pose's internal anatomy texture (0.75x staged, no mipmaps).
+   * Loaded only when that arm actually takes damage in or switches into that guard pose.
    */
-  ensureArmGuardInternalLoaded(poseName, forceReload = false) {
-    if (!this.destruction?.enabled || !poseName || poseName === "normal") return Promise.resolve(false);
-    const leftArm = this.layerMap.get("arm_left");
-    const rightArm = this.layerMap.get("arm_right");
-    const paL = leftArm?.poseAssets?.get(poseName);
-    if (!paL) return Promise.resolve(false);
-    if (!forceReload && paL.internalTexture) {
-      const paR = rightArm?.poseAssets?.get(poseName);
-      if (paR && !paR.internalTexture && paR.mirrorX) {
-        paR.internalTexture = paL.internalTexture;
-        paR.sharedInternalTexture = true;
-        paR.internalSampleMap = this._mirrorSampleMapX(paL.internalSampleMap, paL.texRect, this.canvasWidth || 1752);
-        if (rightArm.activePose === poseName) {
-          rightArm.internalTexture = paR.internalTexture;
-          rightArm.internalSampleMap = paR.internalSampleMap;
-        }
-      }
-      return Promise.resolve(true);
-    }
-    if (!forceReload && this._guardInternalPromises.has(poseName)) {
-      return this._guardInternalPromises.get(poseName);
+  ensureArmGuardInternalLoaded(layerId, poseName, forceReload = false) {
+    if (!this.destruction?.enabled || !layerId || !poseName || poseName === "normal") return Promise.resolve(false);
+    const layer = this.layerMap.get(layerId);
+    const pa = layer?.poseAssets?.get(poseName);
+    if (!pa) return Promise.resolve(false);
+    if (!forceReload && pa.internalTexture) return Promise.resolve(true);
+
+    const key = `${layerId}:${poseName}`;
+    if (!forceReload && this._guardInternalPromises.has(key)) {
+      return this._guardInternalPromises.get(key);
     }
 
-    const poseSpecL = leftArm.def?.poses?.[poseName];
-    if (!poseSpecL?.internalFile) return Promise.resolve(false);
+    const poseSpec = layer.def?.poses?.[poseName];
+    if (!poseSpec?.internalFile) return Promise.resolve(false);
     const reqId = this._internalReqId;
     const dmgReqId = this._damagedReqId;
     const guardReqId = this._guardReqId;
-    const url = this._resolveAssetUrl(poseSpecL.internalFile);
-    const W = this.canvasWidth || 1752;
+    const url = this._resolveAssetUrl(poseSpec.internalFile);
 
     const job = (async () => {
       try {
-        const piDecoded = await this._loadImageSource(url, paL.texRect);
+        const piDecoded = await this._loadImageSource(url, pa.texRect, null, true);
         try {
           if (
             reqId !== this._internalReqId ||
@@ -2175,52 +2051,35 @@ export class WebGL2RigEngine {
           ) {
             return false;
           }
-          const curPaL = leftArm.poseAssets.get(poseName);
-          if (!curPaL) return false;
-          // No mipmaps on recessed guard internal texture (-25% VRAM)
+          const curPa = layer.poseAssets.get(poseName);
+          if (!curPa) return false;
           const tex = this._createTexture(piDecoded.source, false);
-          const smL = this._buildLayerSampleMap(piDecoded.source, piDecoded.texRect, false);
-          if (curPaL.internalTexture && !curPaL.sharedInternalTexture) {
-            this.gl.deleteTexture(curPaL.internalTexture);
+          const sm = this._buildLayerSampleMap(piDecoded.source, piDecoded.texRect, false);
+          if (curPa.internalTexture) {
+            this.gl.deleteTexture(curPa.internalTexture);
           }
-          curPaL.internalTexture = tex;
-          curPaL.internalSampleMap = smL;
-          curPaL.sharedInternalTexture = false;
-          if (leftArm.activePose === poseName) {
-            leftArm.internalTexture = tex;
-            leftArm.internalSampleMap = smL;
-          }
-
-          // Mirror-share the exact same GPU texture onto `arm_right` (0 MB extra VRAM)
-          const curPaR = rightArm?.poseAssets?.get(poseName);
-          if (curPaR && curPaR.mirrorX) {
-            if (curPaR.internalTexture && !curPaR.sharedInternalTexture) {
-              this.gl.deleteTexture(curPaR.internalTexture);
-            }
-            curPaR.internalTexture = tex;
-            curPaR.sharedInternalTexture = true;
-            curPaR.internalSampleMap = this._mirrorSampleMapX(smL, curPaL.texRect, W);
-            if (rightArm.activePose === poseName) {
-              rightArm.internalTexture = tex;
-              rightArm.internalSampleMap = curPaR.internalSampleMap;
-            }
+          curPa.internalTexture = tex;
+          curPa.internalSampleMap = sm;
+          if (layer.activePose === poseName) {
+            layer.internalTexture = tex;
+            layer.internalSampleMap = sm;
           }
           return true;
         } finally {
           if (piDecoded.close) piDecoded.close();
         }
       } catch (err) {
-        console.warn("[Engine] Optional guard pose internal '%s' failed to load:", poseName, err);
+        console.warn("[Engine] Optional guard pose internal '%s:%s' failed to load:", layerId, poseName, err);
         return false;
       } finally {
-        if (this._guardInternalPromises.get(poseName) === job) {
-          this._guardInternalPromises.delete(poseName);
+        if (this._guardInternalPromises.get(key) === job) {
+          this._guardInternalPromises.delete(key);
         }
         this._releaseScratchCanvas();
       }
     })();
 
-    this._guardInternalPromises.set(poseName, job);
+    this._guardInternalPromises.set(key, job);
     return job;
   }
 
@@ -2440,7 +2299,6 @@ export class WebGL2RigEngine {
         sampleMap: asset.sampleMap,
         activeBbox: def.bbox,
         activePose: "normal",
-        activeMirrorX: false,
         zOverride: null,
         poseAssets: new Map(),
         basePoseAsset: {
@@ -2511,8 +2369,8 @@ export class WebGL2RigEngine {
   _disposeAsset(asset) {
     if (!asset) return;
     const gl = this.gl;
-    if (asset.texture && !asset.sharedTexture) gl.deleteTexture(asset.texture);
-    if (asset.rimMaskTex && !asset.sharedRimMask) gl.deleteTexture(asset.rimMaskTex);
+    if (asset.texture) gl.deleteTexture(asset.texture);
+    if (asset.rimMaskTex) gl.deleteTexture(asset.rimMaskTex);
     if (asset.mesh) {
       if (asset.mesh.vbo) gl.deleteBuffer(asset.mesh.vbo);
       if (asset.mesh.ibo) gl.deleteBuffer(asset.mesh.ibo);
@@ -2698,7 +2556,7 @@ export class WebGL2RigEngine {
     this.customImageLoader = typeof fn === "function" ? fn : null;
   }
 
-  async _decodeBitmapWithCrop(blob, desiredRect) {
+  async _decodeBitmapWithCrop(blob, desiredRect, allowScaledCrop = false) {
     const opts = { premultiplyAlpha: "none", colorSpaceConversion: "none" };
     const fullBmp = await createImageBitmap(blob, opts);
     if (!Array.isArray(desiredRect) || desiredRect.length < 4) {
@@ -2722,6 +2580,9 @@ export class WebGL2RigEngine {
         };
       }
     }
+    if (allowScaledCrop) {
+      return { source: fullBmp, texRect: desiredRect, close: () => fullBmp.close() };
+    }
     return {
       source: fullBmp,
       texRect: [0, 0, fullBmp.width, fullBmp.height],
@@ -2729,12 +2590,12 @@ export class WebGL2RigEngine {
     };
   }
 
-  async _loadImageSource(url, desiredRect, prefetchedBlobPromise = null) {
+  async _loadImageSource(url, desiredRect, prefetchedBlobPromise = null, allowScaledCrop = false) {
     const hasRect = Array.isArray(desiredRect) && desiredRect.length >= 4;
     if (url.startsWith("skin://") && this.customImageLoader) {
       const res = await this.customImageLoader(url);
       if (res instanceof Blob && typeof createImageBitmap === "function") {
-        return this._decodeBitmapWithCrop(res, desiredRect);
+        return this._decodeBitmapWithCrop(res, desiredRect, allowScaledCrop);
       }
       const ownsUrl = res instanceof Blob;
       const blobUrl = ownsUrl ? URL.createObjectURL(res) : res;
@@ -2742,12 +2603,15 @@ export class WebGL2RigEngine {
         if (typeof createImageBitmap === "function") {
           const resp = await fetch(blobUrl);
           if (resp.ok) {
-            return await this._decodeBitmapWithCrop(await resp.blob(), desiredRect);
+            return await this._decodeBitmapWithCrop(await resp.blob(), desiredRect, allowScaledCrop);
           }
         }
         const img = await this._loadImageElement(blobUrl, false);
+        const isFullCanvas = img.naturalWidth === this.canvasWidth && img.naturalHeight === this.canvasHeight;
         const isPreCropped =
-          hasRect && img.naturalWidth === desiredRect[2] && img.naturalHeight === desiredRect[3];
+          hasRect &&
+          ((img.naturalWidth === desiredRect[2] && img.naturalHeight === desiredRect[3]) ||
+            (allowScaledCrop && !isFullCanvas));
         return {
           source: img,
           texRect: isPreCropped ? desiredRect : [0, 0, img.naturalWidth || this.canvasWidth, img.naturalHeight || this.canvasHeight],
@@ -2766,15 +2630,18 @@ export class WebGL2RigEngine {
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           blob = await resp.blob();
         }
-        return await this._decodeBitmapWithCrop(blob, desiredRect);
+        return await this._decodeBitmapWithCrop(blob, desiredRect, allowScaledCrop);
       } catch (_) {
         // Fall back to HTMLImageElement below
       }
     }
 
     const img = await this._loadImageElement(url, true);
+    const isFullCanvas = img.naturalWidth === this.canvasWidth && img.naturalHeight === this.canvasHeight;
     const isPreCropped =
-      hasRect && img.naturalWidth === desiredRect[2] && img.naturalHeight === desiredRect[3];
+      hasRect &&
+      ((img.naturalWidth === desiredRect[2] && img.naturalHeight === desiredRect[3]) ||
+        (allowScaledCrop && !isFullCanvas));
     return {
       source: img,
       texRect: isPreCropped ? desiredRect : [0, 0, img.naturalWidth || this.canvasWidth, img.naturalHeight || this.canvasHeight],
@@ -2977,7 +2844,7 @@ export class WebGL2RigEngine {
     return sumW > 0.001 ? sumSoft / sumW : 0.0;
   }
 
-  _createGridMesh(bbox, cols, rows, softSampleMap = null, layerId = null, texRect = null, mirrorX = false) {
+  _createGridMesh(bbox, cols, rows, softSampleMap = null, layerId = null, texRect = null) {
     const gl = this.gl;
     const pad = 16;
     const x0 = Math.max(0, (bbox ? bbox[0] : 0) - pad);
@@ -2997,8 +2864,7 @@ export class WebGL2RigEngine {
       for (let c = 0; c <= cols; c++) {
         const fx = c / cols;
         const px = x0 + (x1 - x0) * fx;
-        const rawU = (px - rx0) / rw;
-        const u = mirrorX ? 1.0 - rawU : rawU;
+        const u = (px - rx0) / rw;
         const sw = softSampleMap ? this._sampleMuscleSoftness(softSampleMap, px, py, layerId) : 0.0;
         verts.push(px, py, u, v, fx, fy, sw);
       }
