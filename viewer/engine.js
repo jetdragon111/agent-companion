@@ -33,6 +33,7 @@ uniform vec4 uSoftImpulse;    // (pokeDx, pokeDy, pokeFracX, pokeFracY) localize
 out vec2 vTexCoord;
 out vec2 vMaskCoord;
 out vec2 vLocalPos;
+out vec2 vSoftDisp;
 
 vec2 computeLocalizedPoke(vec2 frac) {
   vec2 d = frac - uSoftImpulse.zw;
@@ -41,7 +42,8 @@ vec2 computeLocalizedPoke(vec2 frac) {
   return uSoftImpulse.xy * falloff;
 }
 
-vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
+vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
+  softDisp = vec2(0.0);
   vec2 poke = computeLocalizedPoke(frac) * softW;
 
   if (uDeformMode == 1) {
@@ -87,7 +89,8 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
       uPelvisSoft * groinZone
     ) * softW;
     float pokeGate = max(smoothstep(0.88, 0.72, frac.y) * edgeSafeX * edgeSafeTop, groinZone);
-    return pos + vec2(dx, dy) + muscleJiggle + guardedPoke * pokeGate;
+    softDisp = muscleJiggle + guardedPoke * pokeGate;
+    return pos + vec2(dx, dy) + softDisp;
   }
   if (uDeformMode == 2) {
     // tail_bend: optional non-destructive bottom-belly fullness correction followed by
@@ -148,7 +151,8 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
     vec2 basePos = uPivotPx + vec2(rel.x * c - rel.y * s, rel.x * s + rel.y * c);
     float bicepZone = smoothstep(0.16, 0.28, frac.y) * smoothstep(0.62, 0.46, frac.y);
     vec2 armSoft = uSoftJiggle.xy * bicepZone * softW;
-    return basePos + armSoft + poke * bicepZone;
+    softDisp = armSoft + poke * bicepZone;
+    return basePos + softDisp;
   }
   if (uDeformMode == 4) {
     // legs_anchor:
@@ -167,7 +171,8 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
         uSoftJiggle.x * 0.80,
         min(uSoftJiggle.y, 0.0) * 0.92 + max(uSoftJiggle.y, 0.0) * 0.52
       );
-      return pos + (backingPelvis * pelvisZone + poke * pelvisZone) * softW;
+      softDisp = (backingPelvis * pelvisZone + poke * pelvisZone) * softW;
+      return pos + softDisp;
     }
 
     float legStretchY = legExtendPx * (
@@ -179,7 +184,8 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
       float thighZone = smoothstep(0.14, 0.30, frac.y) * smoothstep(0.62, 0.46, frac.y);
       vec2 legSoft = uSoftJiggle.zw * thighZone * softW;
       float pokeGate = smoothstep(0.64, 0.46, frac.y) * smoothstep(0.08, 0.22, frac.y);
-      return pos + vec2(swayX * hipW, crouchY * hipW + legStretchY) + legSoft + poke * pokeGate;
+      softDisp = legSoft + poke * pokeGate;
+      return pos + vec2(swayX * hipW, crouchY * hipW + legStretchY) + softDisp;
     }
 
     float hipW = smoothstep(0.92, 0.36, frac.y);
@@ -197,7 +203,8 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
     vec2 rawThigh = mix(uSoftJiggle.zw, uSoftJiggleAux.xy, rightSide);
     vec2 legSoft = (backingPelvis * pelvisZone + rawThigh * thighZone) * softW;
     float pokeGate = smoothstep(0.64, 0.48, frac.y) * smoothstep(0.10, 0.22, frac.y) * notCenterGroin;
-    return pos + vec2(swayX * hipW, crouchY * hipW + legStretchY) + legSoft + poke * pokeGate;
+    softDisp = legSoft + poke * pokeGate;
+    return pos + vec2(swayX * hipW, crouchY * hipW + legStretchY) + softDisp;
   }
   if (uDeformMode == 5) {
     // jaw_open: pin upper cheek hinges (frac.y <= 0.36) rigidly under head_base cheeks while
@@ -233,7 +240,8 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
     vec2 rotPos = headPivot + vec2(rel.x * c - rel.y * s, rel.x * s + rel.y * c);
     vec2 headBridge = (rotPos - pos) + uDeformParams.xy * upperFollow;
 
-    return pos + headBridge + (uSoftJiggle.xy * coreZone + poke * coreZone) * softW;
+    softDisp = (uSoftJiggle.xy * coreZone + poke * coreZone) * softW;
+    return pos + headBridge + softDisp;
   }
   if (uDeformMode == 7) {
     // eyelid_curve: subtle upward central arch on lower eyelid edge for satisfied smile (done / pet_happy)
@@ -266,13 +274,15 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
 }
 
 void main() {
-  vec2 deformed = applyLocalDeform(aLocalPos, aBBoxFrac, aSoftWeight);
+  vec2 softDisp;
+  vec2 deformed = applyLocalDeform(aLocalPos, aBBoxFrac, aSoftWeight, softDisp);
   vec3 worldPos = uWorldMat * vec3(deformed, 1.0);
   vec3 clipPos = uViewProj * worldPos;
   gl_Position = vec4(clipPos.xy, 0.0, 1.0);
 
   vTexCoord = aTexCoord;
   vLocalPos = aLocalPos;
+  vSoftDisp = softDisp;
 
   vec3 maskLocal = uInvMaskMat * worldPos;
   vMaskCoord = (maskLocal.xy - uMaskRect.xy) / max(uMaskRect.zw, vec2(1.0));
@@ -285,6 +295,7 @@ precision highp float;
 in vec2 vTexCoord;
 in vec2 vMaskCoord;
 in vec2 vLocalPos;
+in vec2 vSoftDisp;
 
 uniform sampler2D uTex;
 uniform sampler2D uMaskTex;
@@ -529,30 +540,56 @@ void main() {
       vec3 innerRgb = vec3(0.0);
       float innerAlpha = 1.0;
       if (uHasInternalTex == 1) {
-        vec4 iTex = texture(uInternalTex, vTexCoord);
+        // 2.5D rigid endoskeleton depth parallax: compensate 90% of soft-muscle vertex stretch
+        // (vertex displaced by +vSoftDisp shifts interpolated vTexCoord by -vSoftDisp, so +vSoftDisp cancels it!)
+        // Torn exterior muscle flexes elastically OVER rigid metallic engines, fuel tanks, and frames.
+        vec2 intUv = clamp(vTexCoord + vSoftDisp * 0.90 * uTexelSize, vec2(0.002), vec2(0.998));
+        vec4 iTex = texture(uInternalTex, intUv);
         innerAlpha = iTex.a;
         innerRgb = iTex.rgb;
 
-        // Micro-dent / concave surface buckling on damaged exposed internal machinery (keeps outlines sharp)
-        if (intDmg > 0.04 && innerAlpha > 0.85) {
+        vec4 intDmgSample = texture(uDamageTex, intUv);
+        float intDmgLoc = smoothstep(0.64, 0.98, intDmgSample.r);
+        float intCrackLoc = intDmgSample.g;
+        float intScorchLoc = intDmgSample.b;
+
+        if (intDmgLoc > 0.01 && innerAlpha > 0.85) {
           float iBaseLum = dot(innerRgb, vec3(0.299, 0.587, 0.114));
-          float iNotInk = smoothstep(0.08, 0.22, iBaseLum);
+          float iNotInk = smoothstep(0.07, 0.21, iBaseLum);
           if (iNotInk > 0.01) {
+            // 1) Crisp 3D concave dent shading & gentle UV buckling on dented internal steel (outlines stay sharp)
             vec2 idStep = uTexelSize * 5.5;
-            float rL = texture(uDamageTex, vTexCoord - vec2(idStep.x, 0.0)).r;
-            float rR = texture(uDamageTex, vTexCoord + vec2(idStep.x, 0.0)).r;
-            float rU = texture(uDamageTex, vTexCoord - vec2(0.0, idStep.y)).r;
-            float rD = texture(uDamageTex, vTexCoord + vec2(0.0, idStep.y)).r;
+            float rL = texture(uDamageTex, intUv - vec2(idStep.x, 0.0)).r;
+            float rR = texture(uDamageTex, intUv + vec2(idStep.x, 0.0)).r;
+            float rU = texture(uDamageTex, intUv - vec2(0.0, idStep.y)).r;
+            float rD = texture(uDamageTex, intUv + vec2(0.0, idStep.y)).r;
             vec2 iGrad = vec2(rR - rL, rD - rU);
-            float iDentW = iNotInk * clamp(intDmg, 0.0, 1.0);
-            vec2 iBuckleUv = clamp(iGrad * 5.8 * iDentW, vec2(-2.6), vec2(2.6)) * uTexelSize;
-            vec4 bInner = texture(uInternalTex, vTexCoord + iBuckleUv);
+            float iDentW = iNotInk * clamp(intDmgLoc, 0.0, 1.0);
+            vec2 iBuckleUv = clamp(iGrad * 6.0 * iDentW, vec2(-2.6), vec2(2.6)) * uTexelSize;
+            vec4 bInner = texture(uInternalTex, clamp(intUv + iBuckleUv, vec2(0.002), vec2(0.998)));
             if (bInner.a > 0.85) {
               float bLum = dot(bInner.rgb, vec3(0.299, 0.587, 0.114));
-              innerRgb = mix(innerRgb, bInner.rgb, iDentW * smoothstep(0.08, 0.20, bLum) * 0.78);
+              innerRgb = mix(innerRgb, bInner.rgb, iDentW * smoothstep(0.07, 0.19, bLum) * 0.78);
             }
-            float iSlope = clamp(dot(iGrad, vec2(0.7071, 0.7071)) * 2.8, -0.38, 0.38) * iDentW;
-            innerRgb = clamp(innerRgb * (1.0 + iSlope * 0.52) + max(0.0, iSlope) * vec3(0.10, 0.12, 0.15), 0.0, 1.0);
+            float iSlope = clamp(dot(iGrad, vec2(0.7071, 0.7071)) * 3.8, -0.46, 0.46) * iDentW;
+            innerRgb = clamp(
+              innerRgb * (1.0 + iSlope * 0.64) + max(0.0, iSlope) * vec3(0.11, 0.13, 0.16),
+              0.0,
+              1.0
+            );
+
+            // 2) Subtle dark metallic gouges/scratches ONLY (zero bright white edges; hard-capped so internals stay legible)
+            float intScratch = smoothstep(0.42, 0.84, intCrackLoc) * smoothstep(0.06, 0.35, intDmgLoc) * iNotInk;
+            innerRgb = mix(innerRgb, innerRgb * 0.62, clamp(intScratch * 0.38, 0.0, 0.32));
+
+            // 3) Subtle metallic heat-tempering tint (warm bronze -> cool tempered steel-blue, strictly capped)
+            float temperAmt = clamp(intDmgLoc * 0.24, 0.0, 0.22) * iNotInk;
+            vec3 temperTint = mix(vec3(0.97, 0.88, 0.78), vec3(0.80, 0.86, 0.98), smoothstep(0.35, 0.85, intDmgLoc));
+            innerRgb = mix(innerRgb, innerRgb * temperTint, temperAmt);
+
+            // 4) Strict ceiling on carbon soot so repeated attacks NEVER blacken internal machinery!
+            float sootCap = clamp(intDmgLoc * 0.18 + intScorchLoc * 0.06, 0.0, 0.20);
+            innerRgb *= (1.0 - sootCap * 0.55);
           }
         }
       } else if (uHasInternalTex == 0) {
@@ -565,25 +602,15 @@ void main() {
         vec3 fiberCol = mix(vec3(0.10, 0.11, 0.13), vec3(0.19, 0.21, 0.24), fiberWave);
         innerRgb = mix(fiberCol, vec3(0.34, 0.38, 0.43), crossStrut * 0.65 + ribFin * 0.28);
         innerRgb = mix(innerRgb, vec3(0.44, 0.30, 0.18), pipeMask * 0.38);
-      }
-
-      // Clean industrial wear on exposed internal machinery (NO exterior spiderweb crack lines overlaid on internals!):
-      // communicates damage via localized matte carbon-soot scorching, micro-dent concavity & subtle rim scuffing
-      // while keeping >= 65% of the underlying mechanical illustration sharp and clearly legible.
-      if (uHasInternalTex != 2 && intDmg > 0.005) {
-        float sootAmt = clamp(intDmg * 0.54 + scorch * 0.22, 0.0, 0.60);
-        innerRgb = mix(innerRgb, innerRgb * vec3(0.50, 0.53, 0.58), sootAmt);
-
-        // Subtle cool-titanium metallic scuff ring around the recessed internal impact rim
-        float rimScuff = smoothstep(0.08, 0.34, intDmg) * (1.0 - smoothstep(0.46, 0.82, intDmg)) * 0.24;
-        float iLum = dot(innerRgb, vec3(0.299, 0.587, 0.114));
-        float notInk = smoothstep(0.06, 0.18, iLum);
-        innerRgb = mix(innerRgb, clamp(innerRgb * 1.28 + vec3(0.09, 0.11, 0.14), 0.0, 1.0), rimScuff * notInk);
+        if (intDmg > 0.005) {
+          float sootAmt = clamp(intDmg * 0.22 + scorch * 0.08, 0.0, 0.24);
+          innerRgb *= (1.0 - sootAmt * 0.55);
+        }
       }
 
       // Overhang drop shadow inside breach + crisp sheared metallic thickness bevel on the lip
       float shadowLip = clamp((1.0 - bTL) * 0.78 + (1.0 - jaggedBreach) * 0.44, 0.0, 0.82);
-      innerRgb *= (1.0 - shadowLip * 0.38) * (1.0 - scorch * 0.16);
+      innerRgb *= (1.0 - shadowLip * 0.34) * (1.0 - scorch * 0.06);
       float bevelLight = clamp(0.42 + (bBR - bTL) * 0.85, 0.16, 0.96);
       vec3 bevelCol = mix(vec3(0.20, 0.23, 0.28), vec3(0.72, 0.78, 0.85), bevelLight);
 
@@ -1634,7 +1661,7 @@ export class WebGL2RigEngine {
     if (this._danglingStripMesh) return this._danglingStripMesh;
     const gl = this.gl;
     const cols = 4;
-    const rows = 10;
+    const rows = 14;
     const baseW = 160.0;
     const baseH = 320.0;
     const verts = [];
@@ -3090,6 +3117,18 @@ export class WebGL2RigEngine {
       material = "muscle";
     }
 
+    if (
+      material === "muscle" &&
+      this.destruction?.enabled &&
+      typeof this.destruction._sampleBreachAt === "function"
+    ) {
+      // Exposed internal machinery (engine, fuel tank, steel endoskeleton) responds as rigid metal, not soft muscle
+      const breachAtHit = this.destruction._sampleBreachAt(hitLayer.id, localX, localY);
+      if (breachAtHit >= 0.34) {
+        material = "armor";
+      }
+    }
+
     // Compute normalized bbox fraction for localized elastic poke shader
     const bb = hitLayer.activeBbox || hitLayer.def.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
     const pad = 16;
@@ -3364,11 +3403,12 @@ export class WebGL2RigEngine {
 
     const danglingList = this.destruction?.getDanglingCables?.();
     const hasDangling = Boolean(danglingList && danglingList.length > 0 && this._danglingStripMesh);
-    // Zero-frame-lag anchor sync: re-evaluate every cable root after `_updateHierarchy()` so cables
+    // Zero-frame-lag anchor sync: re-evaluate every attached cable root after `_updateHierarchy()` so cables
     // stay 100% pixel-welded to moving torso_base/pelvis_base/neck_collar sockets every frame!
     if (hasDangling) {
       for (let i = 0; i < danglingList.length; i++) {
         const c = danglingList[i];
+        if (c.detached) continue;
         const livePt = this.transformLayerPoint(c.parentId, c.lx, c.ly);
         c.worldX = livePt.x;
         c.worldY = livePt.y;
@@ -3411,11 +3451,12 @@ export class WebGL2RigEngine {
 
         const sx = (c.flipX ? -1.0 : 1.0) * (c.width / strip.baseW);
         const sy = c.height / strip.baseH;
-        const cMat = mat3LocalPivotInto(0, 0, c.worldX, c.worldY, 0, sx, sy, this._tmpLocalMat);
+        const cMat = mat3LocalPivotInto(0, 0, c.worldX, c.worldY, c.baseRot || 0, sx, sy, this._tmpLocalMat);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, asset.texture);
         gl.uniform2f(u.texelSize, 1.0 / Math.max(1, asset.width), 1.0 / Math.max(1, asset.height));
         gl.uniformMatrix3fv(u.worldMat, false, cMat);
+        gl.uniform1f(u.opacity, c.opacity ?? 1.0);
         gl.uniform4f(u.deformParams, c.a0, c.a1, c.a2, 0.0);
         gl.drawElements(gl.TRIANGLES, strip.count, gl.UNSIGNED_SHORT, 0);
       }

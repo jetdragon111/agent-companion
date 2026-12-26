@@ -2389,15 +2389,21 @@ function runSuite9PhysicalDestruction(manifest) {
       "[Suite 9] Severed head must tumble as one composite multi-layer debris unit"
     );
     const neckCables = dmg.getDanglingCables().filter((c) => c.partId === "head_base");
-    assert(neckCables.length === 2 && neckCables.every((c) => c.parentId === "neck_collar"), `[Suite 9] Severed head must spawn 2 dangling cables on neck_collar, got ${neckCables.length}`);
+    assert(neckCables.length >= 5 && neckCables.every((c) => c.parentId === "neck_collar"), `[Suite 9] Severed head must spawn rich dangling cables (>=5) on neck_collar, got ${neckCables.length}`);
 
-    // 9d) Outer shoulder socket cable placement (centered on torso_base shoulder sockets, dual-depth z=28 & z=34)
+    // 9d) Outer shoulder socket curved-root cable placement (anchored in torso_base shoulder sockets, dual-depth z=28 & z=34)
     dmg._severPart("arm_left", 1, rig);
     dmg._severPart("arm_right", -1, rig);
     const armLCables = dmg.getDanglingCables().filter((c) => c.partId === "arm_left");
     const armRCables = dmg.getDanglingCables().filter((c) => c.partId === "arm_right");
-    assert(armLCables.length === 2 && armLCables.every((c) => c.lx >= 1320) && armLCables.some((c) => c.z < 30), "[Suite 9] arm_left dangling cables must anchor in outer shoulder socket with dual-depth layering");
-    assert(armRCables.length === 2 && armRCables.every((c) => c.lx <= 432) && armRCables.some((c) => c.z < 30), "[Suite 9] arm_right dangling cables must anchor in outer shoulder socket with dual-depth layering");
+    assert(armLCables.length >= 2 && armLCables.every((c) => c.lx >= 1320 && c.baseRot < -0.5 && c.restA0 > 0.3) && armLCables.some((c) => c.z < 30), "[Suite 9] arm_left dangling cables must arch out of outer shoulder socket with dual-depth layering");
+    assert(armRCables.length >= 2 && armRCables.every((c) => c.lx <= 432 && c.baseRot > 0.5 && c.restA0 > 0.3) && armRCables.some((c) => c.z < 30), "[Suite 9] arm_right dangling cables must arch out of outer shoulder socket with dual-depth layering");
+
+    // 9d2) Normal weapon hit on torso must NOT synchronously jerk dangling wires like arms
+    for (let f = 0; f < 40; f++) rig.update(1 / 60, 1 / 60);
+    const prevCableV0 = armLCables[0].v0;
+    dmg.applyImpact({ layerId: "torso_base", zone: "chest", x: 876, y: 740, fracX: 0.5, fracY: 0.4 }, rig, { tool: "hammer" });
+    assert(Math.abs(armLCables[0].v0 - prevCableV0) < 0.05, `[Suite 9] Normal hit must NOT apply synchronous arm-flinch impulse to dangling cables (dv=${Math.abs(armLCables[0].v0 - prevCableV0).toFixed(2)})`);
 
     // 1-click Repair restores head + all head child layers + clears cables
     dmg.repairAll(false);
@@ -2407,11 +2413,33 @@ function runSuite9PhysicalDestruction(manifest) {
       assert(eng.layerMap.get(hid).pose.opacity === 1, `[Suite 9] Repair must restore severed head layer ${hid} opacity to 1`);
     }
 
-    // 9e) Legless 2-leg floor slump guard height mapping: hovering over slumped chest/head must pick guard_middle / guard_high (NOT guard_low!)
+    // 9d3) Clicking an outer idle arm outside vital threat zone must keep arm in idle (zero `idle -> guard -> idle` flicker)
+    dmg.setAutoGuard(true);
+    dmg.updateThreatPointer(1500, 960, true);
+    for (let f = 0; f < 20; f++) rig.update(1 / 60, 1 / 60);
+    assert(dmg.threat.armLGuardPose === "normal", `[Suite 9] Outer arm hover should stay idle, got ${dmg.threat.armLGuardPose}`);
+    dmg.applyImpact({ layerId: "arm_left", zone: "arm_left", x: 1500, y: 960, fracX: 0.72, fracY: 0.45 }, rig, { tool: "hammer" });
+    for (let f = 0; f < 10; f++) rig.update(1 / 60, 1 / 60);
+    assert(dmg.threat.armLGuardPose === "normal", `[Suite 9] Clicking outer idle arm must NOT flicker into guard, got ${dmg.threat.armLGuardPose}`);
+
+    // 9e) Legless 2-leg floor slump guard height mapping & raised short hip cables + parent-erosion auto-detach
     dmg.setAutoGuard(true);
     dmg._severPart("leg_left", 1, rig);
     dmg._severPart("leg_right", -1, rig);
+    const hipLCables = dmg.getDanglingCables().filter((c) => c.partId === "leg_left");
+    const hipRCables = dmg.getDanglingCables().filter((c) => c.partId === "leg_right");
+    assert(
+      hipLCables.length >= 2 && hipLCables.every((c) => c.ly <= 1430 && c.height <= 235),
+      `[Suite 9] leg_left hip cables must anchor high in hip core (ly<=1430) and stay above knee height (h<=235)`
+    );
+    assert(
+      hipRCables.length >= 2 && hipRCables.every((c) => c.ly <= 1430 && c.height <= 235),
+      `[Suite 9] leg_right hip cables must anchor high in hip core (ly<=1430) and stay above knee height (h<=235)`
+    );
+    const detachedN = dmg.dangling.pruneDetachedFromParent("pelvis_base", (lx) => lx > 900);
+    assert(detachedN >= 2 && hipRCables.every((c) => c.detached), "[Suite 9] Hip cables whose parent pelvis anchor erodes away must auto-detach");
     for (let f = 0; f < 95; f++) rig.update(1 / 60, 1 / 60);
+    assert(dmg.getDanglingCables().filter((c) => c.partId === "leg_right").length === 0, "[Suite 9] Detached hip cables must fall and clear out cleanly");
     const slumpY = eng.layerMap.get("pelvis_base").pose.ty;
     assert(slumpY > 490, `[Suite 9] Expected 2-leg floor slump (>490px), got ${slumpY.toFixed(1)}`);
     // Hover over the SLUMPED chest (world y = 760 + slumpY) -> body-local y ~ 760 -> guard_middle!
@@ -2430,7 +2458,7 @@ function runSuite9PhysicalDestruction(manifest) {
     );
   }
 
-  return { checks: 95 };
+  return { checks: 101 };
 }
 
 function main() {

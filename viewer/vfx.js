@@ -62,49 +62,52 @@ out vec4 outColor;
 void main() {
   vec4 c = texture(uFluidTex, vUv);
   float f = c.r;
-  if (f < 0.30) discard;
+  float fw = clamp(fwidth(f), 0.012, 0.055);
+  if (f < 0.30 - fw) discard;
 
-  // Smooth bilinear 4-tap gradient -> authentic 2.5D curved liquid normal
+  // Smooth bilinear 4-tap gradient -> authentic 2.5D curved liquid meniscus normal
   float fL = texture(uFluidTex, vUv - vec2(uTexelSize.x, 0.0)).r;
   float fR = texture(uFluidTex, vUv + vec2(uTexelSize.x, 0.0)).r;
   float fD = texture(uFluidTex, vUv - vec2(0.0, uTexelSize.y)).r;
   float fU = texture(uFluidTex, vUv + vec2(0.0, uTexelSize.y)).r;
   vec2 grad = vec2(fR - fL, fU - fD);
 
-  // Crisp cel-shaded silhouette + bold anime black ink outline matching Mecha-Shark lineart
-  float alpha = smoothstep(0.30, 0.39, f);
-  float inkEdge = 1.0 - smoothstep(0.39, 0.56, f);
+  // Silky anti-aliased silhouette + thin crisp dark oil edge (no blocky thick black pixel halo)
+  float alpha = smoothstep(0.32 - fw, 0.32 + fw * 1.25, f);
+  float inkEdge = 1.0 - smoothstep(0.34 + fw * 0.4, 0.40 + fw * 1.35, f);
 
-  // 2.5D dome surface normal (vUv.y = 1 is top of viewport)
-  vec3 N = normalize(vec3(-grad.x * 5.2, -grad.y * 5.2, 0.85));
-  vec3 L = normalize(vec3(-0.48, 0.68, 0.55));
+  // 2.5D curved liquid dome normal with grazing upper-left key light so ONLY the curved meniscus
+  // catches a thin crisp wet specular crescent (never flooding the flat center with grey!)
+  vec3 N = normalize(vec3(-grad.x * 7.8, -grad.y * 7.8, 0.52));
+  vec3 L = normalize(vec3(-0.78, 0.62, 0.24));
   vec3 V = vec3(0.0, 0.0, 1.0);
   vec3 H = normalize(L + V);
   float ndoth = max(0.0, dot(N, H));
 
-  // Rich industrial hydraulic oil / crude fuel palette (warm dark amber rim -> deep petroleum core)
-  float thickness = clamp((f - 0.36) * 0.95, 0.0, 1.0);
-  vec3 thinOil = vec3(0.19, 0.145, 0.11);
-  vec3 deepOil = vec3(0.068, 0.078, 0.098);
-  vec3 baseCol = mix(thinOil, deepOil, smoothstep(0.0, 0.65, thickness));
+  // Rich dark glossy crude / hydraulic motor oil palette (warm translucent amber edge -> deep glossy black core)
+  float thickness = clamp((f - 0.34) * 1.15, 0.0, 1.0);
+  vec3 thinOil = vec3(0.155, 0.102, 0.058);
+  vec3 deepOil = vec3(0.032, 0.036, 0.045);
+  vec3 baseCol = mix(thinOil, deepOil, smoothstep(0.0, 0.68, thickness));
 
-  // Subtle petrol iridescent sheen along grazing curve
-  float sheenBand = smoothstep(0.42, 0.72, ndoth) * (1.0 - smoothstep(0.76, 0.92, ndoth));
-  vec3 iridescence = vec3(0.18, 0.34, 0.44) * 0.55 +
-                     vec3(0.28, 0.20, 0.32) * (0.5 + 0.5 * sin(f * 11.0 + vUv.x * 24.0));
-  baseCol += iridescence * sheenBand * 0.42;
+  // Delicate dark petrol-iridescent sheen strictly along curved grazing slopes
+  float edgeCurve = clamp(length(grad) * 6.0, 0.0, 1.0);
+  float sheenBand = smoothstep(0.66, 0.86, ndoth) * (1.0 - smoothstep(0.89, 0.96, ndoth)) * edgeCurve;
+  vec3 iridescence = vec3(0.12, 0.22, 0.30) * 0.55 +
+                     vec3(0.20, 0.14, 0.22) * (0.5 + 0.5 * sin(f * 10.0 + vUv.x * 20.0));
+  baseCol += iridescence * sheenBand * 0.34;
 
-  // Crisp cel-shaded top-left wet specular crescent
-  float celSpec = smoothstep(0.79, 0.88, ndoth);
-  baseCol = mix(baseCol, vec3(0.78, 0.85, 0.93), celSpec * 0.84);
+  // Thin crisp wet specular glint strictly along upper-left liquid meniscus
+  float celSpec = smoothstep(0.905, 0.965, ndoth) * smoothstep(0.12, 0.45, edgeCurve);
+  baseCol = mix(baseCol, vec3(0.76, 0.80, 0.86), celSpec * 0.62);
 
-  // Soft opposite rim bounce so dark oil stays clearly legible over charcoal synthetic muscle
-  float bounce = smoothstep(0.22, 0.62, max(0.0, dot(N, normalize(vec3(0.55, -0.58, 0.40)))));
-  baseCol += vec3(0.14, 0.18, 0.24) * bounce * 0.40;
+  // Subtle cool-amber opposite bounce rim so glossy black oil separates cleanly over dark synthetic muscle
+  float bounce = smoothstep(0.32, 0.72, max(0.0, dot(N, normalize(vec3(0.68, -0.62, 0.28))))) * edgeCurve;
+  baseCol += vec3(0.16, 0.14, 0.12) * bounce * 0.34;
 
-  vec3 inkCol = vec3(0.025, 0.028, 0.036);
-  vec3 finalRgb = mix(baseCol, inkCol, inkEdge * 0.92);
-  float finalAlpha = alpha * mix(0.86, 0.96, smoothstep(0.38, 0.72, f));
+  vec3 inkCol = vec3(0.015, 0.017, 0.022);
+  vec3 finalRgb = mix(baseCol, inkCol, inkEdge * 0.72);
+  float finalAlpha = alpha * mix(0.82, 0.95, smoothstep(0.36, 0.70, f));
   outColor = vec4(finalRgb, finalAlpha);
 }
 `;
@@ -374,9 +377,10 @@ export class WebGL2ParticleVFX {
     if (!gl) return false;
     const vpW = Math.max(1, gl.drawingBufferWidth || gl.canvas?.width || 640);
     const vpH = Math.max(1, gl.drawingBufferHeight || gl.canvas?.height || 640);
-    // 1/4 viewport resolution (clamped 140..384): ultra-smooth bilinear metaballs in < 0.6 MB VRAM
-    const fw = Math.max(140, Math.min(384, Math.round(vpW / 4)));
-    const fh = Math.max(140, Math.min(384, Math.round(vpH / 4)));
+    // 1/2 viewport resolution (clamped 280..512): silky-smooth anti-aliased oil in <= 1.0 MB temporary VRAM
+    // (auto-disposed to 0 MB after 3s idle or on Repair)
+    const fw = Math.max(280, Math.min(512, Math.round(vpW / 2)));
+    const fh = Math.max(280, Math.min(512, Math.round(vpH / 2)));
     if (this._fluidFbo && this._fluidTex && this._fluidW === fw && this._fluidH === fh) {
       return true;
     }
@@ -996,65 +1000,152 @@ export class WebGL2ParticleVFX {
     }
   }
 
-  /** Concussive sticky-bomb detonation fireball, shockwave ring, shrapnel & soot smoke. */
+  /** Concussive sticky-bomb detonation fireball, wide shockwave rings, shrapnel & soot smoke. */
   spawnExplosion(x, y) {
     const isQuasar = this.theme === "quasar";
-    // Dual concussive shockwave rings
+    // Wide dual concussive shockwave rings
     this._allocSlot(
-      x, y, 0, 0, 0, 0.99, 88, 88, 2.35, 0, false, 0, 0.28,
-      1.0, 0.78, 0.42, 0.96, 7, !isQuasar, 0
+      x, y, 0, 0, 0, 0.99, 136, 136, 2.85, 0, false, 0, 0.34,
+      1.0, 0.78, 0.42, 0.98, 7, !isQuasar, 0
     );
     this._allocSlot(
-      x, y, 0, 0, 0, 0.99, 54, 54, 2.85, 0, false, 0, 0.20,
+      x, y, 0, 0, 0, 0.99, 86, 86, 3.35, 0, false, 0, 0.25,
       1.0, 0.96, 0.86, 0.98, 7, !isQuasar, 0
     );
-    // Fiery expanding blast core
-    for (let i = 0; i < 16; i++) {
+    // Wide fiery expanding blast core
+    for (let i = 0; i < 22; i++) {
       const ang = rand(-Math.PI, Math.PI);
-      const spd = rand(40, 220);
-      const isHot = i < 6;
-      const sz = rand(52, 98);
+      const spd = rand(65, 310);
+      const isHot = i < 8;
+      const sz = rand(74, 144);
       this._allocSlot(
-        x + rand(-24, 24), y + rand(-24, 24),
-        Math.cos(ang) * spd, Math.sin(ang) * spd - 40,
-        -45, 0.94, sz, sz, 0.55, rand(0, Math.PI * 2), false, rand(-1.8, 1.8),
-        rand(0.28, 0.62),
+        x + rand(-42, 42), y + rand(-42, 42),
+        Math.cos(ang) * spd, Math.sin(ang) * spd - 48,
+        -50, 0.935, sz, sz, 0.68, rand(0, Math.PI * 2), false, rand(-2.0, 2.0),
+        rand(0.32, 0.70),
         1.0, isHot ? rand(0.76, 0.95) : rand(0.28, 0.52), isHot ? rand(0.24, 0.48) : 0.05,
-        0.95, 0, !isQuasar, 22.0
+        0.96, 0, !isQuasar, 22.0
       );
     }
-    // Radial shrapnel sparks & armor shards
-    for (let i = 0; i < 24; i++) {
+    // Wide radial shrapnel sparks & armor shards
+    for (let i = 0; i < 32; i++) {
       const ang = rand(-Math.PI, Math.PI);
-      const spd = rand(300, 820);
-      this._allocSlot(
-        x + rand(-18, 18), y + rand(-18, 18),
-        Math.cos(ang) * spd, Math.sin(ang) * spd - 60,
-        860, 0.96, rand(20, 40), rand(3.4, 5.8), -0.35, ang, true, 0,
-        rand(0.26, 0.56), 1.0, rand(0.52, 0.86), 0.16, 0.98, 4, !isQuasar, 0
-      );
-    }
-    for (let i = 0; i < 12; i++) {
-      const ang = rand(-Math.PI, Math.PI);
-      const spd = rand(180, 540);
-      const shade = rand(0.38, 0.64);
+      const spd = rand(360, 980);
       this._allocSlot(
         x + rand(-26, 26), y + rand(-26, 26),
-        Math.cos(ang) * spd, Math.sin(ang) * spd - 90,
-        1250, 0.985, rand(12, 24), rand(8, 18), -0.05, rand(0, Math.PI * 2), false, rand(-12, 12),
-        rand(0.55, 1.0), shade * 0.92, shade * 0.97, shade * 1.05, 0.96, 5, false, 0
+        Math.cos(ang) * spd, Math.sin(ang) * spd - 70,
+        860, 0.96, rand(24, 48), rand(3.6, 6.4), -0.35, ang, true, 0,
+        rand(0.28, 0.62), 1.0, rand(0.52, 0.86), 0.16, 0.98, 4, !isQuasar, 0
       );
     }
-    // Thick rising blast smoke plume
-    for (let i = 0; i < 10; i++) {
-      const sz = rand(64, 118);
+    for (let i = 0; i < 16; i++) {
+      const ang = rand(-Math.PI, Math.PI);
+      const spd = rand(220, 660);
+      const shade = rand(0.38, 0.64);
       this._allocSlot(
-        x + rand(-46, 46), y + rand(-36, 36),
-        rand(-65, 65), rand(-145, -62),
-        -24, 0.985, sz, sz, 1.15, rand(0, Math.PI * 2), false, rand(-0.7, 0.7),
-        rand(1.1, 1.85), 0.12, 0.13, 0.15, 0.52, 0, false, 0
+        x + rand(-36, 36), y + rand(-36, 36),
+        Math.cos(ang) * spd, Math.sin(ang) * spd - 105,
+        1250, 0.985, rand(14, 28), rand(9, 20), -0.05, rand(0, Math.PI * 2), false, rand(-12, 12),
+        rand(0.58, 1.1), shade * 0.92, shade * 0.97, shade * 1.05, 0.96, 5, false, 0
       );
     }
+    // Wide thick rising blast smoke plume
+    for (let i = 0; i < 14; i++) {
+      const sz = rand(88, 162);
+      this._allocSlot(
+        x + rand(-68, 68), y + rand(-52, 52),
+        rand(-85, 85), rand(-175, -75),
+        -26, 0.985, sz, sz, 1.25, rand(0, Math.PI * 2), false, rand(-0.7, 0.7),
+        rand(1.15, 2.0), 0.12, 0.13, 0.15, 0.52, 0, false, 0
+      );
+    }
+  }
+
+  /**
+   * Distinct component-specific hit feedback on exposed internal machinery
+   * (keeps internal illustration completely legible while giving crisp physical feedback):
+   *  - `power_core`: high-voltage cyan arc snap + white-hot spark spray + pressurized coolant steam hiss
+   *  - `fuel_tank`:  metallic clang sparks + glossy dark oil splash droplets + brief hydrocarbon mist
+   *  - `generic`:    crisp internal titanium spark ping + mini arc
+   */
+  spawnInternalComponentHit(x, y, kind = "generic", dirX = 1, anchor = null, hasFuel = true) {
+    const isQuasar = this.theme === "quasar";
+    if (kind === "power_core") {
+      // Crisp cyan-white core impact flash ring
+      this._allocSlot(
+        x, y, 0, 0, 0, 0.99, 32, 32, 1.95, 0, false, 0, 0.16,
+        0.48, 0.94, 1.0, 0.92, 7, !isQuasar, 0
+      );
+      // 3 crisp localized high-voltage arc snaps across the engine housing
+      for (let i = 0; i < 3; i++) {
+        const ang = rand(-Math.PI, Math.PI);
+        this._allocSlot(
+          x + rand(-24, 24), y + rand(-20, 20),
+          Math.cos(ang) * rand(18, 48), Math.sin(ang) * rand(18, 48),
+          0, 0.92, rand(34, 68), rand(14, 24), 0.12, ang, false, rand(-2.0, 2.0),
+          rand(0.10, 0.20),
+          i === 0 ? 0.90 : 0.30, i === 0 ? 0.98 : 0.90, 1.0, 0.96, 1, !isQuasar, 48.0
+        );
+      }
+      // 3 pressurized white-grey coolant steam hiss puffs venting from the struck core
+      for (let i = 0; i < 3; i++) {
+        const sz = rand(30, 52);
+        this._allocSlot(
+          x + rand(-16, 16), y + rand(-12, 12),
+          dirX * rand(35, 95) + rand(-35, 35), rand(-135, -68),
+          -18, 0.978, sz, sz * rand(0.88, 1.12), 1.05, rand(0, Math.PI * 2), false, rand(-0.8, 0.8),
+          rand(0.55, 0.95), 0.82, 0.88, 0.94, 0.44, 0, false, 0
+        );
+      }
+      return;
+    }
+
+    if (kind === "fuel_tank") {
+      // Crisp metallic tank-ping shock ring
+      this._allocSlot(
+        x, y, 0, 0, 0, 0.99, 28, 28, 1.75, 0, false, 0, 0.14,
+        1.0, 0.82, 0.48, 0.86, 7, !isQuasar, 0
+      );
+      // Glossy dark oil splash droplets flying out from impact (plus brief cling bead)
+      if (hasFuel) {
+        for (let i = 0; i < 4; i++) {
+          const ang = rand(-Math.PI * 0.90, -0.10);
+          const spd = rand(140, 320);
+          this._spawnFluidBlob(
+            x + rand(-8, 8), y + rand(-8, 8),
+            Math.cos(ang) * spd + dirX * 55, Math.sin(ang) * spd - 30,
+            { radius: rand(14, 20), maxLife: rand(0.52, 0.86), gravity: 840, stretchFactor: 1.05, density: 0.92 }
+          );
+        }
+        if (anchor) {
+          this._spawnFluidBlob(x, y, rand(-10, 10), rand(22, 42), {
+            anchor,
+            offsetLx: rand(-6, 6),
+            offsetLy: 2,
+            clingSec: rand(0.42, 0.78),
+            clingVy: rand(56, 88),
+            radius: rand(16, 20),
+            maxLife: rand(0.85, 1.30),
+            stretchFactor: 0.60,
+            density: 0.90,
+          });
+        }
+      }
+      return;
+    }
+
+    // Generic exposed internal machinery: crisp metallic ping ring + micro-arc
+    this._allocSlot(
+      x, y, 0, 0, 0, 0.99, 26, 26, 1.70, 0, false, 0, 0.13,
+      0.72, 0.90, 1.0, 0.84, 7, !isQuasar, 0
+    );
+    const ang = rand(-Math.PI, Math.PI);
+    this._allocSlot(
+      x + rand(-16, 16), y + rand(-16, 16),
+      Math.cos(ang) * 24, Math.sin(ang) * 24,
+      0, 0.92, rand(26, 48), rand(11, 18), 0.10, ang, false, rand(-1.6, 1.6),
+      rand(0.08, 0.16), 0.36, 0.90, 1.0, 0.92, 1, !isQuasar, 44.0
+    );
   }
 
   /** Massive pressurized cohesive cel-shaded oil blowout dumping remaining fuel on complete tank rupture. */

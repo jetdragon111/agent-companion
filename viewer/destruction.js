@@ -1218,9 +1218,52 @@ export class DestructionController {
 
     if (breachR > 0.5 && !spec.skipIslandPrune) {
       this._pruneFloatingArmorIslands(surf);
+      if (this.dangling?.hasActive()) {
+        this.dangling.pruneDetachedFromParent(surf.layerId, (clx, cly) =>
+          this._isParentPixelVisible(surf.layerId, clx, cly)
+        );
+      }
     }
 
     surf.dirty = true;
+  }
+
+  /**
+   * Check whether a parent layer still has solid visible material (unbreached exterior OR solid internal anatomy)
+   * around `(lx, ly)` so dangling wires detach and drop off if their host hip/socket is blasted completely away.
+   */
+  _isParentPixelVisible(layerId, lx, ly) {
+    const layer = this.engine?.layerMap?.get(layerId);
+    const extMap = layer?.sampleMap;
+    if (!layer || !extMap) return true;
+    const intMap = layer.internalSampleMap || null;
+    const isCutoutMode =
+      !layer.internalTexture &&
+      (layer.id === "brow_l" || layer.id === "brow_r" || Boolean(layer.def?.breachCutout));
+    const sampleAlpha = (sm, x, y) => {
+      if (!sm) return 0;
+      const sx = Math.round((x - (sm.offsetX || 0)) / sm.scale);
+      const sy = Math.round((y - (sm.offsetY || 0)) / sm.scale);
+      if (sx < 0 || sx >= sm.width || sy < 0 || sy >= sm.height) return 0;
+      return sm.channels === 1 ? sm.data[sy * sm.width + sx] : sm.data[(sy * sm.width + sx) * 2];
+    };
+    const offsets = [
+      [0, 0],
+      [-14, 0],
+      [14, 0],
+      [0, -14],
+      [0, 14],
+    ];
+    for (let i = 0; i < offsets.length; i++) {
+      const px = lx + offsets[i][0];
+      const py = ly + offsets[i][1];
+      if (sampleAlpha(extMap, px, py) < 32) continue;
+      const br = this._sampleBreachAt(layerId, px, py);
+      if (br < EXT_BREACH_CAP * 0.68) return true;
+      if (!isCutoutMode && intMap && sampleAlpha(intMap, px, py) >= 28) return true;
+      if (!isCutoutMode && !intMap) return true;
+    }
+    return false;
   }
 
   /**
@@ -1839,14 +1882,24 @@ export class DestructionController {
     const target = this._resolveTargetLayer(hit);
     if (!target || this.debris.isSevered(target.layerId)) return null;
 
-    // Entering active combat immediately switches guard from calm rest to crisp combat alertness
+    // Entering active combat immediately switches guard from calm rest to crisp combat alertness.
+    // Only engage preemptive guard when the struck point is inside the vital guard threat zone
+    // (prevents clicking an outer idle arm or leg from briefly flickering `idle -> guard -> idle`!).
     this._combatAlertTimer = COMBAT_ALERT_SEC;
     if (this.hasWorkingVision()) {
       const atkPt = this.engine.transformLayerPoint(target.layerId, target.lx, target.ly);
       const atkBodyPt = this._worldToBodyLocal(atkPt.x, atkPt.y);
-      this._lastSeenThreatX = atkBodyPt.x;
-      this._lastSeenThreatY = atkBodyPt.y;
-      this._preemptiveHoldTimer = Math.max(this._preemptiveHoldTimer, PREEMPTIVE_HOLD_SEC);
+      const W = this.engine?.canvasWidth || 1752;
+      const H = this.engine?.canvasHeight || 2336;
+      const atkNormX = clamp(atkBodyPt.x / W, 0, 1);
+      const atkNormY = clamp(atkBodyPt.y / H, 0, 1);
+      const inVitalThreatZone =
+        atkNormX >= 0.22 && atkNormX <= 0.78 && atkNormY >= 0.06 && atkNormY <= 0.60;
+      if (inVitalThreatZone) {
+        this._lastSeenThreatX = atkBodyPt.x;
+        this._lastSeenThreatY = atkBodyPt.y;
+        this._preemptiveHoldTimer = Math.max(this._preemptiveHoldTimer, PREEMPTIVE_HOLD_SEC);
+      }
     }
 
     // Physical guard detection: ONLY true when the attack ACTUALLY hit a raised guarding arm's pixels!
@@ -1983,6 +2036,7 @@ export class DestructionController {
     let newlyOilRupture = false;
     let triggeredShortCircuit = false;
     let hitSpecificInternal = false;
+    let internalHitKind = null;
 
     const exposedMult = isInternalHit || didBreach ? 1.0 : dmgType.dentedShockTransfer;
     const compDmg = isInternalHit || didBreach
@@ -2046,6 +2100,7 @@ export class DestructionController {
     if (target.layerId === "torso_base" && pointInRectPad(target.lx, target.ly, this._componentRects.power_core, 18)) {
       if (isInternalHit || didBreach || toolDef.damageType === "shock") {
         hitSpecificInternal = isInternalHit;
+        if (isInternalHit) internalHitKind = "power_core";
         const core = this.components.power_core;
         const coreAmt = isInternalHit
           ? compDmg * 0.90
@@ -2097,6 +2152,7 @@ export class DestructionController {
     if (target.layerId === "torso_base" && pointInRectPad(target.lx, target.ly, this._componentRects.fuel_tank, 18)) {
       if (isInternalHit || didBreach) {
         hitSpecificInternal = isInternalHit;
+        if (isInternalHit) internalHitKind = "fuel_tank";
         const tank = this.components.fuel_tank;
         const tankAmt = isInternalHit ? compDmg * 1.05 : compDmg * 0.35;
         tank.hp = clamp(tank.hp - tankAmt, 0, 1);
@@ -2362,6 +2418,16 @@ export class DestructionController {
           dirX,
         });
       }
+      if ((isInternalHit || internalHitKind) && !isDragStep && typeof vfx.spawnInternalComponentHit === "function") {
+        vfx.spawnInternalComponentHit(
+          worldPt.x,
+          worldPt.y,
+          internalHitKind || "generic",
+          dirX,
+          { layerId: target.layerId, lx: target.lx, ly: target.ly },
+          this.components.fuel_tank.fuel > 0.02
+        );
+      }
     }
 
     // 11) Layered procedural SFX
@@ -2378,8 +2444,9 @@ export class DestructionController {
       this.onSfx("dmg_fault", {});
     }
 
-    if (this.dangling?.hasActive() && !isDragStep) {
-      this.dangling.impulseAll(dirX * (toolDef.damageType === "explosive" ? 3.0 : 1.55));
+    // Only concussive explosions jolt dangling wires directly; normal weapon hits never make wires flinch like arms
+    if (this.dangling?.hasActive() && !isDragStep && toolDef.damageType === "explosive") {
+      this.dangling.impulseAll(dirX * 2.2);
     }
 
     // 12) Physical recoil & tactile expression in rig.js
@@ -2699,7 +2766,7 @@ export class DestructionController {
       isDragStep: false,
     });
 
-    // Radial blast splash onto adjacent non-severed parts (scorch + heat)
+    // Wide radial blast splash onto adjacent non-severed parts (breach + cracks + scorch + heat)
     const neighbors = PART_ADJACENCY[item.partId] || [];
     for (let i = 0; i < neighbors.length; i++) {
       const nid = neighbors[i];
@@ -2710,23 +2777,28 @@ export class DestructionController {
       const nlx = inv[0] * item.x + inv[3] * item.y + inv[6];
       const nly = inv[1] * item.x + inv[4] * item.y + inv[7];
       const bb = nLayer.activeBbox || nLayer.def?.bbox;
-      if (bb && distToRect(nlx, nly, bb) <= 180) {
+      const dRect = bb ? distToRect(nlx, nly, bb) : Infinity;
+      if (dRect <= 310) {
+        const prox = clamp(1.0 - dRect / 310, 0.25, 1.0);
         const nSurf = this._ensureSurface(nid);
         if (nSurf) {
           this._stampSurface(nSurf, nlx, nly, {
-            breachRadiusPx: 0,
-            crackRadiusPx: 68,
-            crackRays: 4,
-            crackStrength: 0.62,
-            scorchRadiusPx: 112,
-            scorchStrength: 0.65,
-            heatRadiusPx: 52,
-            heatStrength: 0.68,
+            breachRadiusPx: dRect <= 170 ? Math.round(74 * prox) : 0,
+            breachStrength: dRect <= 170 ? 1.0 : 0,
+            internalRadiusPx: dRect <= 170 ? Math.round(78 * prox) : 0,
+            internalDamageDelta: dRect <= 170 ? 0.34 * prox : 0,
+            crackRadiusPx: Math.round(135 * prox),
+            crackRays: 6,
+            crackStrength: 0.78 * prox,
+            scorchRadiusPx: Math.round(195 * prox),
+            scorchStrength: 0.76 * prox,
+            heatRadiusPx: Math.round(92 * prox),
+            heatStrength: 0.82 * prox,
             heatRing: false,
             seed: ++this._stampSeq,
           });
         }
-        this.status.addPartHeat(nid, 28, { lx: nlx, ly: nly });
+        this.status.addPartHeat(nid, Math.round(44 * prox), { lx: nlx, ly: nly });
       }
     }
 
