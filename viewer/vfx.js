@@ -12,9 +12,102 @@
  *   3 = Holographic data bar / scanline tick (used for `working`)
  *   4 = Tiny tapered flying spark fleck / hot ember
  *   5 = Sharp polygonal metallic armor shard / chip (destruction impact)
- *   6 = Glossy dark oil droplet (breach leak)
+ *   6 = Unified cel-shaded 2D metaball fluid (oil/fuel leaks, surface rivulets, pressurized jets)
  *   7 = Crisp expanding kinetic impact shockwave ring (hammer / railgun)
  */
+
+const FLUID_FIELD_FRAG_SRC = `#version 300 es
+precision highp float;
+
+in vec2  vLocal;
+in vec4  vColor;
+in float vShape;
+in float vSeed;
+
+out vec4 outColor;
+
+void main() {
+  float r2 = dot(vLocal, vLocal);
+  if (r2 >= 1.0) discard;
+  // Smooth C1 Wyvill metaball kernel: adjacent fluid blobs merge into cohesive streams & hanging beads
+  float k = 1.0 - r2;
+  float field = k * k * vColor.a;
+  outColor = vec4(field, field * vColor.r, 0.0, field);
+}
+`;
+
+const FLUID_COMP_VERT_SRC = `#version 300 es
+precision highp float;
+const vec2 POS[6] = vec2[6](
+  vec2(-1.0, -1.0), vec2( 1.0, -1.0), vec2(-1.0,  1.0),
+  vec2( 1.0, -1.0), vec2( 1.0,  1.0), vec2(-1.0,  1.0)
+);
+out vec2 vUv;
+void main() {
+  vec2 p = POS[gl_VertexID];
+  vUv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}
+`;
+
+const FLUID_COMP_FRAG_SRC = `#version 300 es
+precision highp float;
+
+in vec2 vUv;
+uniform sampler2D uFluidTex;
+uniform vec2 uTexelSize;
+
+out vec4 outColor;
+
+void main() {
+  vec4 c = texture(uFluidTex, vUv);
+  float f = c.r;
+  if (f < 0.30) discard;
+
+  // Smooth bilinear 4-tap gradient -> authentic 2.5D curved liquid normal
+  float fL = texture(uFluidTex, vUv - vec2(uTexelSize.x, 0.0)).r;
+  float fR = texture(uFluidTex, vUv + vec2(uTexelSize.x, 0.0)).r;
+  float fD = texture(uFluidTex, vUv - vec2(0.0, uTexelSize.y)).r;
+  float fU = texture(uFluidTex, vUv + vec2(0.0, uTexelSize.y)).r;
+  vec2 grad = vec2(fR - fL, fU - fD);
+
+  // Crisp cel-shaded silhouette + bold anime black ink outline matching Mecha-Shark lineart
+  float alpha = smoothstep(0.30, 0.39, f);
+  float inkEdge = 1.0 - smoothstep(0.39, 0.56, f);
+
+  // 2.5D dome surface normal (vUv.y = 1 is top of viewport)
+  vec3 N = normalize(vec3(-grad.x * 5.2, -grad.y * 5.2, 0.85));
+  vec3 L = normalize(vec3(-0.48, 0.68, 0.55));
+  vec3 V = vec3(0.0, 0.0, 1.0);
+  vec3 H = normalize(L + V);
+  float ndoth = max(0.0, dot(N, H));
+
+  // Rich industrial hydraulic oil / crude fuel palette (warm dark amber rim -> deep petroleum core)
+  float thickness = clamp((f - 0.36) * 0.95, 0.0, 1.0);
+  vec3 thinOil = vec3(0.19, 0.145, 0.11);
+  vec3 deepOil = vec3(0.068, 0.078, 0.098);
+  vec3 baseCol = mix(thinOil, deepOil, smoothstep(0.0, 0.65, thickness));
+
+  // Subtle petrol iridescent sheen along grazing curve
+  float sheenBand = smoothstep(0.42, 0.72, ndoth) * (1.0 - smoothstep(0.76, 0.92, ndoth));
+  vec3 iridescence = vec3(0.18, 0.34, 0.44) * 0.55 +
+                     vec3(0.28, 0.20, 0.32) * (0.5 + 0.5 * sin(f * 11.0 + vUv.x * 24.0));
+  baseCol += iridescence * sheenBand * 0.42;
+
+  // Crisp cel-shaded top-left wet specular crescent
+  float celSpec = smoothstep(0.79, 0.88, ndoth);
+  baseCol = mix(baseCol, vec3(0.78, 0.85, 0.93), celSpec * 0.84);
+
+  // Soft opposite rim bounce so dark oil stays clearly legible over charcoal synthetic muscle
+  float bounce = smoothstep(0.22, 0.62, max(0.0, dot(N, normalize(vec3(0.55, -0.58, 0.40)))));
+  baseCol += vec3(0.14, 0.18, 0.24) * bounce * 0.40;
+
+  vec3 inkCol = vec3(0.025, 0.028, 0.036);
+  vec3 finalRgb = mix(baseCol, inkCol, inkEdge * 0.92);
+  float finalAlpha = alpha * mix(0.86, 0.96, smoothstep(0.38, 0.72, f));
+  outColor = vec4(finalRgb, finalAlpha);
+}
+`;
 
 const VFX_VERT_SRC = `#version 300 es
 precision highp float;
@@ -156,6 +249,7 @@ void main() {
 `;
 
 const MAX_PARTICLES = 420;
+const MAX_FLUID_BLOBS = 180;
 const INSTANCE_FLOATS = 10; // x, y, sx, sy, angle, r, g, b, a, shape
 
 const DEFAULT_VFX_CONFIG = Object.freeze({
@@ -206,6 +300,14 @@ export class WebGL2ParticleVFX {
     this._evictIdx = 0;
     this._auraOut = [0, 0];
     this._addScratch = new Float32Array(MAX_PARTICLES * INSTANCE_FLOATS);
+    this._fluidScratch = new Float32Array(MAX_FLUID_BLOBS * INSTANCE_FLOATS);
+    this._fluidTime = 0;
+    this._fluidIdleFrames = 0;
+    this._fluidFbo = null;
+    this._fluidTex = null;
+    this._fluidW = 0;
+    this._fluidH = 0;
+    this._resolveLayerPoint = null;
     this.canvasWidth = 1752;
     this.canvasHeight = 2336;
     this.theme = "shark";
@@ -237,6 +339,72 @@ export class WebGL2ParticleVFX {
     for (const k of Object.keys(this.emitAccum)) {
       this.emitAccum[k] = 0;
     }
+    this.disposeFluidFbo();
+  }
+
+  setLayerPointResolver(fn) {
+    this._resolveLayerPoint = typeof fn === "function" ? fn : null;
+  }
+
+  clearFluid() {
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      if (this.particles[i].shape === 6) {
+        const p = this.particles[i];
+        const lastIdx = this.particles.length - 1;
+        if (i !== lastIdx) this.particles[i] = this.particles[lastIdx];
+        this.particles.pop();
+        if (this._pool.length < MAX_PARTICLES) this._pool.push(p);
+      }
+    }
+    this.disposeFluidFbo();
+  }
+
+  disposeFluidFbo() {
+    const gl = this.gl;
+    if (!gl) return;
+    if (this._fluidTex) { gl.deleteTexture(this._fluidTex); this._fluidTex = null; }
+    if (this._fluidFbo) { gl.deleteFramebuffer(this._fluidFbo); this._fluidFbo = null; }
+    this._fluidW = 0;
+    this._fluidH = 0;
+    this._fluidIdleFrames = 0;
+  }
+
+  _ensureFluidFbo() {
+    const gl = this.gl;
+    if (!gl) return false;
+    const vpW = Math.max(1, gl.drawingBufferWidth || gl.canvas?.width || 640);
+    const vpH = Math.max(1, gl.drawingBufferHeight || gl.canvas?.height || 640);
+    // 1/4 viewport resolution (clamped 140..384): ultra-smooth bilinear metaballs in < 0.6 MB VRAM
+    const fw = Math.max(140, Math.min(384, Math.round(vpW / 4)));
+    const fh = Math.max(140, Math.min(384, Math.round(vpH / 4)));
+    if (this._fluidFbo && this._fluidTex && this._fluidW === fw && this._fluidH === fh) {
+      return true;
+    }
+    this.disposeFluidFbo();
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, fw, fh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (!ok) {
+      gl.deleteTexture(tex);
+      gl.deleteFramebuffer(fbo);
+      return false;
+    }
+    this._fluidTex = tex;
+    this._fluidFbo = fbo;
+    this._fluidW = fw;
+    this._fluidH = fh;
+    return true;
   }
 
   _rebuildVentCaches() {
@@ -328,15 +496,50 @@ export class WebGL2ParticleVFX {
     bindInst("aShape", 1, 9);
 
     gl.bindVertexArray(null);
+
+    // Unified 2D Metaball Fluid shaders (reuses `vao` & `instanceVbo` for field accumulation)
+    const fvs = this._compile(gl.VERTEX_SHADER, VFX_VERT_SRC);
+    const ffs = this._compile(gl.FRAGMENT_SHADER, FLUID_FIELD_FRAG_SRC);
+    const fProg = gl.createProgram();
+    gl.attachShader(fProg, fvs);
+    gl.attachShader(fProg, ffs);
+    gl.linkProgram(fProg);
+    if (!gl.getProgramParameter(fProg, gl.LINK_STATUS)) {
+      throw new Error(`Fluid field program link error: ${gl.getProgramInfoLog(fProg)}`);
+    }
+    gl.deleteShader(fvs);
+    gl.deleteShader(ffs);
+    this.fluidFieldProgram = fProg;
+    this.uFluidViewProj = gl.getUniformLocation(fProg, "uViewProj");
+
+    const cvs = this._compile(gl.VERTEX_SHADER, FLUID_COMP_VERT_SRC);
+    const cfs = this._compile(gl.FRAGMENT_SHADER, FLUID_COMP_FRAG_SRC);
+    const cProg = gl.createProgram();
+    gl.attachShader(cProg, cvs);
+    gl.attachShader(cProg, cfs);
+    gl.linkProgram(cProg);
+    if (!gl.getProgramParameter(cProg, gl.LINK_STATUS)) {
+      throw new Error(`Fluid composite program link error: ${gl.getProgramInfoLog(cProg)}`);
+    }
+    gl.deleteShader(cvs);
+    gl.deleteShader(cfs);
+    this.fluidCompProgram = cProg;
+    this.uFluidTex = gl.getUniformLocation(cProg, "uFluidTex");
+    this.uFluidTexelSize = gl.getUniformLocation(cProg, "uTexelSize");
+    this.fluidCompVao = gl.createVertexArray();
   }
 
   dispose() {
     const gl = this.gl;
     if (!gl) return;
+    this.disposeFluidFbo();
     if (this.quadVbo) { gl.deleteBuffer(this.quadVbo); this.quadVbo = null; }
     if (this.instanceVbo) { gl.deleteBuffer(this.instanceVbo); this.instanceVbo = null; }
     if (this.vao) { gl.deleteVertexArray(this.vao); this.vao = null; }
+    if (this.fluidCompVao) { gl.deleteVertexArray(this.fluidCompVao); this.fluidCompVao = null; }
     if (this.program) { gl.deleteProgram(this.program); this.program = null; }
+    if (this.fluidFieldProgram) { gl.deleteProgram(this.fluidFieldProgram); this.fluidFieldProgram = null; }
+    if (this.fluidCompProgram) { gl.deleteProgram(this.fluidCompProgram); this.fluidCompProgram = null; }
     this.clear();
   }
 
@@ -378,9 +581,52 @@ export class WebGL2ParticleVFX {
     slot.shape = shape;
     slot.additive = additive;
     slot.twinkle = twinkle;
+    slot.clingLayerId = null;
+    slot.clingLx = 0;
+    slot.clingLy = 0;
+    slot.clingTime = 0;
+    slot.clingVy = 0;
+    slot.clingWobble = 0;
+    slot.stretchFactor = 0;
     if (append) {
       this.particles.push(slot);
     }
+    return slot;
+  }
+
+  /**
+   * Unified 2D cel-shaded metaball fluid blob spawner (shared by belly fuel leaks, ruptures,
+   * limb hydraulic drips, and severed joint sprays). Supports optional armor-clinging rivulets
+   * that slowly trickle down a moving layer before pinching off into gravity freefall.
+   */
+  _spawnFluidBlob(x, y, vx, vy, opts = {}) {
+    const radius = opts.radius ?? rand(17, 25);
+    const maxLife = opts.maxLife ?? rand(0.95, 1.55);
+    const gravity = opts.gravity ?? 780;
+    const drag = opts.drag ?? 0.992;
+    const density = opts.density ?? 0.92;
+    const isSurface = Boolean(opts.anchor && opts.clingSec > 0);
+    const slot = this._allocSlot(
+      x, y, vx, vy,
+      gravity, drag, radius, radius * (opts.aspect ?? 0.92),
+      opts.grow ?? -0.18,
+      isSurface ? Math.PI * 0.5 : Math.atan2(vy, vx),
+      opts.orientToVel ?? true,
+      0,
+      maxLife,
+      isSurface ? 1.0 : 0.4, 0.0, 0.0, density,
+      6, false, 0
+    );
+    slot.stretchFactor = opts.stretchFactor ?? 0.85;
+    if (isSurface && opts.anchor) {
+      slot.clingLayerId = opts.anchor.layerId;
+      slot.clingLx = opts.anchor.lx + (opts.offsetLx ?? 0);
+      slot.clingLy = opts.anchor.ly + (opts.offsetLy ?? 0);
+      slot.clingTime = opts.clingSec;
+      slot.clingVy = opts.clingVy ?? rand(68, 118);
+      slot.clingWobble = rand(0, Math.PI * 2);
+    }
+    return slot;
   }
 
   /** Burst celebratory sparkles on `done` entry (organic full-body aura, NO ring particles). */
@@ -583,8 +829,8 @@ export class WebGL2ParticleVFX {
     }
   }
 
-  /** Dramatic metallic shear burst + oil spray when a peripheral limb/part is severed. */
-  spawnSeveranceBurst(x, y, dirX = 1) {
+  /** Dramatic metallic shear burst + cohesive hydraulic spray ribbons when a limb/part is severed. */
+  spawnSeveranceBurst(x, y, dirX = 1, anchor = null) {
     const isQuasar = this.theme === "quasar";
     // Expanding shear flash ring
     this._allocSlot(
@@ -614,17 +860,33 @@ export class WebGL2ParticleVFX {
         rand(0.55, 1.05), shade * 0.92, shade * 0.97, shade * 1.06, 0.96, 5, false, 0
       );
     }
-    // Hydraulic fluid spray from torn joint hoses
-    for (let i = 0; i < 14; i++) {
-      const ang = rand(-Math.PI * 0.85, Math.PI * 0.15);
-      const spd = rand(120, 380);
-      const sz = rand(8, 15);
-      this._allocSlot(
-        x + rand(-18, 18), y + rand(-18, 18),
-        Math.cos(ang) * spd + dirX * 70, Math.sin(ang) * spd - 30,
-        780, 0.99, sz * 0.72, sz * 1.2, -0.03, 0, false, 0,
-        rand(0.65, 1.25), 0.06, 0.07, 0.09, 0.92, 6, false, 0
-      );
+    // 2 cohesive hydraulic spray jets (fusing into stretched ribbons in the metaball pass) + socket runoff
+    const baseDir = dirX >= 0 ? -0.45 : -Math.PI + 0.45;
+    for (let j = 0; j < 2; j++) {
+      const jetAng = baseDir + (j === 0 ? -0.22 : 0.26) + rand(-0.10, 0.10);
+      for (let k = 0; k < 5; k++) {
+        const u = k / 4;
+        const spd = 165 + u * 235 + rand(-18, 18);
+        this._spawnFluidBlob(
+          x + Math.cos(jetAng) * k * 5, y + Math.sin(jetAng) * k * 5,
+          Math.cos(jetAng) * spd, Math.sin(jetAng) * spd - 35,
+          { radius: 22 - u * 4, maxLife: 0.78 + u * 0.35, gravity: 840, stretchFactor: 1.15 }
+        );
+      }
+    }
+    if (anchor) {
+      for (let s = 0; s < 3; s++) {
+        this._spawnFluidBlob(x, y, rand(-15, 15), rand(25, 55), {
+          anchor,
+          offsetLx: rand(-12, 12),
+          offsetLy: s * 10,
+          clingSec: 0.55 + s * 0.25,
+          clingVy: rand(55, 95),
+          radius: rand(19, 24),
+          maxLife: rand(1.15, 1.75),
+          stretchFactor: 0.55,
+        });
+      }
     }
   }
 
@@ -689,34 +951,75 @@ export class WebGL2ParticleVFX {
     }
   }
 
-  /** Pressurized dark glossy oil gush burst when the belly fuel tank ruptures. */
-  spawnOilRupture(x, y) {
-    for (let i = 0; i < 38; i++) {
-      const ang = rand(-Math.PI * 0.92, -Math.PI * 0.08);
-      const spd = rand(130, 520);
-      const sz = rand(10, 20);
-      this._allocSlot(
-        x + rand(-34, 34), y + rand(-22, 22),
-        Math.cos(ang) * spd, Math.sin(ang) * spd - 45,
-        840, 0.990, sz * 0.72, sz * 1.24, -0.04, 0, false, 0,
-        rand(0.85, 1.55), 0.05, 0.06, 0.08, 0.96, 6, false, 0
-      );
+  /** Pressurized cohesive cel-shaded oil jet burst + heavy armor runoff when the belly fuel tank ruptures. */
+  spawnOilRupture(x, y, anchor = null) {
+    // 4 coherent pressurized liquid ribbons arcing outward and breaking cleanly into drops
+    const jetAngles = [-2.42, -1.85, -1.25, -0.68];
+    for (let j = 0; j < jetAngles.length; j++) {
+      const ang = jetAngles[j] + rand(-0.14, 0.14);
+      for (let k = 0; k < 5; k++) {
+        const u = k / 4;
+        const spd = 150 + u * 310 + rand(-18, 18);
+        this._spawnFluidBlob(
+          x + Math.cos(ang) * (8 + k * 6), y + Math.sin(ang) * (8 + k * 6),
+          Math.cos(ang) * spd, Math.sin(ang) * spd - 40,
+          { radius: 26 - u * 6, maxLife: 0.90 + u * 0.45, gravity: 860, stretchFactor: 1.25, density: 0.95 }
+        );
+      }
+    }
+    // Heavy viscous cascade clinging down the abs armor
+    for (let s = 0; s < 6; s++) {
+      this._spawnFluidBlob(x + rand(-28, 28), y + rand(-8, 16), rand(-25, 25), rand(35, 75), {
+        anchor,
+        offsetLx: rand(-28, 28),
+        offsetLy: rand(-6, 18),
+        clingSec: rand(0.75, 1.55),
+        clingVy: rand(85, 145),
+        radius: rand(22, 29),
+        maxLife: rand(1.35, 2.05),
+        stretchFactor: 0.65,
+        density: 0.95,
+      });
     }
   }
 
-  /** High-volume dark fuel gush/drip stream specifically for the breached belly fuel tank. */
-  spawnFuelLeak(x, y, intensity = 1.0, ruptured = false) {
-    const count = ruptured ? 4 : intensity > 1.15 ? 3 : 2;
-    for (let i = 0; i < count; i++) {
-      const sz = rand(ruptured ? 10.5 : 9.0, ruptured ? 18.5 : 15.5);
-      const spreadX = ruptured ? rand(-95, 95) : rand(-54, 54);
-      const initVy = ruptured ? rand(-70, 50) : rand(-12, 65);
-      this._allocSlot(
-        x + rand(-22, 22), y + rand(-10, 14),
-        spreadX, initVy,
-        740, 0.992, sz * 0.72, sz * 1.26, -0.03, 0, false, 0,
-        rand(0.75, 1.35), 0.055, 0.065, 0.085, 0.94, 6, false, 0
-      );
+  /** Cohesive pressurized oil trickle + armor-clinging wet rivulet for the breached belly fuel tank. */
+  spawnFuelLeak(x, y, intensity = 1.0, ruptured = false, anchor = null) {
+    const t = this._fluidTime;
+    // 1) Armor-clinging rivulet pooling at breach and trickling down the abdomen before dripping off
+    this._spawnFluidBlob(x + rand(-10, 10), y + rand(-4, 6), rand(-14, 14), rand(30, 55), {
+      anchor,
+      offsetLx: Math.sin(t * 2.1) * 10 + rand(-5, 5),
+      offsetLy: rand(-3, 5),
+      clingSec: ruptured ? rand(0.65, 1.15) : rand(0.80, 1.40),
+      clingVy: ruptured ? rand(92, 138) : rand(66, 108),
+      radius: ruptured ? rand(22, 28) : rand(19, 25),
+      maxLife: ruptured ? rand(1.30, 1.85) : rand(1.35, 1.95),
+      stretchFactor: 0.65,
+      density: 0.94,
+    });
+
+    // 2) Coherent curving pressurized jet stream (slowly swaying nozzle angle so blobs fuse into a stream!)
+    const sway = Math.sin(t * 3.4) * 32 + Math.cos(t * 1.9) * 18;
+    const jetVx = sway + rand(-14, 14);
+    const jetVy = ruptured ? rand(-26, 20) : rand(12, 48);
+    this._spawnFluidBlob(x + rand(-6, 6), y + rand(-4, 4), jetVx, jetVy, {
+      radius: ruptured ? rand(21, 27) : rand(17, 23),
+      maxLife: ruptured ? rand(0.95, 1.35) : rand(0.85, 1.20),
+      gravity: 780,
+      stretchFactor: 1.10,
+      density: 0.92,
+    });
+
+    // Secondary opposing jet arc when tank is ruptured or heavily damaged
+    if (ruptured || intensity > 1.2) {
+      this._spawnFluidBlob(x + rand(-10, 10), y + rand(-4, 6), -sway * 0.85 + rand(-18, 18), rand(-10, 38), {
+        radius: rand(18, 24),
+        maxLife: rand(0.82, 1.22),
+        gravity: 810,
+        stretchFactor: 1.15,
+        density: 0.88,
+      });
     }
   }
 
@@ -915,17 +1218,35 @@ export class WebGL2ParticleVFX {
     }
   }
 
-  /** Continuous subtle spark, smoke wisp, or dark oil drip anchored to a breached armor opening. */
-  spawnBreachLeak(x, y, kind = "spark", intensity = 1.0) {
+  /** Continuous subtle spark, smoke wisp, or unified metaball hydraulic oil drip anchored to a breach/socket. */
+  spawnBreachLeak(x, y, kind = "spark", intensity = 1.0, anchor = null) {
     const isQuasar = this.theme === "quasar";
     if (kind === "oil") {
-      const sz = rand(7, 12);
-      this._allocSlot(
-        x + rand(-14, 14), y + rand(-6, 10),
-        rand(-18, 18), rand(15, 55),
-        680, 0.992, sz * 0.72, sz * 1.15, -0.05, 0, false, 0,
-        rand(0.65, 1.15), 0.08, 0.09, 0.12, 0.88, 6, false, 0
-      );
+      // Unified glossy cel-shaded hydraulic bead: clings & creeps down the plate before pinching off into freefall
+      const sc = Math.max(0.7, Math.min(1.25, intensity));
+      this._spawnFluidBlob(x + rand(-6, 6), y + rand(-3, 5), rand(-12, 12), rand(22, 46), {
+        anchor,
+        offsetLx: rand(-5, 5),
+        offsetLy: rand(-2, 4),
+        clingSec: rand(0.55, 1.05),
+        clingVy: rand(52, 90),
+        radius: rand(16.5, 22.0) * sc,
+        maxLife: rand(1.15, 1.75),
+        stretchFactor: 0.75,
+        density: 0.92,
+      });
+      // Trailing neck blob merges with lead bead at the puncture for natural viscous pinch-off
+      this._spawnFluidBlob(x + rand(-4, 4), y - 2, rand(-8, 8), rand(14, 28), {
+        anchor,
+        offsetLx: rand(-3, 3),
+        offsetLy: -3,
+        clingSec: rand(0.32, 0.62),
+        clingVy: rand(34, 62),
+        radius: rand(13.5, 17.5) * sc,
+        maxLife: rand(0.62, 0.98),
+        stretchFactor: 0.55,
+        density: 0.85,
+      });
       return;
     }
     if (kind === "smoke") {
@@ -1269,7 +1590,8 @@ export class WebGL2ParticleVFX {
       this.emitAccum.wait = 0;
     }
 
-    // 5. Integrate active particles (O(1) swap-and-pop expiry)
+    // 5. Integrate active particles (O(1) swap-and-pop expiry + armor-clinging fluid rivulets)
+    this._fluidTime += safeDt;
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life += safeDt;
@@ -1279,6 +1601,28 @@ export class WebGL2ParticleVFX {
         this.particles.pop();
         if (this._pool.length < MAX_PARTICLES) this._pool.push(p);
         continue;
+      }
+      if (p.clingLayerId && p.clingTime > 0 && this._resolveLayerPoint) {
+        p.clingTime -= safeDt;
+        p.clingLy += p.clingVy * safeDt;
+        p.clingLx += Math.sin(p.life * 5.8 + p.clingWobble) * 14.0 * safeDt;
+        const pt = this._resolveLayerPoint(p.clingLayerId, p.clingLx, p.clingLy);
+        if (pt) {
+          if (safeDt > 1e-4) {
+            p.vx = (pt.x - p.x) / safeDt;
+            p.vy = (pt.y - p.y) / safeDt;
+          }
+          p.x = pt.x;
+          p.y = pt.y;
+          p.angle = Math.PI * 0.5;
+          if (p.clingTime <= 0) {
+            p.clingLayerId = null;
+            p.vx = Math.max(-95, Math.min(95, p.vx * 0.45));
+            p.vy = Math.max(48, Math.min(220, p.vy));
+          }
+          continue;
+        }
+        p.clingLayerId = null;
       }
       p.vy += p.gravity * safeDt;
       const damp = Math.exp(p.logDrag * safeDt);
@@ -1297,25 +1641,58 @@ export class WebGL2ParticleVFX {
   render(viewProj, ordnanceVisuals = null) {
     const n = this.particles.length;
     const oCount = ordnanceVisuals ? ordnanceVisuals.length : 0;
-    if ((n === 0 && oCount === 0) || !this.program) return;
+    if ((n === 0 && oCount === 0) || !this.program) {
+      if (this._fluidFbo && ++this._fluidIdleFrames > 180) {
+        this.disposeFluidFbo();
+      }
+      return;
+    }
 
     const nonAddBuf = this.instanceData;
     const addBuf = this._addScratch;
+    const fluidBuf = this._fluidScratch;
     let nonAddCount = 0;
     let addCount = 0;
+    let fluidCount = 0;
 
-    // Single pass partitioning into standard-alpha & additive scratch buffers (zero subarray/view allocs)
+    // Single pass partitioning into standard-alpha, unified metaball fluid, & additive scratch buffers
     for (let i = 0; i < n; i++) {
       const p = this.particles[i];
       const t = p.life / p.maxLife;
-      const fadeIn = Math.min(1.0, t / 0.16);
-      const fadeOut = 1.0 - Math.pow(Math.max(0, (t - 0.35) / 0.65), 1.6);
+      const fadeIn = Math.min(1.0, t / 0.14);
+      const fadeOut = 1.0 - Math.pow(Math.max(0, (t - 0.40) / 0.60), 1.6);
       const twinkle = p.twinkle ? 0.72 + 0.28 * Math.sin(p.life * p.twinkle) : 1.0;
       const alpha = p.a * fadeIn * fadeOut * twinkle;
       if (alpha <= 0.004) continue;
 
-      const scale = Math.max(0.15, 1.0 + p.grow * t);
-      if (p.additive) {
+      const scale = Math.max(0.18, 1.0 + p.grow * t);
+      if (p.shape === 6) {
+        if (fluidCount >= MAX_FLUID_BLOBS) continue;
+        const base = fluidCount * INSTANCE_FLOATS;
+        let sx = p.sizeX * scale;
+        let sy = p.sizeY * scale;
+        if (!p.clingLayerId && p.stretchFactor > 0) {
+          const spd = Math.hypot(p.vx, p.vy);
+          const stretch = Math.min(1.35, spd / 420) * p.stretchFactor;
+          sx *= 1.0 + stretch;
+          sy /= 1.0 + stretch * 0.26;
+        } else if (p.clingLayerId) {
+          // Slightly elongated vertical teardrop rivulet while clinging to armor
+          sx *= 1.22;
+          sy *= 0.82;
+        }
+        fluidBuf[base + 0] = p.x;
+        fluidBuf[base + 1] = p.y;
+        fluidBuf[base + 2] = sx;
+        fluidBuf[base + 3] = sy;
+        fluidBuf[base + 4] = p.angle;
+        fluidBuf[base + 5] = p.r;
+        fluidBuf[base + 6] = p.g;
+        fluidBuf[base + 7] = p.b;
+        fluidBuf[base + 8] = alpha;
+        fluidBuf[base + 9] = 6;
+        fluidCount++;
+      } else if (p.additive) {
         if (addCount >= MAX_PARTICLES) continue;
         const base = addCount * INSTANCE_FLOATS;
         addBuf[base + 0] = p.x;
@@ -1403,21 +1780,63 @@ export class WebGL2ParticleVFX {
       }
     }
 
-    if (nonAddCount === 0 && addCount === 0) return;
+    if (nonAddCount === 0 && fluidCount === 0 && addCount === 0) {
+      if (this._fluidFbo && ++this._fluidIdleFrames > 180) {
+        this.disposeFluidFbo();
+      }
+      return;
+    }
 
     const gl = this.gl;
-    gl.useProgram(this.program);
-    gl.uniformMatrix3fv(this.uViewProj, false, viewProj);
-    gl.bindVertexArray(this.vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
-
     if (nonAddCount > 0) {
+      gl.useProgram(this.program);
+      gl.uniformMatrix3fv(this.uViewProj, false, viewProj);
+      gl.bindVertexArray(this.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, nonAddBuf, 0, nonAddCount * INSTANCE_FLOATS);
       gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, nonAddCount);
     }
 
+    // Unified Cel-Shaded 2D Metaball Fluid Pass (lazy 1/4-res FBO -> crisp ink-outlined wet oil composite)
+    if (fluidCount > 0 && this.fluidFieldProgram && this.fluidCompProgram && this._ensureFluidFbo()) {
+      this._fluidIdleFrames = 0;
+      const vpW = gl.drawingBufferWidth || gl.canvas?.width || 1;
+      const vpH = gl.drawingBufferHeight || gl.canvas?.height || 1;
+
+      // Pass 1: Additive metaball density field accumulation into tiny offscreen FBO
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this._fluidFbo);
+      gl.viewport(0, 0, this._fluidW, this._fluidH);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.useProgram(this.fluidFieldProgram);
+      gl.uniformMatrix3fv(this.uFluidViewProj, false, viewProj);
+      gl.bindVertexArray(this.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, fluidBuf, 0, fluidCount * INSTANCE_FLOATS);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, fluidCount);
+
+      // Pass 2: Fullscreen cel-shaded liquid threshold + black ink rim + wet specular composite
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, vpW, vpH);
+      gl.useProgram(this.fluidCompProgram);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this._fluidTex);
+      gl.uniform1i(this.uFluidTex, 0);
+      gl.uniform2f(this.uFluidTexelSize, 1.0 / this._fluidW, 1.0 / this._fluidH);
+      gl.bindVertexArray(this.fluidCompVao);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    } else if (fluidCount === 0 && this._fluidFbo && ++this._fluidIdleFrames > 180) {
+      this.disposeFluidFbo();
+    }
+
     if (addCount > 0) {
+      gl.useProgram(this.program);
+      gl.uniformMatrix3fv(this.uViewProj, false, viewProj);
+      gl.bindVertexArray(this.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, addBuf, 0, addCount * INSTANCE_FLOATS);
       gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, addCount);

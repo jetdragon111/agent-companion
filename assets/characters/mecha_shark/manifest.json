@@ -267,30 +267,42 @@
           "collarAnchor": [1260, 516],
           "guard_high": {
             "shield": [1015, 425],
-            "rotRange": [-0.15, 0.14]
+            "rotRange": [-0.16, 0.16],
+            "protractMaxPx": 26,
+            "shrugMaxPx": 20
           },
           "guard_middle": {
             "shield": [1110, 825],
-            "rotRange": [-0.14, 0.18]
+            "rotRange": [-0.16, 0.24],
+            "protractMaxPx": 72,
+            "shrugMaxPx": 26
           },
           "guard_low": {
             "shield": [1185, 1230],
-            "rotRange": [-0.12, 0.18]
+            "rotRange": [-0.14, 0.22],
+            "protractMaxPx": 72,
+            "shrugMaxPx": 24
           }
         },
         "right": {
           "collarAnchor": [492, 516],
           "guard_high": {
             "shield": [737, 425],
-            "rotRange": [-0.14, 0.15]
+            "rotRange": [-0.16, 0.16],
+            "protractMaxPx": 26,
+            "shrugMaxPx": 20
           },
           "guard_middle": {
             "shield": [642, 825],
-            "rotRange": [-0.18, 0.14]
+            "rotRange": [-0.24, 0.16],
+            "protractMaxPx": 72,
+            "shrugMaxPx": 26
           },
           "guard_low": {
             "shield": [567, 1230],
-            "rotRange": [-0.18, 0.12]
+            "rotRange": [-0.22, 0.14],
+            "protractMaxPx": 72,
+            "shrugMaxPx": 24
           }
         }
       },

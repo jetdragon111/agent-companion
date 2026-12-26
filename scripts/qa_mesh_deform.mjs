@@ -1732,13 +1732,13 @@ function runSuite9PhysicalDestruction(manifest) {
     assert(dmg.zones.abs < 1.0, "[Suite 9] Belly failed to take unguarded hit");
     assert(cueLog.some((c) => c.tool === "hammer"), "[Suite 9] Missing hammer weapon visual cue");
 
-    // Move threat to center chest -> arms track cleanly via distortion-free collarbone-anchored rigid rotation
+    // Move threat to center chest -> arms track cleanly via distortion-free rigid rotation + inward shoulder protraction
     dmg.updateThreatPointer(876, 760, true);
     for (let i = 0; i < 65; i++) rig.update(1 / 60, 1 / 60);
     assert(dmg.threat.armLGuardPose === "guard_middle", `[Suite 9] Expected guard_middle on chest, got ${dmg.threat.armLGuardPose}`);
     assert(
-      dmg.threat.armLRot > 0.10 && dmg.threat.armLRot <= 0.19 && Math.abs(dmg.threat.armLTx) <= 28,
-      `[Suite 9] Rigid collarbone-anchored guard rotation out of expected distortion-free bounds: rot=${dmg.threat.armLRot.toFixed(3)}, tx=${dmg.threat.armLTx.toFixed(1)}`
+      dmg.threat.armLRot > 0.10 && dmg.threat.armLRot <= 0.25 && dmg.threat.armLTx < -60 && Math.abs(dmg.threat.armLTx) <= 104,
+      `[Suite 9] Rigid collarbone-anchored guard rotation + inward protraction out of expected bounds: rot=${dmg.threat.armLRot.toFixed(3)}, tx=${dmg.threat.armLTx.toFixed(1)}`
     );
     const armLPose = eng.layerMap.get("arm_left").pose;
     assert(armLPose.deformParams[1] === 0 && armLPose.deformParams[2] === 0 && armLPose.deformParams[3] === 0, "[Suite 9] Guard arm must have zero rubber warping deform");
@@ -1801,9 +1801,14 @@ function runSuite9PhysicalDestruction(manifest) {
       "[Suite 9] Blind guard must wait reaction latency before raising arms"
     );
 
-    // Move cursor silently up to head WITHOUT clicking -> blind guard must still belatedly guard the BELLY, not the live mouse!
+    // Move cursor silently up to head WITHOUT clicking -> blind guard must wait 0.36s latency then cover struck BELLY!
     dmg.updateThreatPointer(876, 260, true);
-    for (let i = 0; i < 45; i++) rig.update(1 / 60, 1 / 60);
+    for (let i = 0; i < 16; i++) rig.update(1 / 60, 1 / 60);
+    assert(
+      dmg.threat.blindReactionPending && dmg.threat.armLGuardPose === "normal",
+      `[Suite 9] Blind delayed guard fired too early at ~0.27s (expected ~0.36s latency)`
+    );
+    for (let i = 0; i < 80; i++) rig.update(1 / 60, 1 / 60);
     assert(
       dmg.threat.blindGuardActive && dmg.threat.armLGuardPose === "guard_low",
       `[Suite 9] Blind delayed guard should cover struck belly (guard_low), got active=${dmg.threat.blindGuardActive}, pose=${dmg.threat.armLGuardPose}`
@@ -1988,34 +1993,54 @@ function runSuite9PhysicalDestruction(manifest) {
     assert(dmg.debris.isSevered("dorsal_fin"), "[Suite 9] Direct sticky bomb detonation on dorsal_fin must sever dorsal_fin");
   }
 
-  // 7) Phase D5: Optional Agent `error` / Overheat cosmetic stress cracks (works with Destruction OFF, auto-repaired on `done`) + Mecha-Shark scope gate
+  // 7) Hand tool mode, state-based guard delay (`drowsy` slow guard, `sleeping` zero hover + wake on hit) & Mecha-Shark scope gate
   {
-    const { eng, rig, dmg, getRepairShimmers } = createDestructionHarness();
-    dmg.setEnabled(false);
-    dmg.setErrorStressCracks(true);
-    rig.setState("idle");
+    const { eng, rig, dmg } = createDestructionHarness();
+    // Hand tool clears threat, ignores hover guard, and skips weapon damage
+    dmg.setTool("hand");
+    assert(dmg.isHandTool(), "[Suite 9] setTool('hand') must activate hand interaction mode");
+    dmg.updateThreatPointer(876, 280, true);
     for (let f = 0; f < 30; f++) rig.update(1 / 60, 1 / 60);
-    assert(dmg._surfaces.size === 0 && !dmg._cosmeticStressActive, "[Suite 9] Idle state must allocate zero cosmetic stress crack surfaces");
+    assert(
+      !dmg.threat.visionActive && dmg.threat.armLGuardPose === "normal" && dmg.threat.armLGuardAmt < 0.01,
+      "[Suite 9] Hand tool must never trigger preemptive guard on hover"
+    );
+    const handHit = dmg.applyImpact({ layerId: "torso_base", zone: "chest", x: 876, y: 760, fracX: 0.5, fracY: 0.35 }, rig);
+    assert(handHit === null && dmg.faults.totalHits === 0, "[Suite 9] Hand tool must not apply weapon damage");
 
-    // Prolonged `error` state -> cosmetic stress cracks appear without breaches or component damage
-    rig.setState("error");
-    for (let f = 0; f < 130; f++) rig.update(1 / 60, 1 / 60);
-    assert(dmg._cosmeticStressCount >= 1 && dmg._surfaces.has("torso_base"), "[Suite 9] Prolonged error must stamp cosmetic stress crack on torso_base");
-    assert(dmg.faults.totalHits === 0 && dmg.faults.totalBreaches === 0, "[Suite 9] Cosmetic stress cracks must not record combat hits or armor breaches");
+    // Drowsy state: strongly delayed hesitation (~0.52s) & slow arm raise vs awake idle
+    dmg.setTool("hammer");
+    rig.setState("drowsy");
+    dmg.updateThreatPointer(876, 760, true);
+    for (let f = 0; f < 24; f++) rig.update(1 / 60, 1 / 60); // 0.40s < 0.52s drowsy hesitation
+    assert(
+      dmg.threat.armLGuardPose === "normal" && dmg.threat.armLGuardAmt < 0.05,
+      `[Suite 9] Drowsy guard must hesitate before raising arms (pose=${dmg.threat.armLGuardPose}, amt=${dmg.threat.armLGuardAmt.toFixed(2)})`
+    );
+    for (let f = 0; f < 65; f++) rig.update(1 / 60, 1 / 60); // ~1.48s total -> sluggishly raises guard
+    assert(
+      dmg.threat.armLGuardPose === "guard_middle",
+      `[Suite 9] Drowsy guard should eventually raise guard_middle slowly, got ${dmg.threat.armLGuardPose}`
+    );
 
-    // Transition to `done` -> auto-repairs cosmetic cracks cleanly back to 0 surfaces + shimmer
-    rig.setState("done");
-    rig.update(1 / 60, 1 / 60);
-    assert(dmg._cosmeticStressCount === 0 && dmg._surfaces.size === 0, "[Suite 9] Reaching done must auto-repair and dispose cosmetic stress cracks");
-    assert(getRepairShimmers() >= 1, "[Suite 9] Cosmetic stress auto-repair on done should trigger repair shimmer");
-
-    // Prolonged Tier 2 overheat during `working` -> cosmetic stress cracks also appear, cleared on toggle OFF
-    rig.setState("working");
-    rig.simulateWorkTime(1900);
-    for (let f = 0; f < 240; f++) rig.update(1 / 60, 1 / 60);
-    assert(dmg._cosmeticStressCount >= 1 && dmg._surfaces.size >= 1, "[Suite 9] Prolonged Tier-2 overheat must stamp cosmetic stress cracks");
-    dmg.setErrorStressCracks(false);
-    assert(dmg._surfaces.size === 0 && !dmg._cosmeticStressActive, "[Suite 9] Disabling errorStressCracks must immediately dispose cosmetic surfaces");
+    // Sleeping state: ZERO hover reaction (first hit lands completely unguarded), direct hit wakes startled into idle!
+    dmg.repairAll(false);
+    rig.setState("sleeping");
+    dmg.updateThreatPointer(876, 760, true);
+    for (let f = 0; f < 90; f++) rig.update(1 / 60, 1 / 60);
+    assert(
+      dmg.threat.armLGuardPose === "normal" && dmg.threat.armLGuardAmt < 0.01,
+      `[Suite 9] Sleeping companion must not react to hovering threat (pose=${dmg.threat.armLGuardPose})`
+    );
+    const wakeHit = dmg.applyImpact({ layerId: "torso_base", zone: "chest", x: 876, y: 760, fracX: 0.5, fracY: 0.35 }, rig, { tool: "hammer" });
+    assert(wakeHit && !wakeHit.guarded, "[Suite 9] First strike on sleeping companion must land unguarded");
+    assert(rig.stateName === "idle", `[Suite 9] Direct hit on sleeping companion must startle awake into idle, got ${rig.stateName}`);
+    dmg.updateThreatPointer(876, 760, true);
+    for (let f = 0; f < 35; f++) rig.update(1 / 60, 1 / 60);
+    assert(
+      dmg.threat.armLGuardPose === "guard_middle",
+      `[Suite 9] After waking from sleep on hit, companion should guard normally (got ${dmg.threat.armLGuardPose})`
+    );
 
     // Mecha-Shark scope guard: character manifest without rigConfig.destruction must reject setEnabled(true)
     const savedDestr = eng.manifest.rigConfig.destruction;
@@ -2026,7 +2051,7 @@ function runSuite9PhysicalDestruction(manifest) {
     eng.manifest.rigConfig.destruction = savedDestr;
   }
 
-  return { checks: 48 };
+  return { checks: 51 };
 }
 
 function main() {
@@ -2086,7 +2111,7 @@ function main() {
     );
   }
   console.log(
-    `  9  Destruction    : ${s9.checks} checks (0 fake-guard, collarbone-locked rigid guard, guard internals, severance+debris, self-aid pat/plug/brush, flamethrower, sticky bomb, error/overheat stress cracks, per-part status=OK)`
+    `  9  Destruction    : ${s9.checks} checks (0 fake-guard, collarbone-locked rigid guard, guard internals, severance+debris, self-aid pat/plug/brush, flamethrower, sticky bomb, hand+state guard delay, per-part status=OK)`
   );
 }
 

@@ -1196,7 +1196,7 @@ body.pan-view-mode #stage:active {
   cursor: grabbing !important;
 }
 
-body.destruction-mode:not(.move-unlocked):not(.pan-view-mode) #stage.hover-character {
+body.destruction-mode:not(.destruction-hand-mode):not(.move-unlocked):not(.pan-view-mode) #stage.hover-character {
   cursor: crosshair;
 }
 
@@ -1306,6 +1306,14 @@ body.destruction-mode .destruction-bar {
   color: var(--text-primary);
 }
 
+.dtool-mini-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border-control);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
 .dbar-sep {
   width: 1px;
   height: 18px;
@@ -1352,7 +1360,7 @@ body.destruction-mode .destruction-bar {
   color: var(--accent-danger);
 }
 
-@media (max-width: 460px) {
+@media (max-width: 500px) {
   .destruction-bar .dbar-action span {
     display: none;
   }
@@ -1360,6 +1368,45 @@ body.destruction-mode .destruction-bar {
     width: 26px;
     padding: 0;
   }
+}
+
+.hand-tool-btn {
+  appearance: none;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: var(--surface-track);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.hand-tool-btn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.hand-tool-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.hand-tool-btn.active {
+  background: var(--surface-elevated);
+  border-color: var(--border-control);
+  box-shadow: var(--shadow-pill);
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .destruction-hud-tools {
@@ -1384,6 +1431,12 @@ body.destruction-mode .destruction-bar {
   width: 14px;
   height: 14px;
   flex-shrink: 0;
+}
+
+.destruction-controls-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .destruction-controls-wrap.dimmed {

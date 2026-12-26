@@ -98,10 +98,13 @@ const EXT_BREACH_CAP_BYTE = 158;
 
 // MDS-aligned physical defense timings
 const PREEMPTIVE_HOLD_SEC = 0.48;
-const BLIND_REACTION_LATENCY_SEC = 0.16;
+const BLIND_REACTION_LATENCY_SEC = 0.36;
 const BLIND_GUARD_HOLD_SEC = 2.65;
-const ONE_EYE_BLIND_SIDE_HESITATION_SEC = 0.20;
-const POSE_SWITCH_COOLDOWN_SEC = 0.14;
+const ONE_EYE_BLIND_SIDE_HESITATION_SEC = 0.42;
+const ONE_EYE_SEEING_SIDE_HESITATION_SEC = 0.10;
+const DROWSY_GUARD_HESITATION_SEC = 0.52;
+const DROWSY_GUARD_SPEED_SCALE = 0.28;
+const POSE_SWITCH_COOLDOWN_SEC = 0.13;
 const BASE_GUARD_TRACK_SPEED_PX = 1750; // Fast enough to follow steady aim, slow enough to beat with quick feints
 
 function clamp(v, lo, hi) {
@@ -243,11 +246,6 @@ export class DestructionController {
     this.enabled = false;
     this.tool = "hammer";
     this.autoGuard = true;
-    this.errorStressCracks = false;
-    this._cosmeticStressActive = false;
-    this._cosmeticStressCount = 0;
-    this._stressTimer = 0;
-    this._lastStressState = "idle";
 
     // Lazy per-layer damage maps: layerId -> { tex, data, w, h, texRect, dirty, hasHeat, breachCount }
     this._surfaces = new Map();
@@ -289,7 +287,10 @@ export class DestructionController {
     this._preemptiveHoldTimer = 0;
     this._lastSeenThreatX = 876;
     this._lastSeenThreatY = 700;
-    this._blindSideHesitation = { left: 0, right: 0 };
+    this._blindSideHesitation = { left: 0, right: 0, seeing: 0 };
+    this._stateGuardHesitation = 0;
+    this._lastHesitationX = 876;
+    this._lastHesitationY = 700;
     this._blindReaction = {
       pending: false,
       active: false,
@@ -352,6 +353,9 @@ export class DestructionController {
       rot: 0,
       tx: 0,
       ty: 0,
+      swapOffX: 0,
+      swapOffY: 0,
+      swapOffRot: 0,
       poseLockTimer: 0,
     };
   }
@@ -507,9 +511,15 @@ export class DestructionController {
     const pivR = armRLayer?.pivotPx || [W * 0.3, H * 0.27];
     const gc = cfg?.guardCalibration;
 
-    const buildPoseCalib = (side, poseName, defaultShield, rotRange) => {
+    const buildPoseCalib = (side, poseName, defaultShield, rotRange, protractMaxPx, shrugMaxPx) => {
       const custom = gc?.[side]?.[poseName];
-      if (custom && custom.rotRange) return custom;
+      if (custom && custom.rotRange) {
+        return {
+          ...custom,
+          protractMaxPx: custom.protractMaxPx ?? protractMaxPx,
+          shrugMaxPx: custom.shrugMaxPx ?? shrugMaxPx,
+        };
+      }
       const bone = this._armBones[side]?.[poseName];
       const shield = custom?.shield || (bone
         ? [
@@ -517,25 +527,25 @@ export class DestructionController {
             bone.elbow[1] * 0.22 + bone.wrist[1] * 0.78,
           ]
         : defaultShield);
-      return { shield, rotRange };
+      return { shield, rotRange, protractMaxPx, shrugMaxPx };
     };
 
     this._guardCalib = {
       left: {
         pivot: [pivL[0], pivL[1]],
         collarAnchor: gc?.left?.collarAnchor || [pivL[0] + 34.0, pivL[1] - 115.0],
-        guard_high: buildPoseCalib("left", "guard_high", [W * 0.58, H * 0.18], [-0.15, 0.14]),
-        guard_middle: buildPoseCalib("left", "guard_middle", [W * 0.63, H * 0.35], [-0.14, 0.18]),
-        guard_low: buildPoseCalib("left", "guard_low", [W * 0.68, H * 0.53], [-0.12, 0.18]),
-        normal: buildPoseCalib("left", "normal", [W * 0.80, H * 0.48], [-0.10, 0.16]),
+        guard_high: buildPoseCalib("left", "guard_high", [W * 0.58, H * 0.18], [-0.16, 0.16], 26, 20),
+        guard_middle: buildPoseCalib("left", "guard_middle", [W * 0.63, H * 0.35], [-0.16, 0.24], 72, 26),
+        guard_low: buildPoseCalib("left", "guard_low", [W * 0.68, H * 0.53], [-0.14, 0.22], 72, 24),
+        normal: buildPoseCalib("left", "normal", [W * 0.80, H * 0.48], [-0.10, 0.18], 18, 10),
       },
       right: {
         pivot: [pivR[0], pivR[1]],
         collarAnchor: gc?.right?.collarAnchor || [pivR[0] - 34.0, pivR[1] - 115.0],
-        guard_high: buildPoseCalib("right", "guard_high", [W * 0.42, H * 0.18], [-0.14, 0.15]),
-        guard_middle: buildPoseCalib("right", "guard_middle", [W * 0.37, H * 0.35], [-0.18, 0.14]),
-        guard_low: buildPoseCalib("right", "guard_low", [W * 0.32, H * 0.53], [-0.18, 0.12]),
-        normal: buildPoseCalib("right", "normal", [W * 0.20, H * 0.48], [-0.16, 0.10]),
+        guard_high: buildPoseCalib("right", "guard_high", [W * 0.42, H * 0.18], [-0.16, 0.16], 26, 20),
+        guard_middle: buildPoseCalib("right", "guard_middle", [W * 0.37, H * 0.35], [-0.24, 0.16], 72, 26),
+        guard_low: buildPoseCalib("right", "guard_low", [W * 0.32, H * 0.53], [-0.22, 0.14], 72, 24),
+        normal: buildPoseCalib("right", "normal", [W * 0.20, H * 0.48], [-0.18, 0.10], 18, 10),
       },
     };
 
@@ -590,9 +600,6 @@ export class DestructionController {
     this._hitstopTimer = 0;
     this._hitstopCooldown = 0;
     this._toolSfxCooldowns.clear();
-    this._cosmeticStressActive = false;
-    this._cosmeticStressCount = 0;
-    this._stressTimer = 0;
     if (!this.isSupported() && this.enabled) {
       this.enabled = false;
       if (this.engine && typeof this.engine.disposeInternalTextures === "function") {
@@ -632,6 +639,8 @@ export class DestructionController {
     this._preemptiveHoldTimer = 0;
     this._blindSideHesitation.left = 0;
     this._blindSideHesitation.right = 0;
+    this._blindSideHesitation.seeing = 0;
+    this._stateGuardHesitation = 0;
     this._blindReaction.pending = false;
     this._blindReaction.active = false;
     this._blindReaction.delayTimer = 0;
@@ -651,6 +660,7 @@ export class DestructionController {
     if (next === this.enabled) return;
     this.enabled = next;
     if (next) {
+      if (this.tool === "hand") this.tool = "hammer";
       if (this.engine && typeof this.engine.ensureInternalTexturesLoaded === "function") {
         this.engine.ensureInternalTexturesLoaded();
       }
@@ -665,130 +675,23 @@ export class DestructionController {
     this.onStateChange(this.getSnapshot());
   }
 
-  setErrorStressCracks(on) {
-    const next = Boolean(on);
-    if (next === this.errorStressCracks) return;
-    this.errorStressCracks = next;
-    if (!next && this._cosmeticStressActive) {
-      this._clearCosmeticStressCracks(false);
-    }
-    this.onStateChange(this.getSnapshot());
-  }
-
-  _clearCosmeticStressCracks(withShimmer = false) {
-    const hadCosmetic = this._cosmeticStressActive || this._cosmeticStressCount > 0;
-    this._cosmeticStressActive = false;
-    this._cosmeticStressCount = 0;
-    this._stressTimer = 0;
-    if (!hadCosmetic) return;
-    // Only dispose surfaces if no manual interactive player damage is active
-    if (!this.enabled || (this.faults.totalHits === 0 && !this.debris.hasAnySevered())) {
-      this.disposeSurfaces();
-      if (withShimmer && this.engine?.vfx?.burstRepairShimmer) {
-        this.engine.vfx.burstRepairShimmer();
-      }
-    }
-    this.onStateChange(this.getSnapshot());
-  }
-
-  _stampCosmeticStressCrack(stageIdx) {
-    // Calibrated cosmetic stress fissure anchors across Mecha-Shark's upper armor plates
-    // (purely cosmetic cracks + fleeting thermal glow; zero breaches, zero component damage)
-    const anchors = [
-      { layerId: "torso_base", lx: 876, ly: 660, r: 108, rays: 6 },
-      { layerId: "neck_collar", lx: 790, ly: 430, r: 84, rays: 5 },
-      { layerId: "head_base", lx: 942, ly: 292, r: 62, rays: 4 },
-      { layerId: "torso_base", lx: 740, ly: 760, r: 112, rays: 6 },
-      { layerId: "arm_left", lx: 1320, ly: 590, r: 90, rays: 5 },
-      { layerId: "arm_right", lx: 432, ly: 590, r: 90, rays: 5 },
-    ];
-    const a = anchors[stageIdx % anchors.length];
-    if (this.debris.isSevered(a.layerId)) return;
-    const surf = this._ensureSurface(a.layerId);
-    if (!surf) return;
-    this._stampSurface(surf, a.lx, a.ly, {
-      breachRadiusPx: 0,
-      breachStrength: 0,
-      crackRadiusPx: a.r,
-      crackRays: a.rays,
-      crackStrength: 0.92,
-      scorchRadiusPx: a.r * 0.55,
-      scorchStrength: 0.36,
-      heatRadiusPx: a.r * 0.42,
-      heatStrength: 0.72,
-      heatRing: false,
-      seed: 700 + stageIdx * 37,
-    });
-    this._cosmeticStressActive = true;
-    const worldPt = this.engine?.transformLayerPoint?.(a.layerId, a.lx, a.ly);
-    if (worldPt && this.engine?.vfx?.spawnBreachLeak) {
-      this.engine.vfx.spawnBreachLeak(worldPt.x, worldPt.y, "spark", 0.75);
-    }
-  }
-
-  /**
-   * Phase D5: Optional agent `error` / overheat cosmetic stress-crack driver (Mecha-Shark only).
-   * Runs even while full Destruction Mode is OFF (allocating zero internal/guard textures),
-   * and auto-repairs cleanly when the agent reaches `done`.
-   */
-  updateAgentStress(dt, rig) {
-    if (!this.errorStressCracks || !this.isSupported() || !rig) return;
-    const safeDt = Math.max(0, Math.min(Number(dt) || 0, 0.05));
-    const state = rig.stateName || "idle";
-    const overheat = rig.overheatTier || 0;
-
-    // Auto-repair cosmetic stress cracks cleanly on `done`
-    if (state === "done" && (this._cosmeticStressActive || this._cosmeticStressCount > 0)) {
-      this._clearCosmeticStressCracks(true);
-      this._lastStressState = state;
-      return;
-    }
-
-    const isError = state === "error";
-    const isHighOverheat = overheat >= 2 && (state === "thinking" || state === "working");
-    const MAX_COSMETIC_STRESS_STAGES = 6;
-
-    if ((isError || isHighOverheat) && this._cosmeticStressCount < MAX_COSMETIC_STRESS_STAGES) {
-      const rate = isError ? 1.0 : 0.55;
-      this._stressTimer += safeDt * rate;
-      const threshold = this._cosmeticStressCount === 0 ? 1.8 : 3.5;
-      if (this._stressTimer >= threshold) {
-        this._stressTimer = 0;
-        this._stampCosmeticStressCrack(this._cosmeticStressCount);
-        this._cosmeticStressCount++;
-        this.onStateChange(this.getSnapshot());
-      }
-    } else if (!isError && !isHighOverheat) {
-      this._stressTimer = Math.max(0, this._stressTimer - safeDt * 0.5);
-    }
-
-    // Cool thermal alpha glow on cosmetic stress cracks when main destruction update() isn't running
-    if (!this.enabled && this._cosmeticStressActive && this._surfaces.size > 0) {
-      const coolDrop = Math.max(1, Math.round(safeDt * 125));
-      for (const surf of this._surfaces.values()) {
-        if (!surf.hasHeat || !surf.data) continue;
-        let anyHot = false;
-        const data = surf.data;
-        for (let i = 3; i < data.length; i += 4) {
-          const v = data[i];
-          if (v > 0) {
-            const nv = v > coolDrop ? v - coolDrop : 0;
-            data[i] = nv;
-            if (nv > 0) anyHot = true;
-          }
-        }
-        surf.hasHeat = anyHot;
-        surf.dirty = true;
-      }
-    }
-
-    this._lastStressState = state;
+  isHandTool() {
+    return this.tool === "hand";
   }
 
   setTool(toolId) {
-    if (!getDestructionTool(toolId)) return;
+    if (toolId !== "hand" && !getDestructionTool(toolId)) return;
     this.tool = toolId;
     this._dragLast = null;
+    if (toolId === "hand") {
+      this.threat.active = false;
+      this.threat.visionActive = false;
+      this._preemptiveHoldTimer = 0;
+      this._stateGuardHesitation = 0;
+      this._blindSideHesitation.left = 0;
+      this._blindSideHesitation.right = 0;
+      this._blindSideHesitation.seeing = 0;
+    }
     this.onStateChange(this.getSnapshot());
   }
 
@@ -837,8 +740,6 @@ export class DestructionController {
       supported: this.isSupported(),
       tool: this.tool,
       autoGuard: this.autoGuard,
-      errorStressCracks: this.errorStressCracks,
-      cosmeticStressCount: this._cosmeticStressCount,
       hasDamage: this.hasAnyDamage(),
       totalHits: this.faults.totalHits,
       totalBreaches: this.faults.totalBreaches,
@@ -893,9 +794,6 @@ export class DestructionController {
     this._severIntegrity = this._createFreshSeverIntegrity();
     this.selfAid = this._createFreshSelfAid();
     this.faults = this._createFreshFaults();
-    this._cosmeticStressActive = false;
-    this._cosmeticStressCount = 0;
-    this._stressTimer = 0;
     // Restore any hidden severed layer opacities immediately
     if (this.engine?.layerMap) {
       for (const pid of SEVERABLE_PART_IDS) {
@@ -911,6 +809,9 @@ export class DestructionController {
     this._hitstopCooldown = 0;
     this._toolSfxCooldowns.clear();
     this._resetThreat();
+    if (this.engine?.vfx?.clearFluid) {
+      this.engine.vfx.clearFluid();
+    }
 
     if (withEffects && hadDamage) {
       this.onSfx("dmg_repair", {});
@@ -927,7 +828,7 @@ export class DestructionController {
    * Look up WebGL damage texture for a given layer (returns null when intact or disabled -> 0 GPU cost).
    */
   getLayerDamageTexture(layerId) {
-    if (!this.enabled && !this._cosmeticStressActive) return null;
+    if (!this.enabled) return null;
     const surf = this._surfaces.get(layerId);
     if (!surf) return null;
     if (surf.dirty) {
@@ -1359,7 +1260,7 @@ export class DestructionController {
    */
   updateThreatPointer(canvasX, canvasY, active) {
     const t = this.threat;
-    if (!this.enabled || !active) {
+    if (!this.enabled || !active || this.tool === "hand") {
       t.active = false;
       t.visionActive = false;
       return;
@@ -1388,14 +1289,15 @@ export class DestructionController {
   }
 
   /**
-   * Solve distortion-free rigid arm rotation pivoted around the exact collarbone-pauldron seam
-   * (`collarAnchor`) expressed as `(rot, compTx, compTy)` around `layer.pivotPx`.
-   * Result: 0.00px collarbone detachment, 0% rubber distortion, and exact `worldMat` hit-testing.
+   * Solve distortion-free rigid arm rotation pivoted around the collarbone-pauldron seam
+   * (`collarAnchor`) plus bounded inward shoulder protraction (covering central chest/abs/sticky
+   * bombs without revealing outer shoulder sockets) and subtle vertical shoulder shrug.
    */
   _solveArmRigidGuard(side, poseName, aimX, aimY) {
     const sideCalib = this._guardCalib[side];
     if (!sideCalib) return { rot: 0, tx: 0, ty: 0 };
     const cfg = sideCalib[poseName] || sideCalib.normal;
+    const sideSign = side === "left" ? 1 : -1;
     const [px, py] = sideCalib.pivot;
     const [ax, ay] = sideCalib.collarAnchor;
     const [sx, sy] = cfg.shield;
@@ -1404,14 +1306,31 @@ export class DestructionController {
     const targetAng = Math.atan2(aimY - ay, aimX - ax);
     const rot = clamp(wrapAngle(targetAng - baseAng), cfg.rotRange[0], cfg.rotRange[1]);
 
-    // Exact rigid pivot compensation so the collarbone seam (ax, ay) stays pinned at 0.00px!
+    // Exact rigid pivot compensation around collarbone seam (ax, ay)
     const dx = px - ax;
     const dy = py - ay;
     const c = Math.cos(rot);
     const s = Math.sin(rot);
-    const tx = dx * c - dy * s - dx;
-    const ty = dx * s + dy * c - dy;
-    return { rot, tx, ty };
+    const compTx = dx * c - dy * s - dx;
+    const compTy = dx * s + dy * c - dy;
+
+    // Evaluate rotated gauntlet shield anchor so protraction & shrug close remaining center/vertical gap
+    const sdx = sx - ax;
+    const sdy = sy - ay;
+    const rotShieldX = ax + (sdx * c - sdy * s);
+    const rotShieldY = ay + (sdx * s + sdy * c);
+
+    // Strictly inward shoulder protraction (0px outward separation; pauldron stays over torso socket)
+    const maxProtract = cfg.protractMaxPx ?? (poseName === "guard_high" ? 26 : poseName === "normal" ? 18 : 72);
+    const inwardNeed = (rotShieldX - aimX) * sideSign;
+    const protractMag = clamp(inwardNeed * 0.92, 0, maxProtract);
+    const protractX = -sideSign * protractMag;
+
+    // Subtle vertical shoulder shrug/drop bridges height transitions smoothly
+    const maxShrug = cfg.shrugMaxPx ?? (poseName === "normal" ? 10 : 24);
+    const shrugY = clamp((aimY - rotShieldY) * 0.24, -maxShrug, maxShrug);
+
+    return { rot, tx: compTx + protractX, ty: compTy + shrugY };
   }
 
   _chooseGuardPoseForY(currentPose, aimY, H) {
@@ -1566,11 +1485,12 @@ export class DestructionController {
         const hly = inv[1] * worldPt.x + inv[4] * worldPt.y + inv[7];
         const headSurf = this._ensureSurface("head_base");
         if (headSurf) {
+          const passScale = isInternalHit ? 0.95 : 0.60;
           this._stampSurface(headSurf, hlx, hly, {
             ...spec,
-            breachRadiusPx: (spec.breachRadiusPx || 0) * 0.55,
-            crackRadiusPx: (spec.crackRadiusPx || 0) * 0.65,
-            scorchRadiusPx: (spec.scorchRadiusPx || 0) * 0.72,
+            breachRadiusPx: (spec.breachRadiusPx || 0) * passScale,
+            crackRadiusPx: (spec.crackRadiusPx || 0) * Math.max(0.70, passScale),
+            scorchRadiusPx: (spec.scorchRadiusPx || 0) * Math.max(0.75, passScale),
             seed: ++this._stampSeq,
           });
         }
@@ -1754,7 +1674,11 @@ export class DestructionController {
             isFuelTank: true,
           });
           if (tank.fuel > 0.05 && this.engine?.vfx?.spawnOilRupture) {
-            this.engine.vfx.spawnOilRupture(worldPt.x, worldPt.y);
+            this.engine.vfx.spawnOilRupture(worldPt.x, worldPt.y, {
+              layerId: "torso_base",
+              lx: target.lx,
+              ly: target.ly,
+            });
           }
           tank.fuel = Math.max(0, tank.fuel - 0.24);
           this.faults.fuelLevel = tank.fuel;
@@ -2183,7 +2107,12 @@ export class DestructionController {
     const vfx = this.engine?.vfx;
     if (vfx) {
       if (typeof vfx.spawnSeveranceBurst === "function") {
-        vfx.spawnSeveranceBurst(sockWorld.x, sockWorld.y, cfg.side === "left" ? 1 : cfg.side === "right" ? -1 : dirX);
+        vfx.spawnSeveranceBurst(
+          sockWorld.x,
+          sockWorld.y,
+          cfg.side === "left" ? 1 : cfg.side === "right" ? -1 : dirX,
+          { layerId: cfg.parentId, lx: sx, ly: sy }
+        );
       } else if (typeof vfx.spawnDamageImpact === "function") {
         vfx.spawnDamageImpact(sockWorld.x, sockWorld.y, {
           tool: "railgun",
@@ -2277,6 +2206,7 @@ export class DestructionController {
   applyImpact(hit, rig = null, opts = {}) {
     if (!this.enabled || !hit) return null;
     const toolId = opts.tool || this.tool;
+    if (toolId === "hand") return null;
     const toolDef = getDestructionTool(toolId);
     if (toolDef && toolDef.isOrdnance && !opts.isDetonation) {
       const item = this.ordnance.launchStickyBomb(this, hit, rig, opts);
@@ -2303,6 +2233,10 @@ export class DestructionController {
       return null;
     }
     const toolId = opts.tool || this.tool;
+    if (toolId === "hand") {
+      this._dragLast = null;
+      return null;
+    }
     const toolDef = getDestructionTool(toolId);
     if (!toolDef || (toolDef.mode !== "drag" && toolDef.mode !== "hybrid")) return null;
 
@@ -2360,7 +2294,7 @@ export class DestructionController {
     this._dragLast = null;
   }
 
-  _stepArmPursuit(side, safeDt, wantGuard, goalX, goalY, speedScale, W, H) {
+  _stepArmPursuit(side, safeDt, wantGuard, goalX, goalY, speedScale, riseScale, W, H) {
     const p = this._armPursuit[side];
     const layerId = side === "left" ? "arm_left" : "arm_right";
     const disabled = side === "left"
@@ -2375,17 +2309,20 @@ export class DestructionController {
 
     if (p.poseLockTimer > 0) p.poseLockTimer = Math.max(0, p.poseLockTimer - safeDt);
 
-    // Smooth engage/disengage ramp (~0.17s rise, ~0.26s relax)
-    const riseRate = (5.8 - dmgFactor * 2.2) * clamp(speedScale, 0.35, 1.0);
+    const effSpeedScale = clamp(speedScale, 0.16, 1.0);
+    const effRiseScale = clamp(riseScale, 0.22, 1.0);
+
+    // Smooth engage/disengage ramp (slows visibly when drowsy or optic-degraded)
+    const riseRate = (5.8 - dmgFactor * 2.2) * effRiseScale;
     const fallRate = stunned ? 9.5 : 3.8;
     const targetEng = activeGuard ? 1.0 : 0.0;
     p.engage = clamp(p.engage + (targetEng > p.engage ? riseRate : -fallRate) * safeDt, 0, 1);
 
-    // Chase (goalX, goalY) at finite mechanical servo speed (degrades when damaged -> feintable!)
+    // Chase (goalX, goalY) at finite mechanical servo speed (degrades when damaged / drowsy / 1-eye!)
     if (activeGuard) {
       const clampedGoalX = clamp(goalX, W * 0.16, W * 0.84);
       const clampedGoalY = clamp(goalY, H * 0.09, H * 0.62);
-      const maxSpeed = BASE_GUARD_TRACK_SPEED_PX * (1.0 - dmgFactor * 0.52) * clamp(speedScale, 0.35, 1.0);
+      const maxSpeed = BASE_GUARD_TRACK_SPEED_PX * (1.0 - dmgFactor * 0.52) * effSpeedScale;
       const dx = clampedGoalX - p.aimX;
       const dy = clampedGoalY - p.aimY;
       const dist = Math.hypot(dx, dy);
@@ -2398,7 +2335,7 @@ export class DestructionController {
 
     // Choose 3-height guard pose based on arm's CURRENT tracked aimY (never teleporting instantly!)
     let desiredPose = "normal";
-    if (activeGuard && p.engage >= 0.24) {
+    if (activeGuard && p.engage >= 0.20) {
       const cand = this._chooseGuardPoseForY(this._armPoses[side], p.aimY, H);
       if (this.engine?.hasLayerPose?.(layerId, cand)) {
         if (this._armPoses[side] === "normal" || cand === this._armPoses[side] || p.poseLockTimer <= 0) {
@@ -2411,6 +2348,18 @@ export class DestructionController {
 
     const prevPose = this._armPoses[side];
     if (this.engine && typeof this.engine.setLayerPose === "function" && desiredPose !== prevPose) {
+      const sideCalib = this._guardCalib[side];
+      const prevShield = sideCalib?.[prevPose]?.shield || sideCalib?.normal?.shield;
+      const nextShield = sideCalib?.[desiredPose]?.shield || sideCalib?.normal?.shield;
+      if (prevShield && nextShield) {
+        const sdx = prevShield[0] - nextShield[0];
+        const sdy = prevShield[1] - nextShield[1];
+        const sideSign = side === "left" ? 1 : -1;
+        // Start newly swapped pose biased back toward prior pose's shield position, then settle crisply
+        p.swapOffX = clamp(sdx * 0.28, -36, 36);
+        p.swapOffY = clamp(sdy * 0.14, -46, 46);
+        p.swapOffRot = clamp((-sdy / 420) * 0.11 * sideSign, -0.13, 0.13);
+      }
       this.engine.setLayerPose(layerId, desiredPose);
       this.setArmGuardPose(side, desiredPose);
       p.poseLockTimer = POSE_SWITCH_COOLDOWN_SEC;
@@ -2418,22 +2367,36 @@ export class DestructionController {
       else this.threat.armRSwapPop = 1.0;
     }
 
-    // Solve clean collarbone-anchored rigid guard rotation (0% warping, 0px collarbone gap)
+    // Decay pose-swap arrival offset smoothly (~110ms crisp settle, zero alpha ghosting)
+    const swapDecay = Math.exp(-16.5 * safeDt);
+    p.swapOffX *= swapDecay;
+    p.swapOffY *= swapDecay;
+    p.swapOffRot *= swapDecay;
+    if (Math.abs(p.swapOffX) < 0.05) p.swapOffX = 0;
+    if (Math.abs(p.swapOffY) < 0.05) p.swapOffY = 0;
+    if (Math.abs(p.swapOffRot) < 0.0005) p.swapOffRot = 0;
+
+    // Solve clean collarbone-anchored rigid guard rotation + inward shoulder protraction
     let targetRot = 0;
     let targetTx = 0;
     let targetTy = 0;
     if (p.engage > 0.02 && !disabled && !stunned) {
       const solved = this._solveArmRigidGuard(side, this._armPoses[side], p.aimX, p.aimY);
-      const w = this._armPoses[side] !== "normal" ? clamp((p.engage - 0.12) / 0.42, 0, 1) : p.engage * 0.72;
+      const w = this._armPoses[side] !== "normal" ? clamp((p.engage - 0.10) / 0.36, 0, 1) : p.engage * 0.78;
       targetRot = solved.rot * w;
       targetTx = solved.tx * w;
       targetTy = solved.ty * w;
     }
 
-    const kSteer = 1 - Math.exp(-(stunned ? 16.0 : 16.0) * safeDt);
+    const steerRate = stunned ? 16.0 : 12.0 + effSpeedScale * 6.0;
+    const kSteer = 1 - Math.exp(-steerRate * safeDt);
     p.rot += (targetRot - p.rot) * kSteer;
     p.tx += (targetTx - p.tx) * kSteer;
     p.ty += (targetTy - p.ty) * kSteer;
+
+    const finalRot = p.rot + p.swapOffRot;
+    const finalTx = p.tx + p.swapOffX;
+    const finalTy = p.ty + p.swapOffY;
 
     const guardName =
       this._armPoses[side] === "guard_high"
@@ -2450,18 +2413,18 @@ export class DestructionController {
       this.threat.armLGuard = guardName;
       this.threat.armLGuardPose = this._armPoses.left;
       this.threat.armLGuardAmt = p.engage;
-      this.threat.armLRot = p.rot;
-      this.threat.armLTx = p.tx;
-      this.threat.armLTy = p.ty;
+      this.threat.armLRot = finalRot;
+      this.threat.armLTx = finalTx;
+      this.threat.armLTy = finalTy;
       this.threat.armLAimX = p.aimX;
       this.threat.armLAimY = p.aimY;
     } else {
       this.threat.armRGuard = guardName;
       this.threat.armRGuardPose = this._armPoses.right;
       this.threat.armRGuardAmt = p.engage;
-      this.threat.armRRot = p.rot;
-      this.threat.armRTx = p.tx;
-      this.threat.armRTy = p.ty;
+      this.threat.armRRot = finalRot;
+      this.threat.armRTx = finalTx;
+      this.threat.armRTy = finalTy;
       this.threat.armRAimX = p.aimX;
       this.threat.armRAimY = p.aimY;
     }
@@ -2492,12 +2455,12 @@ export class DestructionController {
    *   Priority 2: `pat_fire`  — pat down burning reachable part when not guarding a live threat
    *   Priority 3: `plug_leak` — press intact hand over leaking belly fuel tank to suppress gush
    */
-  _updateSelfAid(safeDt, W, H, statusFlags) {
+  _updateSelfAid(safeDt, W, H, statusFlags, isSleeping = false) {
     const sa = this.selfAid;
     sa.plugActive = false;
 
     const coreTorsoShort = Boolean(statusFlags?.torsoShorted && this.components.power_core.hp < 0.72);
-    if (!this.autoGuard || this.faults.coreOffline || coreTorsoShort) {
+    if (!this.autoGuard || this.faults.coreOffline || coreTorsoShort || isSleeping) {
       sa.action = "none";
       sa.armSide = null;
       sa.targetPartId = null;
@@ -2708,10 +2671,26 @@ export class DestructionController {
     let goalY = H * 0.35;
     let speedScaleL = 1.0;
     let speedScaleR = 1.0;
+    let riseScaleL = 1.0;
+    let riseScaleR = 1.0;
     let blindGuardActive = false;
 
+    const agentState = rig?.stateName || "idle";
+    const isSleeping = agentState === "sleeping";
+    const isDrowsy = agentState === "drowsy";
     const canSee = this.hasWorkingVision();
-    if (this.autoGuard && !this.faults.coreOffline) {
+
+    if (isSleeping) {
+      // Sleeping: zero hover guard reaction (first hit lands unguarded and startles awake into idle)
+      this._preemptiveHoldTimer = 0;
+      this._stateGuardHesitation = 0;
+      this._blindSideHesitation.left = 0;
+      this._blindSideHesitation.right = 0;
+      this._blindSideHesitation.seeing = 0;
+      this._blindReaction.pending = false;
+      this._blindReaction.active = false;
+      t.visionActive = false;
+    } else if (this.autoGuard && !this.faults.coreOffline) {
       if (canSee) {
         // Working optics: preemptively track approaching threat (with brief stance-hold hysteresis)
         this._blindReaction.pending = false;
@@ -2734,41 +2713,108 @@ export class DestructionController {
           goalY = this._lastSeenThreatY;
           const goalNormX = goalX / W;
 
-          // 1-eye degraded peripheral vision on the destroyed eye's side
+          // Rapid threat feints (> 210px jump) partially re-trigger hesitation for drowsy / 1-eye vision
+          const goalJump = Math.hypot(goalX - this._lastHesitationX, goalY - this._lastHesitationY);
+          if (goalJump > 210) {
+            this._lastHesitationX = goalX;
+            this._lastHesitationY = goalY;
+            if (isDrowsy) {
+              this._stateGuardHesitation = Math.min(this._stateGuardHesitation, DROWSY_GUARD_HESITATION_SEC * 0.45);
+            }
+          }
+
+          // 1-eye degraded peripheral vision on the destroyed eye's side + mild depth lag on seeing side
           const leftEyeDeadOnly = this.faults.opticLBroken && !this.faults.opticRBroken; // viewer's RIGHT is blind side
           const rightEyeDeadOnly = this.faults.opticRBroken && !this.faults.opticLBroken; // viewer's LEFT is blind side
-          const onDeadLeftSide = leftEyeDeadOnly && goalNormX > 0.53;
-          const onDeadRightSide = rightEyeDeadOnly && goalNormX < 0.47;
+          const oneEyeDead = leftEyeDeadOnly || rightEyeDeadOnly;
+          const onDeadLeftSide = leftEyeDeadOnly && goalNormX > 0.50;
+          const onDeadRightSide = rightEyeDeadOnly && goalNormX < 0.50;
 
+          let opticReady = true;
           if (onDeadLeftSide) {
+            if (goalJump > 180) {
+              this._blindSideHesitation.left = Math.min(
+                this._blindSideHesitation.left,
+                ONE_EYE_BLIND_SIDE_HESITATION_SEC * 0.35
+              );
+            }
             this._blindSideHesitation.left += safeDt;
+            this._blindSideHesitation.right = 0;
+            this._blindSideHesitation.seeing = 0;
             if (this._blindSideHesitation.left >= ONE_EYE_BLIND_SIDE_HESITATION_SEC) {
-              guardGoalActive = true;
-              speedScaleL = 0.44;
-              speedScaleR = 0.52;
+              speedScaleL *= 0.34;
+              speedScaleR *= 0.44;
+              riseScaleL *= 0.52;
+              riseScaleR *= 0.62;
+            } else {
+              opticReady = false;
             }
           } else if (onDeadRightSide) {
+            if (goalJump > 180) {
+              this._blindSideHesitation.right = Math.min(
+                this._blindSideHesitation.right,
+                ONE_EYE_BLIND_SIDE_HESITATION_SEC * 0.35
+              );
+            }
             this._blindSideHesitation.right += safeDt;
+            this._blindSideHesitation.left = 0;
+            this._blindSideHesitation.seeing = 0;
             if (this._blindSideHesitation.right >= ONE_EYE_BLIND_SIDE_HESITATION_SEC) {
-              guardGoalActive = true;
-              speedScaleR = 0.44;
-              speedScaleL = 0.52;
+              speedScaleR *= 0.34;
+              speedScaleL *= 0.44;
+              riseScaleR *= 0.52;
+              riseScaleL *= 0.62;
+            } else {
+              opticReady = false;
+            }
+          } else if (oneEyeDead) {
+            this._blindSideHesitation.left = 0;
+            this._blindSideHesitation.right = 0;
+            this._blindSideHesitation.seeing += safeDt;
+            if (this._blindSideHesitation.seeing >= ONE_EYE_SEEING_SIDE_HESITATION_SEC) {
+              speedScaleL *= 0.76;
+              speedScaleR *= 0.76;
+              riseScaleL *= 0.82;
+              riseScaleR *= 0.82;
+            } else {
+              opticReady = false;
             }
           } else {
             this._blindSideHesitation.left = 0;
             this._blindSideHesitation.right = 0;
-            guardGoalActive = true;
+            this._blindSideHesitation.seeing = 0;
           }
+
+          // Drowsy state: strongly delayed groggy realization & sluggish arm pursuit
+          let stateReady = true;
+          if (isDrowsy) {
+            this._stateGuardHesitation += safeDt;
+            if (this._stateGuardHesitation >= DROWSY_GUARD_HESITATION_SEC) {
+              speedScaleL *= DROWSY_GUARD_SPEED_SCALE;
+              speedScaleR *= DROWSY_GUARD_SPEED_SCALE;
+              riseScaleL *= 0.38;
+              riseScaleR *= 0.38;
+            } else {
+              stateReady = false;
+            }
+          } else {
+            this._stateGuardHesitation = 0;
+          }
+
+          guardGoalActive = opticReady && stateReady;
         } else {
           this._blindSideHesitation.left = 0;
           this._blindSideHesitation.right = 0;
+          this._blindSideHesitation.seeing = 0;
+          this._stateGuardHesitation = 0;
         }
       } else {
         // Completely blind (both eyes destroyed): ZERO preemptive reaction; belatedly guard last struck spot after latency!
         this._preemptiveHoldTimer = 0;
+        this._stateGuardHesitation = 0;
         const br = this._blindReaction;
         if (br.pending) {
-          br.delayTimer -= safeDt;
+          br.delayTimer -= safeDt * (isDrowsy ? 0.55 : 1.0);
           if (br.delayTimer <= 0) {
             br.pending = false;
             br.active = true;
@@ -2783,8 +2829,11 @@ export class DestructionController {
             blindGuardActive = true;
             goalX = br.x;
             goalY = br.y;
-            speedScaleL = 0.78;
-            speedScaleR = 0.78;
+            const drowsyMul = isDrowsy ? DROWSY_GUARD_SPEED_SCALE : 1.0;
+            speedScaleL = 0.58 * drowsyMul;
+            speedScaleR = 0.58 * drowsyMul;
+            riseScaleL = 0.70 * (isDrowsy ? 0.45 : 1.0);
+            riseScaleR = 0.70 * (isDrowsy ? 0.45 : 1.0);
           }
         }
       }
@@ -2795,7 +2844,7 @@ export class DestructionController {
     t.blindTargetX = this._blindReaction.x;
     t.blindTargetY = this._blindReaction.y;
 
-    // Decide which intact arm(s) engage the current guard target (dual-arm center boxing guard; solo arm compensates!)
+    // Decide which intact arm(s) engage the current guard target (dual-arm center boxing shell; solo arm compensates!)
     let wantL = false;
     let wantR = false;
     let goalLX = goalX;
@@ -2813,15 +2862,15 @@ export class DestructionController {
       wantR = canR && (dualZone || gNormX <= 0.56 || !canL);
 
       if (wantL && wantR) {
-        // Subtle dual-arm spacing so both gauntlets close seamlessly side-by-side over the target
-        const sep = gNormY < 0.28 ? 22 : 16;
+        // Calibrated dual-arm spacing so both gauntlets meet snugly right over the centerline x=876
+        const sep = gNormY < 0.28 ? 24 : gNormY < 0.43 ? 62 : 54;
         goalLX = goalX + sep;
         goalRX = goalX - sep;
       }
     }
 
     // Autonomous MDS Self-Aid (`brush_off`, `pat_fire`, `plug_leak`) takes control of a free intact arm
-    const sa = this._updateSelfAid(safeDt, W, H, statusFlags);
+    const sa = this._updateSelfAid(safeDt, W, H, statusFlags, isSleeping);
     if (sa.action !== "none" && sa.armSide) {
       const saY = clamp(sa.targetY, H * 0.12, H * 0.58);
       if (sa.armSide === "left") {
@@ -2829,16 +2878,18 @@ export class DestructionController {
         goalLX = sa.targetX;
         goalLY = saY;
         speedScaleL = Math.max(speedScaleL, sa.action === "brush_off" ? 1.0 : 0.85);
+        riseScaleL = Math.max(riseScaleL, sa.action === "brush_off" ? 1.0 : 0.85);
       } else {
         wantR = true;
         goalRX = sa.targetX;
         goalRY = saY;
         speedScaleR = Math.max(speedScaleR, sa.action === "brush_off" ? 1.0 : 0.85);
+        riseScaleR = Math.max(riseScaleR, sa.action === "brush_off" ? 1.0 : 0.85);
       }
     }
 
-    this._stepArmPursuit("left", safeDt, wantL, goalLX, goalLY, speedScaleL, W, H);
-    this._stepArmPursuit("right", safeDt, wantR, goalRX, goalRY, speedScaleR, W, H);
+    this._stepArmPursuit("left", safeDt, wantL, goalLX, goalLY, speedScaleL, riseScaleL, W, H);
+    this._stepArmPursuit("right", safeDt, wantR, goalRX, goalRY, speedScaleR, riseScaleR, W, H);
 
     // Subtle combat stance hunch & elevation crouch so guard arms stay anatomically planted
     const anyArmGuardActive =
@@ -2904,15 +2955,14 @@ export class DestructionController {
 
         const sparkRate = isSocket ? 2.6 : isCore ? 1.85 : isOptic ? 0.85 : isFuelTank ? 0.35 : 0.65;
         const smokeRate = isSocket ? 1.8 : isCore ? 2.15 : isOptic ? 0.70 : 1.0;
-        // High-volume continuous fuel gush from leaking belly fuel tank (suppressed 70% while plugged!);
-        // keep non-fuel hydraulic limb oil leaks untouched at their subtle 0.25/s rate.
+        // Unified cel-shaded metaball oil streams & armor-clinging rivulets (belly fuel tank vs sockets vs limbs)
         const oilRate =
           isFuelTank && tank.leaking && tank.fuel > 0
-            ? (9.5 + (1.0 - tank.hp) * 14.0) * plugScale
+            ? (9.0 + (1.0 - tank.hp) * 9.0) * plugScale
             : isSocket
-            ? 0.45
+            ? 1.4
             : isHydraulic
-            ? 0.25
+            ? 0.65
             : 0.0;
 
         b.sparkAcc += safeDt * sparkRate * inten;
@@ -2933,10 +2983,11 @@ export class DestructionController {
         if (b.oilAcc >= 1.0) {
           b.oilAcc -= 1.0;
           worldPt = worldPt || this.engine.transformLayerPoint(b.layerId, b.lx, b.ly);
+          const oilAnchor = { layerId: b.layerId, lx: b.lx, ly: b.ly };
           if (isFuelTank && typeof vfx.spawnFuelLeak === "function") {
-            vfx.spawnFuelLeak(worldPt.x, worldPt.y, inten, tank.ruptured);
+            vfx.spawnFuelLeak(worldPt.x, worldPt.y, inten, tank.ruptured, oilAnchor);
           } else {
-            vfx.spawnBreachLeak(worldPt.x, worldPt.y, "oil", inten * 0.8);
+            vfx.spawnBreachLeak(worldPt.x, worldPt.y, "oil", inten * 0.85, oilAnchor);
           }
         }
       }

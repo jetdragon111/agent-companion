@@ -290,7 +290,7 @@ uniform sampler2D uRimMaskTex;    // Pre-baked 1/4-res R8 static ambient rim mas
 uniform int   uUseRimMask;
 uniform int   uUseDamage;         // 1 when destruction damage mask is active on this layer
 uniform sampler2D uDamageTex;     // RGBA8: R=breach, G=cracks, B=scorch, A=live molten heat glow
-uniform int   uHasInternalTex;    // 1 when Phase D2 per-layer internal illustration is bound
+uniform int   uHasInternalTex;    // 0=procedural fallback, 1=internal anatomy texture, 2=transparent plate cutout (reveals underlying layer)
 uniform sampler2D uInternalTex;   // Optional pixel-aligned internal anatomy texture
 
 out vec4 outColor;
@@ -496,13 +496,36 @@ void main() {
       float outerLip = smoothstep(0.24, 0.48, jaggedBreach) * (1.0 - smoothstep(0.48, 0.68, jaggedBreach));
       float innerHole = smoothstep(0.46, 0.60, jaggedBreach);
 
-      vec3 innerRgb;
+      vec3 innerRgb = vec3(0.0);
       float innerAlpha = 1.0;
       if (uHasInternalTex == 1) {
         vec4 iTex = texture(uInternalTex, vTexCoord);
         innerAlpha = iTex.a;
         innerRgb = iTex.rgb;
-      } else {
+
+        // Micro-dent / concave surface buckling on damaged exposed internal machinery (keeps outlines sharp)
+        if (intDmg > 0.04 && innerAlpha > 0.85) {
+          float iBaseLum = dot(innerRgb, vec3(0.299, 0.587, 0.114));
+          float iNotInk = smoothstep(0.08, 0.22, iBaseLum);
+          if (iNotInk > 0.01) {
+            vec2 idStep = uTexelSize * 5.0;
+            float rL = texture(uDamageTex, vTexCoord - vec2(idStep.x, 0.0)).r;
+            float rR = texture(uDamageTex, vTexCoord + vec2(idStep.x, 0.0)).r;
+            float rU = texture(uDamageTex, vTexCoord - vec2(0.0, idStep.y)).r;
+            float rD = texture(uDamageTex, vTexCoord + vec2(0.0, idStep.y)).r;
+            vec2 iGrad = vec2(rR - rL, rD - rU);
+            float iDentW = iNotInk * clamp(intDmg, 0.0, 1.0);
+            vec2 iBuckleUv = clamp(iGrad * 4.5 * iDentW, vec2(-2.2), vec2(2.2)) * uTexelSize;
+            vec4 bInner = texture(uInternalTex, vTexCoord + iBuckleUv);
+            if (bInner.a > 0.85) {
+              float bLum = dot(bInner.rgb, vec3(0.299, 0.587, 0.114));
+              innerRgb = mix(innerRgb, bInner.rgb, iDentW * smoothstep(0.08, 0.20, bLum) * 0.72);
+            }
+            float iSlope = clamp(dot(iGrad, vec2(0.7071, 0.7071)) * 2.2, -0.32, 0.32) * iDentW;
+            innerRgb = clamp(innerRgb * (1.0 + iSlope * 0.42) + max(0.0, iSlope) * vec3(0.08, 0.09, 0.11), 0.0, 1.0);
+          }
+        }
+      } else if (uHasInternalTex == 0) {
         // High-res recessed carbon myofibril weave + matte gunmetal struts + copper conduit hint
         vec2 p = vLocalPos;
         float fiberWave = sin(p.x * 0.22 + sin(p.y * 0.06) * 2.2) * 0.5 + 0.5;
@@ -514,26 +537,44 @@ void main() {
         innerRgb = mix(innerRgb, vec3(0.44, 0.30, 0.18), pipeMask * 0.38);
       }
 
-      // Progressive internal machinery damage (charring, crushed fractures, carbonized blackening;
-      // never erodes internal alpha so internal anatomy never punches through into empty holes)
-      if (intDmg > 0.005) {
-        float iLum = dot(innerRgb, vec3(0.299, 0.587, 0.114));
-        vec3 charredCol = vec3(iLum * 0.14 + 0.015, iLum * 0.13 + 0.014, iLum * 0.15 + 0.018);
-        float charNoise = 0.84 + 0.16 * sin(vLocalPos.x * 0.19 + vLocalPos.y * 0.13);
-        float charAmt = clamp(intDmg * 0.92 * charNoise, 0.0, 0.94);
-        innerRgb = mix(innerRgb, charredCol, charAmt);
-        // Deep blackened cracks & scorched crush gouges across damaged internals
-        float intCrack = smoothstep(0.20, 0.72, crack) * clamp(0.35 + intDmg * 0.65, 0.0, 1.0);
-        innerRgb = mix(innerRgb, vec3(0.015, 0.016, 0.020), intCrack * 0.85);
+      // Visibility-preserving internal mechanical wear (retains >= 65% illustration brightness & hue;
+      // shows damage via bright metallic scratches, hairline fractures, micro-dents & warm crease glow)
+      if (uHasInternalTex != 2 && intDmg > 0.005) {
+        vec3 temperTint = vec3(0.76, 0.72, 0.70);
+        float wearAmt = clamp(intDmg * 0.72, 0.0, 0.72);
+        innerRgb = mix(innerRgb, innerRgb * temperTint, wearAmt);
+
+        // Bright scraped-metal highlights along fractures + fine directional graze scratches
+        float scratchDir = sin(vLocalPos.x * 0.26 + vLocalPos.y * 0.19 + sin(vLocalPos.y * 0.07) * 2.4);
+        float scratchFine = smoothstep(0.86, 0.98, abs(scratchDir)) * smoothstep(0.14, 0.55, intDmg);
+        float scrapeEdge = smoothstep(0.08, 0.38, crack) * (1.0 - smoothstep(0.38, 0.74, crack));
+        float brightScrape = clamp(scrapeEdge * (0.48 + intDmg * 0.42) + scratchFine * 0.42, 0.0, 0.78);
+        vec3 steelGleam = mix(innerRgb * 1.45 + vec3(0.12, 0.14, 0.17), vec3(0.84, 0.88, 0.94), 0.52);
+        innerRgb = mix(innerRgb, clamp(steelGleam, 0.0, 1.0), brightScrape);
+
+        // Crisp narrow hairline fracture core (bounded contrast; never paints over the asset with black)
+        float hairCrack = smoothstep(0.46, 0.86, crack) * clamp(0.35 + intDmg * 0.45, 0.0, 0.62);
+        innerRgb = mix(innerRgb, innerRgb * 0.26 + vec3(0.02, 0.022, 0.028), hairCrack);
+
+        // Subtle warm thermal amber oxidation along deep battered fractures
+        float emberCrease = smoothstep(0.34, 0.78, crack) * smoothstep(0.28, 0.85, intDmg) * 0.22;
+        innerRgb = clamp(innerRgb + vec3(0.85, 0.34, 0.08) * emberCrease, 0.0, 1.0);
       }
 
       // Overhang drop shadow inside breach + crisp sheared metallic thickness bevel on the lip
-      float shadowLip = clamp((1.0 - bTL) * 0.82 + (1.0 - jaggedBreach) * 0.52, 0.0, 0.88);
-      innerRgb *= (1.0 - shadowLip * 0.66) * (1.0 - scorch * 0.34);
+      float shadowLip = clamp((1.0 - bTL) * 0.78 + (1.0 - jaggedBreach) * 0.44, 0.0, 0.82);
+      innerRgb *= (1.0 - shadowLip * 0.40) * (1.0 - scorch * 0.14);
       float bevelLight = clamp(0.42 + (bBR - bTL) * 0.85, 0.16, 0.96);
       vec3 bevelCol = mix(vec3(0.20, 0.23, 0.28), vec3(0.72, 0.78, 0.85), bevelLight);
 
-      if (uHasInternalTex == 1) {
+      if (uHasInternalTex == 2) {
+        // Transparent exterior-plate breach cutout (e.g. brow_l / brow_r reveals underlying head_base cleanly)
+        float holeAlpha = alpha * (1.0 - innerHole);
+        float lipAlpha = max(holeAlpha, alpha * outerLip * 0.92);
+        rgb = mix(rgb, bevelCol, outerLip * 0.78);
+        alpha = lipAlpha;
+        if (alpha < 0.004) discard;
+      } else if (uHasInternalTex == 1) {
         // True transparent cutout ONLY where internal illustration itself is hollow/empty
         // (e.g. tail_back rib gaps or outer pauldron/thigh armor margins beyond the inner frame)
         float holeAlpha = mix(alpha, alpha * innerAlpha, innerHole);
@@ -923,6 +964,11 @@ export class WebGL2RigEngine {
     this.rimStrength = 0.24;
     this.rimStrengthTarget = 0.24;
     this.vfx = new WebGL2ParticleVFX(this.gl);
+    this.vfx.setLayerPointResolver((layerId, lx, ly) => {
+      const layer = this.layerMap.get(layerId);
+      if (!layer || (layer.pose && layer.pose.opacity <= 0.01)) return null;
+      return this.transformLayerPoint(layerId, lx, ly);
+    });
     this._identityMat = mat3Identity();
     this._lastViewProj = mat3Identity();
     this._lastInvViewProj = mat3Identity();
@@ -3079,16 +3125,18 @@ export class WebGL2RigEngine {
           gl.uniform1i(u.useDamage, 1);
           lastUseDamage = 1;
         }
-        if (layer.internalTexture) {
+        const internalMode = layer.internalTexture
+          ? 1
+          : layer.id === "brow_l" || layer.id === "brow_r" || layer.def?.breachCutout
+          ? 2
+          : 0;
+        if (internalMode === 1) {
           gl.activeTexture(gl.TEXTURE4);
           gl.bindTexture(gl.TEXTURE_2D, layer.internalTexture);
-          if (lastHasInternal !== 1) {
-            gl.uniform1i(u.hasInternalTex, 1);
-            lastHasInternal = 1;
-          }
-        } else if (lastHasInternal !== 0) {
-          gl.uniform1i(u.hasInternalTex, 0);
-          lastHasInternal = 0;
+        }
+        if (lastHasInternal !== internalMode) {
+          gl.uniform1i(u.hasInternalTex, internalMode);
+          lastHasInternal = internalMode;
         }
       } else if (lastUseDamage !== 0) {
         gl.uniform1i(u.useDamage, 0);

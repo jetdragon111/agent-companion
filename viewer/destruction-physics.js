@@ -279,8 +279,8 @@ export class OrdnanceManager {
     }
     this.items.push(item);
 
-    // Working optics spot the incoming thrown bomb immediately
-    if (ctrl.hasWorkingVision()) {
+    // Working optics spot the incoming thrown bomb immediately (unless asleep)
+    if (ctrl.hasWorkingVision() && rig?.stateName !== "sleeping") {
       ctrl.updateThreatPointer(worldPt.x, worldPt.y, true);
     }
     if (ctrl._canPlayToolSfx("dmg_sticky_throw", 0.06)) {

@@ -228,7 +228,11 @@ registerStatusEffect({
           tank.ruptured = true;
           const worldPt = mgr.resolveWorldPoint(inst);
           if (worldPt && mgr.ctrl.engine?.vfx?.spawnOilRupture) {
-            mgr.ctrl.engine.vfx.spawnOilRupture(worldPt.x, worldPt.y);
+            mgr.ctrl.engine.vfx.spawnOilRupture(worldPt.x, worldPt.y, {
+              layerId: inst.partId,
+              lx: inst.lx,
+              ly: inst.ly,
+            });
           }
           if (worldPt && mgr.ctrl.engine?.vfx?.spawnFirePlume) {
             for (let k = 0; k < 6; k++) {

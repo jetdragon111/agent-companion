@@ -643,7 +643,7 @@ export class MechaSharkRig {
    */
   handleDamageImpact(ev) {
     if (!ev) return;
-    if (this.stateName === "sleeping" || this.stateName === "drowsy") {
+    if (this.stateName === "sleeping" || (this.stateName === "drowsy" && !ev.guarded)) {
       this._wakeFromDrowsy(true, true, this.stateName, false);
     }
     const W = this.engine?.canvasWidth || 1752;
@@ -1482,9 +1482,6 @@ export class MechaSharkRig {
     const dmgCtrl = this.destruction && this.destruction.enabled ? this.destruction : null;
     if (dmgCtrl) {
       dmgCtrl.update(rawSafeDt, this);
-    }
-    if (this.destruction && this.destruction.errorStressCracks && typeof this.destruction.updateAgentStress === "function") {
-      this.destruction.updateAgentStress(rawSafeDt, this);
     }
     const safeDt = dmgCtrl && dmgCtrl.getHitstopActive() ? rawSafeDt * 0.12 : rawSafeDt;
     const realDt = Math.max(rawSafeDt, Math.min(Number(wallDt) || rawSafeDt, 3600));

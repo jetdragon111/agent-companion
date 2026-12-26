@@ -52,6 +52,15 @@
       </svg>
     </button>
     <div class="dtool-group">
+      <button class="dtool-btn" data-dtool="hand" title="Hand (Interact / Pet)" aria-label="Hand (Interact / Pet)" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2"></path>
+          <path d="M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2"></path>
+          <path d="M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8"></path>
+          <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"></path>
+        </svg>
+      </button>
+      <span class="dtool-mini-sep" aria-hidden="true"></span>
       <button class="dtool-btn active" data-dtool="hammer" title="Impact Hammer" aria-label="Impact Hammer" aria-pressed="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="m15 12-8.5 8.5a2.12 2.12 0 1 1-3-3L12 9"></path>
@@ -331,11 +340,16 @@
               <span data-i18n="lblDestructionMode">Enable Destruction</span>
               <span class="switch-pill" aria-hidden="true"></span>
             </button>
-            <button class="switch-row" id="swErrorStressCracks" role="switch" aria-checked="false" title="Show cosmetic armor stress cracks during prolonged agent errors or overheat (auto-repaired on Done)">
-              <span data-i18n="lblErrorStressCracks">Error / Overheat Cracks</span>
-              <span class="switch-pill" aria-hidden="true"></span>
-            </button>
             <div class="destruction-controls-wrap dimmed" id="destructionControlsWrap">
+              <button class="hand-tool-btn" data-dtool="hand" title="Hand (Interact / Pet)" aria-pressed="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2"></path>
+                  <path d="M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2"></path>
+                  <path d="M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8"></path>
+                  <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"></path>
+                </svg>
+                <span data-i18n="btnHandLabel">Hand (Interact / Pet)</span>
+              </button>
               <div class="destruction-hud-tools" id="destructionHudTools" role="group" aria-label="Destruction Tool">
                 <button class="seg-btn active" data-dtool="hammer" title="Impact Hammer" aria-pressed="true">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 12-8.5 8.5a2.12 2.12 0 1 1-3-3L12 9"></path><path d="M17.64 15 22 10.64"></path><path d="m20.91 11.7-1.25-1.25c-.6-.6-.93-1.4-.93-2.25v-.86L16.01 4.6a5.56 5.56 0 0 0-3.94-1.64H9l.92.82A6.18 6.18 0 0 1 12 8.4v1.56l2 2h2.47l2.26 1.91"></path></svg>
@@ -519,8 +533,8 @@
         enabled: false,
         tool: "hammer",
         autoGuard: false,
-        errorStressCracks: false,
         isSupported() { return false; },
+        isHandTool() { return false; },
         threat: {
           active: false,
           visionActive: false,
@@ -544,8 +558,6 @@
         setEnabled() {},
         setTool() {},
         setAutoGuard() {},
-        setErrorStressCracks() {},
-        updateAgentStress() {},
         repairAll() {},
         updateThreatPointer() {},
         applyImpact() { return null; },
@@ -864,11 +876,11 @@
           btnHeat2: "Heat T2",
           secDestruction: "Destruction Mode",
           lblDestructionMode: "Enable Destruction",
-          lblErrorStressCracks: "Error / Overheat Cracks",
-          tipErrorStressCracks: "Show cosmetic armor stress cracks during prolonged agent errors or overheat (auto-repaired on Done)",
           lblAutoGuard: "Auto Guard",
           btnRepairAll: "Repair All",
           btnRepairShort: "Repair",
+          toolHand: "Hand (Interact / Pet)",
+          btnHandLabel: "Hand (Interact / Pet)",
           toolHammer: "Impact Hammer",
           toolLaser: "Laser Cutter (Drag)",
           toolRailgun: "Railgun Shot",
@@ -1011,11 +1023,11 @@
           btnHeat2: "과열 2단계",
           secDestruction: "파괴 모드",
           lblDestructionMode: "파괴 모드 켜기",
-          lblErrorStressCracks: "오류 · 과열 균열",
-          tipErrorStressCracks: "장시간 에이전트 오류 또는 과열 시 외장갑에 장식용 스트레스 균열을 표시합니다 (완료 시 자동 복구)",
           lblAutoGuard: "자동 방어 (가드)",
           btnRepairAll: "전체 수리",
           btnRepairShort: "수리",
+          toolHand: "손 (쓰다듬기 · 일반 조작)",
+          btnHandLabel: "손 (일반 조작 · 쓰다듬기)",
           toolHammer: "충격 해머",
           toolLaser: "레이저 커터 (드래그)",
           toolRailgun: "관통 레일건",
@@ -1965,6 +1977,7 @@
           if (dict.cameras[k]) btn.textContent = dict.cameras[k];
         }
         const toolTipMap = {
+          hand: dict.toolHand,
           hammer: dict.toolHammer,
           laser: dict.toolLaser,
           railgun: dict.toolRailgun,
@@ -1983,8 +1996,6 @@
         if (btnExitD && dict.tipExitDestruction) btnExitD.title = dict.tipExitDestruction;
         const dbarGripEl = document.getElementById("dbarGrip");
         if (dbarGripEl && dict.tipDragDestructionBar) dbarGripEl.title = dict.tipDragDestructionBar;
-        const swStressEl = document.getElementById("swErrorStressCracks");
-        if (swStressEl && dict.tipErrorStressCracks) swStressEl.title = dict.tipErrorStressCracks;
         syncStateBadgeUi(rig.stateName, currentStatusDetail);
         syncUpdateUi();
         if (persistLocal) {
@@ -2597,14 +2608,7 @@
 
       // Destruction Mode Controls (default OFF; zero overhead when off)
       const swDestructionMode = document.getElementById("swDestructionMode");
-      const swErrorStressCracks = document.getElementById("swErrorStressCracks");
       const swAutoGuard = document.getElementById("swAutoGuard");
-      const STRESS_CRACKS_KEY = "mechaShark.errorStressCracks";
-      try {
-        if (localStorage.getItem(STRESS_CRACKS_KEY) === "1") {
-          destruction.setErrorStressCracks(true);
-        }
-      } catch (_) {}
       const destructionStatusLabel = document.getElementById("destructionStatusLabel");
       const destructionControlsWrap = document.getElementById("destructionControlsWrap");
       const btnRepairAll = document.getElementById("btnRepairAll");
@@ -2637,7 +2641,7 @@
         }
         destructionBarRoot.classList.add("custom-pos");
         const rect = destructionBarRoot.getBoundingClientRect();
-        const w = rect.width > 0 ? rect.width : 288;
+        const w = rect.width > 0 ? rect.width : 318;
         const h = rect.height > 0 ? rect.height : 34;
         const maxX = Math.max(8, window.innerWidth - w - 8);
         const maxY = Math.max(8, window.innerHeight - h - 8);
@@ -2706,11 +2710,10 @@
 
       syncDestructionUi = () => {
         const on = destruction.enabled;
+        const handMode = on && Boolean(destruction.isHandTool?.());
         document.body.classList.toggle("destruction-mode", on);
+        document.body.classList.toggle("destruction-hand-mode", handMode);
         if (swDestructionMode) swDestructionMode.setAttribute("aria-checked", on ? "true" : "false");
-        if (swErrorStressCracks) {
-          swErrorStressCracks.setAttribute("aria-checked", destruction.errorStressCracks ? "true" : "false");
-        }
         if (swAutoGuard) swAutoGuard.setAttribute("aria-checked", destruction.autoGuard ? "true" : "false");
         if (destructionStatusLabel) destructionStatusLabel.textContent = on ? "ON" : "OFF";
         if (destructionControlsWrap) destructionControlsWrap.classList.toggle("dimmed", !on);
@@ -2729,15 +2732,6 @@
       swDestructionMode?.addEventListener("click", () => {
         sfx.unlock();
         destruction.setEnabled(!destruction.enabled);
-        bumpRenderActivity(true);
-      });
-      swErrorStressCracks?.addEventListener("click", () => {
-        sfx.unlock();
-        const next = !destruction.errorStressCracks;
-        destruction.setErrorStressCracks(next);
-        try {
-          localStorage.setItem(STRESS_CRACKS_KEY, next ? "1" : "0");
-        } catch (_) {}
         bumpRenderActivity(true);
       });
       btnFloatExitDestruction?.addEventListener("click", () => {
@@ -2858,7 +2852,7 @@
         if (!pointerDown && e.target === canvas) {
           lastHoverX = e.clientX;
           lastHoverY = e.clientY;
-          if (destruction.enabled && !moveUnlocked && !panViewMode) {
+          if (destruction.enabled && !destruction.isHandTool?.() && !moveUnlocked && !panViewMode) {
             const cPt = engine.screenToCanvas(e.clientX, e.clientY);
             destruction.updateThreatPointer(cPt.x, cPt.y, true);
             bumpRenderActivity(true);
@@ -2979,7 +2973,7 @@
         petAccumDx = 0;
         petAccumDy = 0;
         downHit = engine.hitTestPoint(e.clientX, e.clientY);
-        if (destruction.enabled && downHit && !e.shiftKey) {
+        if (destruction.enabled && !destruction.isHandTool?.() && downHit && !e.shiftKey) {
           dragMode = "destroy";
           const cPt = engine.screenToCanvas(e.clientX, e.clientY);
           destruction.updateThreatPointer(cPt.x, cPt.y, true);
@@ -3698,7 +3692,7 @@
           rig.setGlobalPointer(p.dxNorm ?? 0, p.dyNorm ?? 0, p.distPx ?? 0);
           // Feed real-time global cursor into Destruction Mode even over transparent desktop margins
           // so working optics anticipate approaching weapons and move arms physically into place!
-          if (destruction.enabled && !moveUnlocked && !panViewMode && !draggingDestructionBar) {
+          if (destruction.enabled && !destruction.isHandTool?.() && !moveUnlocked && !panViewMode && !draggingDestructionBar) {
             if (p.insideWindow && !isOverHudChrome(p.clientX, p.clientY)) {
               const cPt = engine.screenToCanvas(p.clientX, p.clientY);
               destruction.updateThreatPointer(cPt.x, cPt.y, true);
@@ -3892,7 +3886,6 @@
         setDestructionMode: (on) => destruction.setEnabled(Boolean(on)),
         setDestructionTool: (tool) => destruction.setTool(tool),
         setAutoGuard: (on) => destruction.setAutoGuard(Boolean(on)),
-        setErrorStressCracks: (on) => destruction.setErrorStressCracks(Boolean(on)),
         repairAll: () => destruction.repairAll(true),
         getDestructionState: () => destruction.getSnapshot(),
       };
