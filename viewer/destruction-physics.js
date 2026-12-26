@@ -577,6 +577,10 @@ export class OrdnanceManager {
     }
     this.items.push(item);
 
+    // Pre-warm target part's internal anatomy texture during the 2.4s fuse countdown so detonation has 0ms pop-in
+    if (eng && typeof eng.ensureLayerInternalLoaded === "function") {
+      eng.ensureLayerInternalLoaded(target.layerId);
+    }
     // Working optics spot the incoming thrown bomb immediately (unless asleep)
     if (ctrl.hasWorkingVision() && rig?.stateName !== "sleeping") {
       ctrl.updateThreatPointer(worldPt.x, worldPt.y, true);

@@ -364,11 +364,15 @@ export class DestructionController {
       blindTargetY: 700,
     };
 
-    // Pre-bound reusable callback & scratch objects to keep hot update() loops 0-alloc
+    // Pre-bound reusable callback, scratch objects & shared BFS buffers (0-alloc hot loops, 1 shared set)
     this._onDebrisSfx = (sfxKey, meta) => {
       if (this._canPlayToolSfx(sfxKey, 0.16)) this.onSfx(sfxKey, meta);
     };
     this._tmpOilAnchor = { layerId: "", lx: 0, ly: 0 };
+    this._bfsVisBuf = null;
+    this._bfsIntBuf = null;
+    this._bfsSeenBuf = null;
+    this._bfsQueueBuf = null;
 
     this._initCharacterConfig();
   }
@@ -705,7 +709,11 @@ export class DestructionController {
     this.enabled = next;
     if (next) {
       if (this.tool === "hand") this.tool = "hammer";
-      if (this.engine && typeof this.engine.ensureInternalTexturesLoaded === "function") {
+      // On-demand memory policy: load only shared guard exterior poses if Auto Guard is active;
+      // internal anatomy & dangling wire textures load lazily on first layer hit / severance.
+      if (this.autoGuard && this.engine && typeof this.engine.ensureGuardPosesLoaded === "function") {
+        this.engine.ensureGuardPosesLoaded();
+      } else if (this.autoGuard && this.engine && typeof this.engine.ensureInternalTexturesLoaded === "function") {
         this.engine.ensureInternalTexturesLoaded();
       }
     } else {
@@ -742,7 +750,9 @@ export class DestructionController {
   }
 
   setAutoGuard(on) {
-    this.autoGuard = Boolean(on);
+    const next = Boolean(on);
+    if (next === this.autoGuard) return;
+    this.autoGuard = next;
     if (!this.autoGuard) {
       this.threat.armLGuard = "none";
       this.threat.armRGuard = "none";
@@ -750,8 +760,19 @@ export class DestructionController {
       this._blindReaction.pending = false;
       this._blindReaction.active = false;
       this._blindReaction.holdTimer = 0;
+      if (this.engine && typeof this.engine.disposeGuardPoses === "function") {
+        this.engine.disposeGuardPoses();
+      }
+      this.setArmGuardPose("left", "normal");
+      this.setArmGuardPose("right", "normal");
+    } else if (this.enabled && this.engine && typeof this.engine.ensureGuardPosesLoaded === "function") {
+      this.engine.ensureGuardPosesLoaded();
     }
     this.onStateChange(this.getSnapshot());
+  }
+
+  hasLayerSurface(layerId) {
+    return this._surfaces.has(layerId);
   }
 
   hasAnyDamage() {
@@ -851,11 +872,18 @@ export class DestructionController {
       surf.wear = null;
     }
     this._surfaces.clear();
+    this._bfsVisBuf = null;
+    this._bfsIntBuf = null;
+    this._bfsSeenBuf = null;
+    this._bfsQueueBuf = null;
   }
 
   repairAll(withEffects = true) {
     const hadDamage = this.hasAnyDamage();
     this.disposeSurfaces();
+    if (this.engine && typeof this.engine.disposeDamagedInternals === "function") {
+      this.engine.disposeDamagedInternals();
+    }
     this.zones = this._createFreshZones();
     this.components = this._createFreshComponents();
     this.status.clear();
@@ -949,6 +977,7 @@ export class DestructionController {
       w,
       h,
       texRect: [tr[0], tr[1], tr[2], tr[3]],
+      mirrorX: Boolean(layer.activeMirrorX),
       dirty: false,
       dMinX: w,
       dMinY: h,
@@ -966,6 +995,18 @@ export class DestructionController {
       crackPx: 0,
     };
     this._surfaces.set(layerId, surf);
+    // Lazy-load this part's internal anatomy texture on first hit so it is ready with 0ms pop-in by breach time
+    if (this.engine && typeof this.engine.ensureLayerInternalLoaded === "function") {
+      this.engine.ensureLayerInternalLoaded(layerId);
+      if (
+        (layerId === "arm_left" || layerId === "arm_right") &&
+        layer.activePose &&
+        layer.activePose !== "normal" &&
+        typeof this.engine.ensureArmGuardInternalLoaded === "function"
+      ) {
+        this.engine.ensureArmGuardInternalLoaded(layer.activePose);
+      }
+    }
     return surf;
   }
 
@@ -1100,7 +1141,8 @@ export class DestructionController {
 
   _localToMask(surf, lx, ly) {
     const [rx, ry, rw, rh] = surf.texRect;
-    const u = (lx - rx) / Math.max(1, rw);
+    const rawU = (lx - rx) / Math.max(1, rw);
+    const u = surf.mirrorX ? 1.0 - rawU : rawU;
     const v = (ly - ry) / Math.max(1, rh);
     return {
       mx: u * surf.w,
@@ -1321,20 +1363,21 @@ export class DestructionController {
       (layer.id === "brow_l" || layer.id === "brow_r" || Boolean(layer.def?.breachCutout));
     const intMap = layer.internalSampleMap || null;
 
-    if (!surf._visBuf || surf._visBuf.length !== total) {
-      surf._visBuf = new Uint8Array(total);
-      surf._intBuf = new Uint8Array(total);
-      surf._seenBuf = new Uint8Array(total);
-      surf._queueBuf = new Int32Array(total);
+    if (!this._bfsVisBuf || this._bfsVisBuf.length < total) {
+      this._bfsVisBuf = new Uint8Array(total);
+      this._bfsIntBuf = new Uint8Array(total);
+      this._bfsSeenBuf = new Uint8Array(total);
+      this._bfsQueueBuf = new Int32Array(total);
     }
-    const visBuf = surf._visBuf;
-    const intBuf = surf._intBuf;
-    const seenBuf = surf._seenBuf;
-    const queue = surf._queueBuf;
+    const visBuf = this._bfsVisBuf;
+    const intBuf = this._bfsIntBuf;
+    const seenBuf = this._bfsSeenBuf;
+    const queue = this._bfsQueueBuf;
 
     const [rx, ry, rw, rh] = texRect;
     const invW = rw / Math.max(1, w);
     const invH = rh / Math.max(1, h);
+    const mirrorX = Boolean(surf.mirrorX);
 
     const sampleAlpha = (sm, lx, ly) => {
       if (!sm) return 0;
@@ -1353,7 +1396,7 @@ export class DestructionController {
         const ly = ry + (my + 0.5) * invH;
         const row = my * w;
         for (let mx = 0; mx < w; mx++) {
-          const lx = rx + (mx + 0.5) * invW;
+          const lx = mirrorX ? rx + rw - (mx + 0.5) * invW : rx + (mx + 0.5) * invW;
           const idx = row + mx;
           const extOpaque = sampleAlpha(extMap, lx, ly) >= 34;
           const intOpaque = !isCutoutMode && intMap ? sampleAlpha(intMap, lx, ly) >= 28 : false;
@@ -1362,7 +1405,7 @@ export class DestructionController {
         }
       }
 
-      seenBuf.fill(0);
+      seenBuf.fill(0, 0, total);
       const comps = [];
       let largestSize = 0;
       let largestIdx = -1;
@@ -1440,7 +1483,8 @@ export class DestructionController {
           }
 
           if (vfx && comp.cells.length >= 6 && typeof vfx.spawnDamageImpact === "function") {
-            const lx = rx + (comp.sumX / comp.cells.length + 0.5) * invW;
+            const avgX = (comp.sumX / comp.cells.length + 0.5) * invW;
+            const lx = mirrorX ? rx + rw - avgX : rx + avgX;
             const ly = ry + (comp.sumY / comp.cells.length + 0.5) * invH;
             const wp = this.engine.transformLayerPoint(surf.layerId, lx, ly);
             vfx.spawnDamageImpact(wp.x, wp.y, {
@@ -1460,12 +1504,12 @@ export class DestructionController {
       const ly = ry + (my + 0.5) * invH;
       const row = my * w;
       for (let mx = 0; mx < w; mx++) {
-        const lx = rx + (mx + 0.5) * invW;
+        const lx = mirrorX ? rx + rw - (mx + 0.5) * invW : rx + (mx + 0.5) * invW;
         const idx = row + mx;
         visBuf[idx] = sampleAlpha(extMap, lx, ly) >= 34 && data[idx * 4] < 115 ? 1 : 0;
       }
     }
-    seenBuf.fill(0);
+    seenBuf.fill(0, 0, total);
     const extComps = [];
     let extLargest = 0;
     let extLargestIdx = -1;
@@ -1546,9 +1590,18 @@ export class DestructionController {
 
     const surf = this._surfaces.get(layerId);
     if (!surf) return;
+    if (
+      poseName &&
+      poseName !== "normal" &&
+      this.engine &&
+      typeof this.engine.ensureArmGuardInternalLoaded === "function"
+    ) {
+      this.engine.ensureArmGuardInternalLoaded(poseName);
+    }
     if (layer?.texRect) {
       surf.texRect = [layer.texRect[0], layer.texRect[1], layer.texRect[2], layer.texRect[3]];
     }
+    surf.mirrorX = Boolean(layer?.activeMirrorX);
     surf.data.fill(0);
     if (surf.wear) surf.wear.fill(0);
     surf.hasHeat = false;
@@ -2643,6 +2696,9 @@ export class DestructionController {
     const cfg = SEVERABLE_PARTS[partId];
     if (!cfg || this.debris.isSevered(partId)) return null;
 
+    if (this.engine && typeof this.engine.ensureDanglingAssetsLoaded === "function") {
+      this.engine.ensureDanglingAssetsLoaded();
+    }
     this.debris.spawnSeveredPart(partId, this.engine, { dirX });
     this.faults.severedParts[partId] = true;
 

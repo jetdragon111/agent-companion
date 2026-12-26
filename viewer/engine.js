@@ -1079,6 +1079,12 @@ export class WebGL2RigEngine {
     this._bakeUnsupported = false;
     this._variantReqId = 0;
     this._internalReqId = 0;
+    this._damagedReqId = 0;
+    this._guardReqId = 0;
+    this._layerInternalPromises = new Map();
+    this._guardInternalPromises = new Map();
+    this._guardPosesPromise = null;
+    this._danglingLoadPromise = null;
     this._torsoLayer = null;
     this._danglingAssets = new Map();
     this._danglingStripMesh = null;
@@ -1569,7 +1575,7 @@ export class WebGL2RigEngine {
       }
       if (layer?.poseAssets) {
         for (const pa of layer.poseAssets.values()) {
-          if (pa?.internalTexture) this.gl.deleteTexture(pa.internalTexture);
+          if (pa?.internalTexture && !pa.sharedInternalTexture) this.gl.deleteTexture(pa.internalTexture);
           this._disposeAsset(pa);
         }
         layer.poseAssets.clear();
@@ -1577,6 +1583,7 @@ export class WebGL2RigEngine {
       if (layer) {
         layer.activeInternalFile = null;
         layer.activePose = "normal";
+        layer.activeMirrorX = false;
         layer.zOverride = null;
       }
       const baseTex = layer?.basePoseAsset?.texture || layer?.texture;
@@ -1593,6 +1600,10 @@ export class WebGL2RigEngine {
     this._renderLayers = [];
     this.layerMap.clear();
     this.evalOrder = [];
+    this._layerInternalPromises.clear();
+    this._guardInternalPromises.clear();
+    this._guardPosesPromise = null;
+    this._danglingLoadPromise = null;
     if (this.vfx?.clear) this.vfx.clear();
   }
 
@@ -1638,6 +1649,7 @@ export class WebGL2RigEngine {
       layer.internalTexture = layer.baseInternalTexture || null;
       layer.internalSampleMap = layer.baseInternalSampleMap || null;
       layer.activePose = "normal";
+      layer.activeMirrorX = false;
       layer.zOverride = null;
     } else {
       const pa = layer.poseAssets.get(targetPose);
@@ -1653,6 +1665,7 @@ export class WebGL2RigEngine {
       layer.internalTexture = pa.internalTexture || null;
       layer.internalSampleMap = pa.internalSampleMap || null;
       layer.activePose = targetPose;
+      layer.activeMirrorX = Boolean(pa.mirrorX);
       layer.zOverride = typeof pa.zOverride === "number" ? pa.zOverride : 120;
     }
 
@@ -1738,26 +1751,110 @@ export class WebGL2RigEngine {
     return this._danglingStripMesh;
   }
 
-  disposeInternalTextures() {
-    this._internalReqId++;
+  _resolveAssetUrl(relFile) {
+    if (
+      relFile.startsWith("/") ||
+      relFile.startsWith("http://") ||
+      relFile.startsWith("https://") ||
+      relFile.startsWith("skin://") ||
+      relFile.startsWith("data:") ||
+      relFile.startsWith("blob:")
+    ) {
+      return relFile;
+    }
+    return this.assetsBaseUrl + relFile;
+  }
+
+  _mirrorSampleMapX(sm, srcTexRect, canvasW) {
+    if (!sm || !sm.data) return null;
+    const { scale, width: sw, height: sh, offsetY, channels, data } = sm;
+    const mirroredOffsetX = srcTexRect
+      ? canvasW - (srcTexRect[0] + srcTexRect[2])
+      : Math.max(0, canvasW - ((sm.offsetX || 0) + sw * scale));
+    const out = new Uint8Array(data.length);
+    if (channels === 2) {
+      for (let sy = 0; sy < sh; sy++) {
+        const row = sy * sw;
+        for (let sx = 0; sx < sw; sx++) {
+          const srcIdx = (row + sx) * 2;
+          const dstIdx = (row + (sw - 1 - sx)) * 2;
+          out[dstIdx] = data[srcIdx];
+          out[dstIdx + 1] = data[srcIdx + 1];
+        }
+      }
+    } else {
+      for (let sy = 0; sy < sh; sy++) {
+        const row = sy * sw;
+        for (let sx = 0; sx < sw; sx++) {
+          out[row + (sw - 1 - sx)] = data[row + sx];
+        }
+      }
+    }
+    return {
+      scale,
+      width: sw,
+      height: sh,
+      offsetX: mirroredOffsetX,
+      offsetY,
+      channels,
+      data: out,
+    };
+  }
+
+  /**
+   * Unload all damage-triggered GPU resources (internal anatomy textures, guard-pose internal textures,
+   * and severed-socket dangling wire/hose textures) on Repair All while keeping shared guard exterior poses ready.
+   */
+  disposeDamagedInternals() {
+    this._damagedReqId++;
+    this._layerInternalPromises.clear();
+    this._guardInternalPromises.clear();
+    this._danglingLoadPromise = null;
     this._disposeDanglingAssets();
+    const gl = this.gl;
+    for (const layer of this.layers) {
+      if (!layer) continue;
+      if (layer.baseInternalTexture) {
+        gl.deleteTexture(layer.baseInternalTexture);
+        layer.baseInternalTexture = null;
+      }
+      layer.baseInternalSampleMap = null;
+      layer.internalTexture = null;
+      layer.internalSampleMap = null;
+      layer.activeInternalFile = null;
+      if (layer.poseAssets && layer.poseAssets.size > 0) {
+        for (const pa of layer.poseAssets.values()) {
+          if (pa?.internalTexture && !pa.sharedInternalTexture) {
+            gl.deleteTexture(pa.internalTexture);
+          }
+          if (pa) {
+            pa.internalTexture = null;
+            pa.internalSampleMap = null;
+            pa.sharedInternalTexture = false;
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Unload guard pose exterior (and any attached guard internal) GPU assets when Auto Guard or Destruction is turned OFF.
+   */
+  disposeGuardPoses() {
+    this._guardReqId++;
+    this._guardPosesPromise = null;
+    this._guardInternalPromises.clear();
     const gl = this.gl;
     for (const layer of this.layers) {
       if (!layer) continue;
       if (layer.activePose !== "normal") {
         this.setLayerPose(layer.id, "normal");
       }
-      if (layer.baseInternalTexture) {
-        gl.deleteTexture(layer.baseInternalTexture);
-        layer.baseInternalTexture = null;
-      }
-      layer.internalTexture = null;
-      layer.baseInternalSampleMap = null;
-      layer.internalSampleMap = null;
-      layer.activeInternalFile = null;
       if (layer.poseAssets && layer.poseAssets.size > 0) {
         for (const pa of layer.poseAssets.values()) {
-          if (pa?.internalTexture) gl.deleteTexture(pa.internalTexture);
+          if (pa?.internalTexture && !pa.sharedInternalTexture) {
+            gl.deleteTexture(pa.internalTexture);
+          }
           this._disposeAsset(pa);
         }
         layer.poseAssets.clear();
@@ -1765,146 +1862,231 @@ export class WebGL2RigEngine {
     }
   }
 
+  disposeInternalTextures() {
+    this._internalReqId++;
+    this.disposeDamagedInternals();
+    this.disposeGuardPoses();
+  }
+
   /**
-   * Lazy-load per-layer Phase D2 internal anatomy textures & Phase D3 guard pose sprites
-   * ONLY while Destruction Mode is ON (0 MB extra VRAM when OFF).
+   * On-demand loader for a single layer's base internal anatomy texture (no mipmaps -> -25% VRAM).
+   * Triggered on first damage hit to that layer so undamaged parts consume 0 MB VRAM.
    */
-  async ensureInternalTexturesLoaded(forceReload = false) {
-    if (!this.destruction?.enabled || !this.manifest || this.layers.length === 0) return;
-    const reqId = ++this._internalReqId;
+  ensureLayerInternalLoaded(layerId, forceReload = false) {
+    if (!this.destruction?.enabled || !this.manifest || !layerId) return Promise.resolve(false);
+    const layer = this.layerMap.get(layerId);
+    if (!layer) return Promise.resolve(false);
     const spec = this.getVariants()[this.currentVariant] || {};
-
-    for (const layer of this.layers) {
-      if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
-      const targetFile = this._resolveInternalFileForLayer(layer, spec);
-      if (!targetFile) {
-        if (layer.baseInternalTexture) {
-          this.gl.deleteTexture(layer.baseInternalTexture);
-          layer.baseInternalTexture = null;
-        }
-        layer.baseInternalSampleMap = null;
-        if (layer.activePose === "normal") {
-          layer.internalTexture = null;
-          layer.internalSampleMap = null;
-        }
-        layer.activeInternalFile = null;
-      } else if (forceReload || !layer.baseInternalTexture || layer.activeInternalFile !== targetFile) {
-        const isDirectUrl =
-          targetFile.startsWith("/") ||
-          targetFile.startsWith("http://") ||
-          targetFile.startsWith("https://") ||
-          targetFile.startsWith("skin://") ||
-          targetFile.startsWith("data:") ||
-          targetFile.startsWith("blob:");
-        const url = isDirectUrl ? targetFile : this.assetsBaseUrl + targetFile;
-        const desiredRect = layer.basePoseAsset?.texRect || layer.texRect || this._computeDesiredCropRect(layer.def);
-        try {
-          const decoded = await this._loadImageSource(url, desiredRect);
-          try {
-            if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
-            const tex = this._createTexture(decoded.source, true);
-            const intSampleMap = this._buildLayerSampleMap(decoded.source, decoded.texRect, false);
-            if (layer.baseInternalTexture) {
-              this.gl.deleteTexture(layer.baseInternalTexture);
-            }
-            layer.baseInternalTexture = tex;
-            layer.baseInternalSampleMap = intSampleMap;
-            layer.activeInternalFile = targetFile;
-            if (layer.activePose === "normal") {
-              layer.internalTexture = tex;
-              layer.internalSampleMap = intSampleMap;
-            }
-          } finally {
-            if (decoded.close) decoded.close();
-          }
-        } catch (err) {
-          console.warn("[Engine] Optional internal layer '%s' failed to load:", layer.id, err);
-        }
+    const targetFile = this._resolveInternalFileForLayer(layer, spec);
+    if (!targetFile) {
+      if (layer.baseInternalTexture) {
+        this.gl.deleteTexture(layer.baseInternalTexture);
+        layer.baseInternalTexture = null;
       }
+      layer.baseInternalSampleMap = null;
+      if (layer.activePose === "normal") {
+        layer.internalTexture = null;
+        layer.internalSampleMap = null;
+      }
+      layer.activeInternalFile = null;
+      return Promise.resolve(false);
+    }
+    if (!forceReload && layer.baseInternalTexture && layer.activeInternalFile === targetFile) {
+      return Promise.resolve(true);
+    }
+    if (!forceReload && this._layerInternalPromises.has(layerId)) {
+      return this._layerInternalPromises.get(layerId);
+    }
 
-      // Lazy-load optional alternate guard poses (`guard_high`, `guard_middle`, `guard_low`)
-      const posesDef = layer.def?.poses;
-      if (posesDef && typeof posesDef === "object") {
-        for (const [poseName, poseSpec] of Object.entries(posesDef)) {
-          if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
-          if (!poseSpec?.file) continue;
-          if (!forceReload && layer.poseAssets.has(poseName)) continue;
-          const relFile = poseSpec.file;
-          const isDirectUrl =
-            relFile.startsWith("/") ||
-            relFile.startsWith("http://") ||
-            relFile.startsWith("https://") ||
-            relFile.startsWith("skin://") ||
-            relFile.startsWith("data:") ||
-            relFile.startsWith("blob:");
-          const url = isDirectUrl ? relFile : this.assetsBaseUrl + relFile;
-          const poseDefProxy = {
-            ...layer.def,
-            bbox: poseSpec.bbox || layer.def.bbox,
-            cropRect: poseSpec.cropRect || null,
-          };
-          const desiredRect = this._computeDesiredCropRect(poseDefProxy);
-          try {
-            const decoded = await this._loadImageSource(url, desiredRect);
-            try {
-              if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
-              const { source, texRect } = decoded;
-              const texture = this._createTexture(source, true);
-              const rimMeta = this._layerRimMeta(layer.def);
-              const rimMaskTex = rimMeta.canHaveRim
-                ? this._bakeLayerRimMask(texture, texRect, rimMeta.rimRadius)
-                : null;
-              const sampleMap = this._buildLayerSampleMap(source, texRect, Boolean(layer.def.mesh?.softMuscle));
+    const reqId = this._internalReqId;
+    const dmgReqId = this._damagedReqId;
+    const url = this._resolveAssetUrl(targetFile);
+    const desiredRect = layer.basePoseAsset?.texRect || layer.texRect || this._computeDesiredCropRect(layer.def);
+
+    const job = (async () => {
+      try {
+        const decoded = await this._loadImageSource(url, desiredRect);
+        try {
+          if (reqId !== this._internalReqId || dmgReqId !== this._damagedReqId || !this.destruction?.enabled) {
+            return false;
+          }
+          // Skip mipmaps on recessed internal anatomy textures (-25% VRAM, crisp behind breach openings)
+          const tex = this._createTexture(decoded.source, false);
+          const intSampleMap = this._buildLayerSampleMap(decoded.source, decoded.texRect, false);
+          if (layer.baseInternalTexture) {
+            this.gl.deleteTexture(layer.baseInternalTexture);
+          }
+          layer.baseInternalTexture = tex;
+          layer.baseInternalSampleMap = intSampleMap;
+          layer.activeInternalFile = targetFile;
+          if (layer.activePose === "normal") {
+            layer.internalTexture = tex;
+            layer.internalSampleMap = intSampleMap;
+          }
+          return true;
+        } finally {
+          if (decoded.close) decoded.close();
+        }
+      } catch (err) {
+        console.warn("[Engine] Optional internal layer '%s' failed to load:", layer.id, err);
+        return false;
+      } finally {
+        if (this._layerInternalPromises.get(layerId) === job) {
+          this._layerInternalPromises.delete(layerId);
+        }
+        this._releaseScratchCanvas();
+      }
+    })();
+
+    this._layerInternalPromises.set(layerId, job);
+    return job;
+  }
+
+  /**
+   * On-demand loader for shared guard-pose exterior textures ONLY (`arm_left` loads 3 poses; `arm_right`
+   * reuses `arm_left`'s GPU texture & rimMaskTex via X-mirrored UVs for 0 MB extra VRAM).
+   */
+  ensureGuardPosesLoaded(forceReload = false) {
+    if (!this.destruction?.enabled || !this.manifest || this.layers.length === 0) {
+      return Promise.resolve(false);
+    }
+    if (!forceReload && this._guardPosesPromise) {
+      return this._guardPosesPromise;
+    }
+
+    const reqId = this._internalReqId;
+    const guardReqId = ++this._guardReqId;
+    const W = this.canvasWidth || 1752;
+
+    const job = (async () => {
+      try {
+        const leftArmLayer = this.layerMap.get("arm_left") || null;
+        // Load `arm_left` before `arm_right` so `arm_right` can share `arm_left`'s guard textures via mirrorX
+        const poseLayers = this.layers.filter((l) => l?.def?.poses && typeof l.def.poses === "object");
+        poseLayers.sort((a, b) => (a.id === "arm_left" ? -1 : b.id === "arm_left" ? 1 : 0));
+
+        for (const layer of poseLayers) {
+          if (reqId !== this._internalReqId || guardReqId !== this._guardReqId || !this.destruction?.enabled) {
+            return false;
+          }
+          const posesDef = layer.def.poses;
+          for (const [poseName, poseSpec] of Object.entries(posesDef)) {
+            if (reqId !== this._internalReqId || guardReqId !== this._guardReqId || !this.destruction?.enabled) {
+              return false;
+            }
+            if (!poseSpec?.file) continue;
+            if (!forceReload && layer.poseAssets.has(poseName)) continue;
+
+            // Share GPU texture + rimMaskTex from `arm_left` for `arm_right` guard poses (0 MB extra VRAM!)
+            const sharedSrc =
+              layer.id === "arm_right" &&
+              poseName.startsWith("guard_") &&
+              leftArmLayer?.poseAssets?.get(poseName);
+            if (sharedSrc && sharedSrc.texture) {
+              const trL = sharedSrc.texRect;
+              const bbL = sharedSrc.bbox;
+              const mirroredTexRect = [W - (trL[0] + trL[2]), trL[1], trL[2], trL[3]];
+              const mirroredBbox = [W - bbL[2], bbL[1], W - bbL[0], bbL[3]];
+              const sampleMap = this._mirrorSampleMapX(sharedSrc.sampleMap, trL, W);
               const mesh = this._createGridMesh(
-                poseDefProxy.bbox,
+                mirroredBbox,
                 Math.max(8, layer.def.mesh?.cols || 8),
                 Math.max(12, layer.def.mesh?.rows || 12),
                 layer.def.mesh?.softMuscle ? sampleMap : null,
                 layer.id,
-                texRect
+                mirroredTexRect,
+                true
               );
+              const oldPa = layer.poseAssets.get(poseName);
               const newPa = {
-                file: relFile,
-                texture,
-                rimMaskTex,
-                hasMipmap: true,
+                file: sharedSrc.file,
+                texture: sharedSrc.texture,
+                rimMaskTex: sharedSrc.rimMaskTex || null,
+                sharedTexture: true,
+                sharedRimMask: Boolean(sharedSrc.rimMaskTex),
+                hasMipmap: Boolean(sharedSrc.hasMipmap),
                 sampleMap,
                 mesh,
-                texRect,
-                bbox: poseDefProxy.bbox,
+                texRect: mirroredTexRect,
+                bbox: mirroredBbox,
+                mirrorX: true,
                 zOverride: typeof poseSpec.zOverride === "number" ? poseSpec.zOverride : 120,
-                internalTexture: null,
-                internalSampleMap: null,
+                internalTexture: sharedSrc.internalTexture || null,
+                internalSampleMap: sharedSrc.internalSampleMap
+                  ? this._mirrorSampleMapX(sharedSrc.internalSampleMap, trL, W)
+                  : null,
+                sharedInternalTexture: Boolean(sharedSrc.internalTexture),
               };
-              let committed = false;
+              layer.poseAssets.set(poseName, newPa);
+              if (layer.activePose === poseName) {
+                layer.texture = newPa.texture;
+                layer.rimMaskTex = newPa.rimMaskTex || null;
+                layer.hasMipmap = Boolean(newPa.hasMipmap);
+                layer.texRect = newPa.texRect;
+                layer.invTexW = 1.0 / (newPa.texRect ? newPa.texRect[2] : this.canvasWidth);
+                layer.invTexH = 1.0 / (newPa.texRect ? newPa.texRect[3] : this.canvasHeight);
+                layer.mesh = newPa.mesh;
+                layer.sampleMap = newPa.sampleMap;
+                layer.activeBbox = newPa.bbox || layer.def.bbox;
+                layer.activeMirrorX = true;
+                layer.internalTexture = newPa.internalTexture || null;
+                layer.internalSampleMap = newPa.internalSampleMap || null;
+              }
+              if (oldPa) {
+                if (oldPa.internalTexture && !oldPa.sharedInternalTexture) this.gl.deleteTexture(oldPa.internalTexture);
+                this._disposeAsset(oldPa);
+              }
+              continue;
+            }
+
+            const url = this._resolveAssetUrl(poseSpec.file);
+            const poseDefProxy = {
+              ...layer.def,
+              bbox: poseSpec.bbox || layer.def.bbox,
+              cropRect: poseSpec.cropRect || null,
+            };
+            const desiredRect = this._computeDesiredCropRect(poseDefProxy);
+            try {
+              const decoded = await this._loadImageSource(url, desiredRect);
               try {
-                if (typeof poseSpec.internalFile === "string" && poseSpec.internalFile.length > 0) {
-                  const piRel = poseSpec.internalFile;
-                  const piDirect =
-                    piRel.startsWith("/") ||
-                    piRel.startsWith("http://") ||
-                    piRel.startsWith("https://") ||
-                    piRel.startsWith("skin://") ||
-                    piRel.startsWith("data:") ||
-                    piRel.startsWith("blob:");
-                  const piUrl = piDirect ? piRel : this.assetsBaseUrl + piRel;
-                  try {
-                    const piDecoded = await this._loadImageSource(piUrl, texRect);
-                    try {
-                      if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
-                      newPa.internalTexture = this._createTexture(piDecoded.source, true);
-                      newPa.internalSampleMap = this._buildLayerSampleMap(piDecoded.source, piDecoded.texRect, false);
-                    } finally {
-                      if (piDecoded.close) piDecoded.close();
-                    }
-                  } catch (piErr) {
-                    console.warn("[Engine] Optional guard pose internal '%s:%s' failed to load:", layer.id, poseName, piErr);
-                  }
+                if (reqId !== this._internalReqId || guardReqId !== this._guardReqId || !this.destruction?.enabled) {
+                  return false;
                 }
-                if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
+                const { source, texRect } = decoded;
+                const texture = this._createTexture(source, true);
+                const rimMeta = this._layerRimMeta(layer.def);
+                const rimMaskTex = rimMeta.canHaveRim
+                  ? this._bakeLayerRimMask(texture, texRect, rimMeta.rimRadius)
+                  : null;
+                const sampleMap = this._buildLayerSampleMap(source, texRect, Boolean(layer.def.mesh?.softMuscle));
+                const mesh = this._createGridMesh(
+                  poseDefProxy.bbox,
+                  Math.max(8, layer.def.mesh?.cols || 8),
+                  Math.max(12, layer.def.mesh?.rows || 12),
+                  layer.def.mesh?.softMuscle ? sampleMap : null,
+                  layer.id,
+                  texRect,
+                  false
+                );
                 const oldPa = layer.poseAssets.get(poseName);
+                const newPa = {
+                  file: poseSpec.file,
+                  texture,
+                  rimMaskTex,
+                  sharedTexture: false,
+                  sharedRimMask: false,
+                  hasMipmap: true,
+                  sampleMap,
+                  mesh,
+                  texRect,
+                  bbox: poseDefProxy.bbox,
+                  mirrorX: false,
+                  zOverride: typeof poseSpec.zOverride === "number" ? poseSpec.zOverride : 120,
+                  internalTexture: oldPa?.internalTexture && !forceReload ? oldPa.internalTexture : null,
+                  internalSampleMap: oldPa?.internalSampleMap && !forceReload ? oldPa.internalSampleMap : null,
+                  sharedInternalTexture: false,
+                };
                 layer.poseAssets.set(poseName, newPa);
-                committed = true;
                 if (layer.activePose === poseName) {
                   layer.texture = newPa.texture;
                   layer.rimMaskTex = newPa.rimMaskTex || null;
@@ -1915,68 +2097,210 @@ export class WebGL2RigEngine {
                   layer.mesh = newPa.mesh;
                   layer.sampleMap = newPa.sampleMap;
                   layer.activeBbox = newPa.bbox || layer.def.bbox;
+                  layer.activeMirrorX = false;
                   layer.internalTexture = newPa.internalTexture || null;
                   layer.internalSampleMap = newPa.internalSampleMap || null;
                 }
                 if (oldPa) {
-                  if (oldPa.internalTexture) this.gl.deleteTexture(oldPa.internalTexture);
+                  if (oldPa.internalTexture && oldPa.internalTexture !== newPa.internalTexture && !oldPa.sharedInternalTexture) {
+                    this.gl.deleteTexture(oldPa.internalTexture);
+                  }
                   this._disposeAsset(oldPa);
                 }
               } finally {
-                if (!committed) {
-                  if (newPa.internalTexture) this.gl.deleteTexture(newPa.internalTexture);
-                  this._disposeAsset(newPa);
-                }
+                if (decoded.close) decoded.close();
               }
+            } catch (err) {
+              console.warn("[Engine] Optional guard pose '%s:%s' failed to load:", layer.id, poseName, err);
+            }
+          }
+        }
+        return true;
+      } finally {
+        if (this._guardPosesPromise === job) {
+          this._guardPosesPromise = null;
+        }
+        this._releaseScratchCanvas();
+      }
+    })();
+
+    this._guardPosesPromise = job;
+    return job;
+  }
+
+  /**
+   * On-demand loader for a guard pose's internal anatomy texture (no mipmaps, shared L/R -> 1 texture per pose).
+   * Loaded only when an arm actually takes damage in or switches into that guard pose.
+   */
+  ensureArmGuardInternalLoaded(poseName, forceReload = false) {
+    if (!this.destruction?.enabled || !poseName || poseName === "normal") return Promise.resolve(false);
+    const leftArm = this.layerMap.get("arm_left");
+    const rightArm = this.layerMap.get("arm_right");
+    const paL = leftArm?.poseAssets?.get(poseName);
+    if (!paL) return Promise.resolve(false);
+    if (!forceReload && paL.internalTexture) {
+      const paR = rightArm?.poseAssets?.get(poseName);
+      if (paR && !paR.internalTexture && paR.mirrorX) {
+        paR.internalTexture = paL.internalTexture;
+        paR.sharedInternalTexture = true;
+        paR.internalSampleMap = this._mirrorSampleMapX(paL.internalSampleMap, paL.texRect, this.canvasWidth || 1752);
+        if (rightArm.activePose === poseName) {
+          rightArm.internalTexture = paR.internalTexture;
+          rightArm.internalSampleMap = paR.internalSampleMap;
+        }
+      }
+      return Promise.resolve(true);
+    }
+    if (!forceReload && this._guardInternalPromises.has(poseName)) {
+      return this._guardInternalPromises.get(poseName);
+    }
+
+    const poseSpecL = leftArm.def?.poses?.[poseName];
+    if (!poseSpecL?.internalFile) return Promise.resolve(false);
+    const reqId = this._internalReqId;
+    const dmgReqId = this._damagedReqId;
+    const guardReqId = this._guardReqId;
+    const url = this._resolveAssetUrl(poseSpecL.internalFile);
+    const W = this.canvasWidth || 1752;
+
+    const job = (async () => {
+      try {
+        const piDecoded = await this._loadImageSource(url, paL.texRect);
+        try {
+          if (
+            reqId !== this._internalReqId ||
+            dmgReqId !== this._damagedReqId ||
+            guardReqId !== this._guardReqId ||
+            !this.destruction?.enabled
+          ) {
+            return false;
+          }
+          const curPaL = leftArm.poseAssets.get(poseName);
+          if (!curPaL) return false;
+          // No mipmaps on recessed guard internal texture (-25% VRAM)
+          const tex = this._createTexture(piDecoded.source, false);
+          const smL = this._buildLayerSampleMap(piDecoded.source, piDecoded.texRect, false);
+          if (curPaL.internalTexture && !curPaL.sharedInternalTexture) {
+            this.gl.deleteTexture(curPaL.internalTexture);
+          }
+          curPaL.internalTexture = tex;
+          curPaL.internalSampleMap = smL;
+          curPaL.sharedInternalTexture = false;
+          if (leftArm.activePose === poseName) {
+            leftArm.internalTexture = tex;
+            leftArm.internalSampleMap = smL;
+          }
+
+          // Mirror-share the exact same GPU texture onto `arm_right` (0 MB extra VRAM)
+          const curPaR = rightArm?.poseAssets?.get(poseName);
+          if (curPaR && curPaR.mirrorX) {
+            if (curPaR.internalTexture && !curPaR.sharedInternalTexture) {
+              this.gl.deleteTexture(curPaR.internalTexture);
+            }
+            curPaR.internalTexture = tex;
+            curPaR.sharedInternalTexture = true;
+            curPaR.internalSampleMap = this._mirrorSampleMapX(smL, curPaL.texRect, W);
+            if (rightArm.activePose === poseName) {
+              rightArm.internalTexture = tex;
+              rightArm.internalSampleMap = curPaR.internalSampleMap;
+            }
+          }
+          return true;
+        } finally {
+          if (piDecoded.close) piDecoded.close();
+        }
+      } catch (err) {
+        console.warn("[Engine] Optional guard pose internal '%s' failed to load:", poseName, err);
+        return false;
+      } finally {
+        if (this._guardInternalPromises.get(poseName) === job) {
+          this._guardInternalPromises.delete(poseName);
+        }
+        this._releaseScratchCanvas();
+      }
+    })();
+
+    this._guardInternalPromises.set(poseName, job);
+    return job;
+  }
+
+  /**
+   * On-demand loader for compact severed-socket dangling wire/hose textures (no mipmaps, ~0.71 MB total).
+   * Loaded only when the first peripheral part is actually severed and unloaded on Repair All.
+   */
+  ensureDanglingAssetsLoaded(forceReload = false) {
+    if (!this.destruction?.enabled || !this.manifest) return Promise.resolve(false);
+    const danglingCfg = this.manifest?.rigConfig?.destruction?.danglingAssets;
+    if (!danglingCfg || typeof danglingCfg !== "object") return Promise.resolve(false);
+    if (!forceReload && this._danglingLoadPromise) return this._danglingLoadPromise;
+    if (!forceReload && this._danglingAssets.size >= Object.keys(danglingCfg).length && this._danglingStripMesh) {
+      return Promise.resolve(true);
+    }
+
+    const reqId = this._internalReqId;
+    const dmgReqId = this._damagedReqId;
+
+    const job = (async () => {
+      try {
+        this._ensureDanglingStripMesh();
+        for (const [assetId, dSpec] of Object.entries(danglingCfg)) {
+          if (reqId !== this._internalReqId || dmgReqId !== this._damagedReqId || !this.destruction?.enabled) {
+            return false;
+          }
+          if (!dSpec?.file) continue;
+          if (!forceReload && this._danglingAssets.has(assetId)) continue;
+          const url = this._resolveAssetUrl(dSpec.file);
+          const desiredDanglingRect = [0, 0, Number(dSpec.width) || 160, Number(dSpec.height) || 320];
+          try {
+            const decoded = await this._loadImageSource(url, desiredDanglingRect);
+            try {
+              if (reqId !== this._internalReqId || dmgReqId !== this._damagedReqId || !this.destruction?.enabled) {
+                return false;
+              }
+              const tex = this._createTexture(decoded.source, false);
+              const oldAsset = this._danglingAssets.get(assetId);
+              if (oldAsset?.texture) this.gl.deleteTexture(oldAsset.texture);
+              this._danglingAssets.set(assetId, {
+                texture: tex,
+                width: Number(dSpec.width) || decoded.source.width || 160,
+                height: Number(dSpec.height) || decoded.source.height || 320,
+              });
             } finally {
               if (decoded.close) decoded.close();
             }
           } catch (err) {
-            console.warn("[Engine] Optional guard pose '%s:%s' failed to load:", layer.id, poseName, err);
+            console.warn("[Engine] Optional dangling asset '%s' failed to load:", assetId, err);
           }
         }
+        return true;
+      } finally {
+        if (this._danglingLoadPromise === job) {
+          this._danglingLoadPromise = null;
+        }
+        this._releaseScratchCanvas();
       }
-    }
+    })();
 
-    // Lazy-load compact severed-socket dangling wire/hose textures (< 0.9 MB total RGBA VRAM)
-    const danglingCfg = this.manifest?.rigConfig?.destruction?.danglingAssets;
-    if (danglingCfg && typeof danglingCfg === "object") {
-      this._ensureDanglingStripMesh();
-      for (const [assetId, dSpec] of Object.entries(danglingCfg)) {
-        if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
-        if (!dSpec?.file) continue;
-        if (!forceReload && this._danglingAssets.has(assetId)) continue;
-        const relFile = dSpec.file;
-        const isDirect =
-          relFile.startsWith("/") ||
-          relFile.startsWith("http://") ||
-          relFile.startsWith("https://") ||
-          relFile.startsWith("skin://") ||
-          relFile.startsWith("data:") ||
-          relFile.startsWith("blob:");
-        const url = isDirect ? relFile : this.assetsBaseUrl + relFile;
-        const desiredDanglingRect = [0, 0, Number(dSpec.width) || 160, Number(dSpec.height) || 320];
-        try {
-          const decoded = await this._loadImageSource(url, desiredDanglingRect);
-          try {
-            if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
-            const tex = this._createTexture(decoded.source, true);
-            const oldAsset = this._danglingAssets.get(assetId);
-            if (oldAsset?.texture) this.gl.deleteTexture(oldAsset.texture);
-            this._danglingAssets.set(assetId, {
-              texture: tex,
-              width: Number(dSpec.width) || decoded.source.width || 160,
-              height: Number(dSpec.height) || decoded.source.height || 320,
-            });
-          } finally {
-            if (decoded.close) decoded.close();
-          }
-        } catch (err) {
-          console.warn("[Engine] Optional dangling asset '%s' failed to load:", assetId, err);
-        }
+    this._danglingLoadPromise = job;
+    return job;
+  }
+
+  /**
+   * Synchronize active Destruction Mode GPU resources on character load or variant/skin change:
+   * loads shared guard exteriors only when Auto Guard is ON, and refreshes ONLY already-damaged
+   * layers' internal anatomy textures so undamaged parts remain 0 MB VRAM.
+   */
+  async ensureInternalTexturesLoaded(forceReload = false) {
+    if (!this.destruction?.enabled || !this.manifest || this.layers.length === 0) return;
+    if (this.destruction.autoGuard !== false) {
+      await this.ensureGuardPosesLoaded(forceReload);
+    }
+    for (const layer of this.layers) {
+      const hasSurface = Boolean(this.destruction?.hasLayerSurface?.(layer.id));
+      if (layer.baseInternalTexture || (forceReload && hasSurface)) {
+        await this.ensureLayerInternalLoaded(layer.id, forceReload);
       }
     }
-    this._releaseScratchCanvas();
   }
 
   setDestructionController(ctrl) {
@@ -2116,6 +2440,7 @@ export class WebGL2RigEngine {
         sampleMap: asset.sampleMap,
         activeBbox: def.bbox,
         activePose: "normal",
+        activeMirrorX: false,
         zOverride: null,
         poseAssets: new Map(),
         basePoseAsset: {
@@ -2186,8 +2511,8 @@ export class WebGL2RigEngine {
   _disposeAsset(asset) {
     if (!asset) return;
     const gl = this.gl;
-    if (asset.texture) gl.deleteTexture(asset.texture);
-    if (asset.rimMaskTex) gl.deleteTexture(asset.rimMaskTex);
+    if (asset.texture && !asset.sharedTexture) gl.deleteTexture(asset.texture);
+    if (asset.rimMaskTex && !asset.sharedRimMask) gl.deleteTexture(asset.rimMaskTex);
     if (asset.mesh) {
       if (asset.mesh.vbo) gl.deleteBuffer(asset.mesh.vbo);
       if (asset.mesh.ibo) gl.deleteBuffer(asset.mesh.ibo);
@@ -2652,7 +2977,7 @@ export class WebGL2RigEngine {
     return sumW > 0.001 ? sumSoft / sumW : 0.0;
   }
 
-  _createGridMesh(bbox, cols, rows, softSampleMap = null, layerId = null, texRect = null) {
+  _createGridMesh(bbox, cols, rows, softSampleMap = null, layerId = null, texRect = null, mirrorX = false) {
     const gl = this.gl;
     const pad = 16;
     const x0 = Math.max(0, (bbox ? bbox[0] : 0) - pad);
@@ -2672,7 +2997,8 @@ export class WebGL2RigEngine {
       for (let c = 0; c <= cols; c++) {
         const fx = c / cols;
         const px = x0 + (x1 - x0) * fx;
-        const u = (px - rx0) / rw;
+        const rawU = (px - rx0) / rw;
+        const u = mirrorX ? 1.0 - rawU : rawU;
         const sw = softSampleMap ? this._sampleMuscleSoftness(softSampleMap, px, py, layerId) : 0.0;
         verts.push(px, py, u, v, fx, fy, sw);
       }
