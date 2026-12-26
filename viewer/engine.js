@@ -280,18 +280,29 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
 void main() {
   vec2 softDisp;
   vec2 deformed = applyLocalDeform(aLocalPos, aBBoxFrac, aSoftWeight, softDisp);
-  // Rigid endoskeleton lock: where exterior synthetic muscle is breached and exposes internal
-  // steel machinery, smoothly dampen elastic softDisp right on the mesh while keeping structural
-  // breath/lean/recoil 100% intact (eliminates BOTH jelly metal wobble AND hollow-belly parallax).
+  // Rigid endoskeleton lock: dilate the stiffened mask slightly past the breach rim so EVERY
+  // triangle showing exposed internal steel locks uniformly to metalStiff = 1.0 (zero uneven
+  // vertex stretch / zero water-surface ripple!), while easing smoothly back to elastic softDisp
+  // out on intact exterior armor and keeping structural breath/lean/recoil 100% intact.
   if (uUseDamage == 1 && uHasInternalTex == 1) {
-    vec2 bStep = vec2(0.032, 0.024);
-    float bC = textureLod(uDamageTex, aTexCoord, 0.0).r;
-    float bL = textureLod(uDamageTex, clamp(aTexCoord - vec2(bStep.x, 0.0), vec2(0.002), vec2(0.998)), 0.0).r;
-    float bR = textureLod(uDamageTex, clamp(aTexCoord + vec2(bStep.x, 0.0), vec2(0.002), vec2(0.998)), 0.0).r;
-    float bU = textureLod(uDamageTex, clamp(aTexCoord - vec2(0.0, bStep.y), vec2(0.002), vec2(0.998)), 0.0).r;
-    float bD = textureLod(uDamageTex, clamp(aTexCoord + vec2(0.0, bStep.y), vec2(0.002), vec2(0.998)), 0.0).r;
-    float localBreach = clamp((bC * 0.40 + (bL + bR + bU + bD) * 0.15) / 0.62, 0.0, 1.0);
-    float metalStiff = smoothstep(0.08, 0.56, localBreach) * 0.94;
+    vec2 s1 = vec2(0.055, 0.042);
+    vec2 s2 = vec2(0.110, 0.084);
+    float m0 = textureLod(uDamageTex, aTexCoord, 0.0).r;
+    float m1 = max(
+      max(textureLod(uDamageTex, clamp(aTexCoord - vec2(s1.x, 0.0), vec2(0.002), vec2(0.998)), 0.0).r,
+          textureLod(uDamageTex, clamp(aTexCoord + vec2(s1.x, 0.0), vec2(0.002), vec2(0.998)), 0.0).r),
+      max(textureLod(uDamageTex, clamp(aTexCoord - vec2(0.0, s1.y), vec2(0.002), vec2(0.998)), 0.0).r,
+          textureLod(uDamageTex, clamp(aTexCoord + vec2(0.0, s1.y), vec2(0.002), vec2(0.998)), 0.0).r)
+    );
+    float m2 = max(
+      max(textureLod(uDamageTex, clamp(aTexCoord - vec2(s2.x, 0.0), vec2(0.002), vec2(0.998)), 0.0).r,
+          textureLod(uDamageTex, clamp(aTexCoord + vec2(s2.x, 0.0), vec2(0.002), vec2(0.998)), 0.0).r),
+      max(textureLod(uDamageTex, clamp(aTexCoord - vec2(0.0, s2.y), vec2(0.002), vec2(0.998)), 0.0).r,
+          textureLod(uDamageTex, clamp(aTexCoord + vec2(0.0, s2.y), vec2(0.002), vec2(0.998)), 0.0).r)
+    );
+    float innerLock = smoothstep(0.18, 0.48, max(m0, m1) / 0.62);
+    float outerEase = smoothstep(0.15, 0.55, m2 / 0.62) * 0.55;
+    float metalStiff = max(innerLock, outerEase);
     deformed -= softDisp * metalStiff;
     softDisp *= (1.0 - metalStiff);
   }
@@ -616,13 +627,13 @@ void main() {
             }
 
             // 2) True 3D neutral-metal concave dent shading (top-left cast shadow wall vs bottom-right specular crease)
-            // Smooth C1 bell depth with unlocked dynamic range (down to 0.28x on steep shadowed wall, NO flat puddle!)
+            // Smooth C1 bell depth with calibrated dynamic range (down to 0.34x on steep shadowed wall, NO flat puddle!)
             float concaveSlope = dot(iGrad, vec2(0.7071, 0.7071));
-            float bowlAO = pow(intDmgRaw, 1.15) * 0.52;
-            float wallShadow = clamp(concaveSlope * 1.85, 0.0, 0.52);
+            float bowlAO = pow(intDmgRaw, 1.15) * 0.46;
+            float wallShadow = clamp(concaveSlope * 1.65, 0.0, 0.46);
             float wallLight = clamp(-concaveSlope * 2.15, 0.0, 0.55) * smoothstep(0.02, 0.22, intDmgRaw);
 
-            float darkFactor = clamp(1.0 - (bowlAO + wallShadow) * iNotInk, 0.28, 1.0);
+            float darkFactor = clamp(1.0 - (bowlAO + wallShadow) * iNotInk, 0.34, 1.0);
             innerRgb *= darkFactor * vec3(0.97, 0.98, 1.01);
             innerRgb = clamp(
               innerRgb * (1.0 + wallLight * 0.38 * iNotInk) + vec3(0.18, 0.19, 0.21) * wallLight * iNotInk,
@@ -630,13 +641,13 @@ void main() {
               1.0
             );
 
-            // 3) Crisp exterior-style metallic spiderweb cracks & scratches (bright bare-steel edge + thin dark core)
+            // 3) Crisp exterior-style metallic spiderweb cracks & scratches (bright bare-steel edge + calibrated dark core)
             float crackGate = smoothstep(0.03, 0.18, intDmgRaw) * iNotInk;
             if (intCrackLoc > 0.04 && crackGate > 0.01) {
               float cEdge = smoothstep(0.12, 0.44, intCrackLoc) * (1.0 - smoothstep(0.44, 0.80, intCrackLoc)) * crackGate;
               float cCore = smoothstep(0.38, 0.80, intCrackLoc) * crackGate;
               innerRgb = mix(innerRgb, clamp(innerRgb * 1.28 + vec3(0.09, 0.10, 0.11), 0.0, 0.94), cEdge * 0.55);
-              innerRgb = mix(innerRgb, vec3(0.05, 0.06, 0.07), cCore * 0.80);
+              innerRgb = mix(innerRgb, vec3(0.08, 0.09, 0.11), cCore * 0.70);
             }
           }
         }
