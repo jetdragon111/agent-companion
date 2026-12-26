@@ -540,56 +540,71 @@ void main() {
       vec3 innerRgb = vec3(0.0);
       float innerAlpha = 1.0;
       if (uHasInternalTex == 1) {
-        // 2.5D rigid endoskeleton depth parallax: compensate 90% of soft-muscle vertex stretch
-        // (vertex displaced by +vSoftDisp shifts interpolated vTexCoord by -vSoftDisp, so +vSoftDisp cancels it!)
-        // Torn exterior muscle flexes elastically OVER rigid metallic engines, fuel tanks, and frames.
-        vec2 intUv = clamp(vTexCoord + vSoftDisp * 0.90 * uTexelSize, vec2(0.002), vec2(0.998));
+        // 2.5D embedded endoskeleton parallax: internal machinery follows 50% of exterior soft-muscle flex
+        // (stays anchored solidly inside the torso without feeling hollow or overly rubbery).
+        vec2 intUv = clamp(vTexCoord + vSoftDisp * 0.50 * uTexelSize, vec2(0.002), vec2(0.998));
         vec4 iTex = texture(uInternalTex, intUv);
         innerAlpha = iTex.a;
         innerRgb = iTex.rgb;
 
         vec4 intDmgSample = texture(uDamageTex, intUv);
-        float intDmgLoc = smoothstep(0.64, 0.98, intDmgSample.r);
+        float intDmgLoc = smoothstep(0.63, 0.96, intDmgSample.r);
         float intCrackLoc = intDmgSample.g;
         float intScorchLoc = intDmgSample.b;
 
-        if (intDmgLoc > 0.01 && innerAlpha > 0.85) {
+        if ((intDmgLoc > 0.01 || intCrackLoc > 0.04) && innerAlpha > 0.85) {
           float iBaseLum = dot(innerRgb, vec3(0.299, 0.587, 0.114));
-          float iNotInk = smoothstep(0.07, 0.21, iBaseLum);
+          float iNotInk = smoothstep(0.06, 0.19, iBaseLum);
           if (iNotInk > 0.01) {
-            // 1) Crisp 3D concave dent shading & gentle UV buckling on dented internal steel (outlines stay sharp)
-            vec2 idStep = uTexelSize * 5.5;
+            // 1) Visible 3D crumpled/dented steel relief (outline-safe UV buckle <= 5.2px + strong bevel lighting)
+            vec2 idStep = uTexelSize * 6.5;
             float rL = texture(uDamageTex, intUv - vec2(idStep.x, 0.0)).r;
             float rR = texture(uDamageTex, intUv + vec2(idStep.x, 0.0)).r;
             float rU = texture(uDamageTex, intUv - vec2(0.0, idStep.y)).r;
             float rD = texture(uDamageTex, intUv + vec2(0.0, idStep.y)).r;
             vec2 iGrad = vec2(rR - rL, rD - rU);
-            float iDentW = iNotInk * clamp(intDmgLoc, 0.0, 1.0);
-            vec2 iBuckleUv = clamp(iGrad * 6.0 * iDentW, vec2(-2.6), vec2(2.6)) * uTexelSize;
+            float iDentW = iNotInk * clamp(intDmgLoc * 1.15, 0.0, 1.0);
+            vec2 iBuckleUv = clamp(iGrad * 11.0 * iDentW, vec2(-5.2), vec2(5.2)) * uTexelSize;
             vec4 bInner = texture(uInternalTex, clamp(intUv + iBuckleUv, vec2(0.002), vec2(0.998)));
             if (bInner.a > 0.85) {
               float bLum = dot(bInner.rgb, vec3(0.299, 0.587, 0.114));
-              innerRgb = mix(innerRgb, bInner.rgb, iDentW * smoothstep(0.07, 0.19, bLum) * 0.78);
+              innerRgb = mix(innerRgb, bInner.rgb, iDentW * smoothstep(0.06, 0.18, bLum) * 0.86);
             }
-            float iSlope = clamp(dot(iGrad, vec2(0.7071, 0.7071)) * 3.8, -0.46, 0.46) * iDentW;
+            float iSlope = clamp(dot(iGrad, vec2(0.7071, 0.7071)) * 6.2, -0.62, 0.62) * iDentW;
+            // High-contrast metallic dent wall: shadowed upper-left recess + crisp bare-steel catchlight opposite lip
             innerRgb = clamp(
-              innerRgb * (1.0 + iSlope * 0.64) + max(0.0, iSlope) * vec3(0.11, 0.13, 0.16),
+              innerRgb * (1.0 + iSlope * 0.78) + max(0.0, iSlope) * vec3(0.18, 0.20, 0.24),
               0.0,
               1.0
             );
 
-            // 2) Subtle dark metallic gouges/scratches ONLY (zero bright white edges; hard-capped so internals stay legible)
-            float intScratch = smoothstep(0.42, 0.84, intCrackLoc) * smoothstep(0.06, 0.35, intDmgLoc) * iNotInk;
-            innerRgb = mix(innerRgb, innerRgb * 0.62, clamp(intScratch * 0.38, 0.0, 0.32));
+            // 2) Crisp dark metallic gouges & casing fracture scars with non-stacking bare-steel edge glint
+            // (distinct from intact metal at desktop scale while never turning white or hiding lineart!)
+            float scarGate = smoothstep(0.04, 0.24, intDmgLoc);
+            float scarCore = smoothstep(0.32, 0.72, intCrackLoc) * scarGate * iNotInk;
+            float scarRim = smoothstep(0.12, 0.36, intCrackLoc) * (1.0 - smoothstep(0.36, 0.64, intCrackLoc)) * scarGate * iNotInk;
+            vec3 bareSteel = clamp(innerRgb * 1.24 + vec3(0.07, 0.09, 0.11), 0.0, 0.82);
+            innerRgb = mix(innerRgb, bareSteel, scarRim * 0.44);
+            innerRgb = mix(innerRgb, innerRgb * vec3(0.28, 0.30, 0.34), clamp(scarCore * 0.76, 0.0, 0.74));
 
-            // 3) Subtle metallic heat-tempering tint (warm bronze -> cool tempered steel-blue, strictly capped)
-            float temperAmt = clamp(intDmgLoc * 0.24, 0.0, 0.22) * iNotInk;
-            vec3 temperTint = mix(vec3(0.97, 0.88, 0.78), vec3(0.80, 0.86, 0.98), smoothstep(0.35, 0.85, intDmgLoc));
-            innerRgb = mix(innerRgb, innerRgb * temperTint, temperAmt);
+            // 3) Organic heat-tempering discoloration (burnt bronze -> cobalt heat-blue ring) + textured oil patina
+            vec2 np = vLocalPos * 0.042;
+            float patinaNoise = sin(np.x * 2.3 + cos(np.y * 1.9) * 2.1) * 0.5 + 0.5;
+            float temperBand = smoothstep(0.08, 0.45, intDmgLoc) * (0.65 + 0.35 * patinaNoise) * iNotInk;
+            vec3 temperCol = mix(vec3(0.86, 0.66, 0.46), vec3(0.56, 0.68, 0.90), smoothstep(0.38, 0.86, intDmgLoc));
+            innerRgb = mix(innerRgb, innerRgb * temperCol, clamp(temperBand * 0.46, 0.0, 0.44));
 
-            // 4) Strict ceiling on carbon soot so repeated attacks NEVER blacken internal machinery!
-            float sootCap = clamp(intDmgLoc * 0.18 + intScorchLoc * 0.06, 0.0, 0.20);
-            innerRgb *= (1.0 - sootCap * 0.55);
+            // 4) Localized crushed-casing micro-pits on heavily beaten spots (intDmg > 0.52) with sheared rim
+            float pitNoise = sin(vLocalPos.x * 0.13 + sin(vLocalPos.y * 0.11) * 2.4) *
+                             cos(vLocalPos.y * 0.14 - cos(vLocalPos.x * 0.09) * 2.1);
+            float pitMask = smoothstep(0.46, 0.66, pitNoise * 0.5 + 0.5) * smoothstep(0.48, 0.88, intDmgLoc) * iNotInk;
+            float pitLip = smoothstep(0.34, 0.48, pitNoise * 0.5 + 0.5) * (1.0 - smoothstep(0.48, 0.62, pitNoise * 0.5 + 0.5)) * smoothstep(0.42, 0.82, intDmgLoc) * iNotInk;
+            innerRgb = mix(innerRgb, clamp(innerRgb * 1.30 + vec3(0.08, 0.10, 0.12), 0.0, 0.85), pitLip * 0.52);
+            innerRgb = mix(innerRgb, vec3(0.07, 0.08, 0.10), pitMask * 0.72);
+
+            // 5) Controlled crevice grime with hard luminance floor (clearly weathered, NEVER pitch-black!)
+            float grimeAmt = clamp(intDmgLoc * 0.28 + intScorchLoc * 0.10, 0.0, 0.34) * (0.72 + 0.28 * patinaNoise);
+            innerRgb = mix(innerRgb, innerRgb * vec3(0.58, 0.57, 0.60), grimeAmt);
           }
         }
       } else if (uHasInternalTex == 0) {
@@ -1631,12 +1646,6 @@ export class WebGL2RigEngine {
     const extOverride = variantSpec?.internalLayers?.[layer.id];
     if (typeof extOverride === "string" && extOverride.length > 0) {
       return extOverride;
-    }
-    if (layer.id === "pelvis_base" && !this.layerMap.has("legs_base")) {
-      const legacyLegsInt = variantSpec?.internalLayers?.legs_base;
-      if (typeof legacyLegsInt === "string" && legacyLegsInt.length > 0) {
-        return legacyLegsInt;
-      }
     }
     return typeof layer.def?.internalFile === "string" && layer.def.internalFile.length > 0
       ? layer.def.internalFile

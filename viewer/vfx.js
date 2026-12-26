@@ -1000,63 +1000,67 @@ export class WebGL2ParticleVFX {
     }
   }
 
-  /** Concussive sticky-bomb detonation fireball, wide shockwave rings, shrapnel & soot smoke. */
+  /** Concussive sticky-bomb detonation fireball, blinding impact flash, wide shockwaves & shrapnel. */
   spawnExplosion(x, y) {
     const isQuasar = this.theme === "quasar";
-    // Wide dual concussive shockwave rings
+    // Blinding incandescent core detonation flash + triple concussive shockwave rings
     this._allocSlot(
-      x, y, 0, 0, 0, 0.99, 136, 136, 2.85, 0, false, 0, 0.34,
+      x, y, 0, 0, 0, 0.99, 175, 175, 0.85, 0, false, 0, 0.14,
+      1.0, 0.98, 0.90, 1.0, 0, !isQuasar, 0
+    );
+    this._allocSlot(
+      x, y, 0, 0, 0, 0.99, 150, 150, 3.15, 0, false, 0, 0.36,
       1.0, 0.78, 0.42, 0.98, 7, !isQuasar, 0
     );
     this._allocSlot(
-      x, y, 0, 0, 0, 0.99, 86, 86, 3.35, 0, false, 0, 0.25,
-      1.0, 0.96, 0.86, 0.98, 7, !isQuasar, 0
+      x, y, 0, 0, 0, 0.99, 96, 96, 3.65, 0, false, 0, 0.26,
+      1.0, 0.96, 0.86, 1.0, 7, !isQuasar, 0
     );
     // Wide fiery expanding blast core
-    for (let i = 0; i < 22; i++) {
+    for (let i = 0; i < 24; i++) {
       const ang = rand(-Math.PI, Math.PI);
-      const spd = rand(65, 310);
-      const isHot = i < 8;
-      const sz = rand(74, 144);
+      const spd = rand(75, 340);
+      const isHot = i < 9;
+      const sz = rand(78, 152);
       this._allocSlot(
-        x + rand(-42, 42), y + rand(-42, 42),
-        Math.cos(ang) * spd, Math.sin(ang) * spd - 48,
-        -50, 0.935, sz, sz, 0.68, rand(0, Math.PI * 2), false, rand(-2.0, 2.0),
-        rand(0.32, 0.70),
+        x + rand(-44, 44), y + rand(-44, 44),
+        Math.cos(ang) * spd, Math.sin(ang) * spd - 52,
+        -50, 0.935, sz, sz, 0.72, rand(0, Math.PI * 2), false, rand(-2.0, 2.0),
+        rand(0.32, 0.72),
         1.0, isHot ? rand(0.76, 0.95) : rand(0.28, 0.52), isHot ? rand(0.24, 0.48) : 0.05,
-        0.96, 0, !isQuasar, 22.0
+        0.97, 0, !isQuasar, 22.0
       );
     }
-    // Wide radial shrapnel sparks & armor shards
-    for (let i = 0; i < 32; i++) {
+    // High-speed directional white-gold blast rays & shrapnel sparks
+    for (let i = 0; i < 36; i++) {
       const ang = rand(-Math.PI, Math.PI);
-      const spd = rand(360, 980);
+      const spd = rand(420, 1120);
       this._allocSlot(
-        x + rand(-26, 26), y + rand(-26, 26),
+        x + rand(-24, 24), y + rand(-24, 24),
         Math.cos(ang) * spd, Math.sin(ang) * spd - 70,
-        860, 0.96, rand(24, 48), rand(3.6, 6.4), -0.35, ang, true, 0,
-        rand(0.28, 0.62), 1.0, rand(0.52, 0.86), 0.16, 0.98, 4, !isQuasar, 0
+        860, 0.96, rand(28, 56), rand(4.0, 7.2), -0.35, ang, true, 0,
+        rand(0.26, 0.60), 1.0, rand(0.58, 0.92), 0.20, 0.98, 4, !isQuasar, 0
       );
     }
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 18; i++) {
       const ang = rand(-Math.PI, Math.PI);
-      const spd = rand(220, 660);
+      const spd = rand(240, 720);
       const shade = rand(0.38, 0.64);
       this._allocSlot(
         x + rand(-36, 36), y + rand(-36, 36),
-        Math.cos(ang) * spd, Math.sin(ang) * spd - 105,
+        Math.cos(ang) * spd, Math.sin(ang) * spd - 110,
         1250, 0.985, rand(14, 28), rand(9, 20), -0.05, rand(0, Math.PI * 2), false, rand(-12, 12),
-        rand(0.58, 1.1), shade * 0.92, shade * 0.97, shade * 1.05, 0.96, 5, false, 0
+        rand(0.58, 1.15), shade * 0.92, shade * 0.97, shade * 1.05, 0.96, 5, false, 0
       );
     }
     // Wide thick rising blast smoke plume
     for (let i = 0; i < 14; i++) {
-      const sz = rand(88, 162);
+      const sz = rand(92, 168);
       this._allocSlot(
         x + rand(-68, 68), y + rand(-52, 52),
         rand(-85, 85), rand(-175, -75),
         -26, 0.985, sz, sz, 1.25, rand(0, Math.PI * 2), false, rand(-0.7, 0.7),
-        rand(1.15, 2.0), 0.12, 0.13, 0.15, 0.52, 0, false, 0
+        rand(1.15, 2.0), 0.12, 0.13, 0.15, 0.54, 0, false, 0
       );
     }
   }
@@ -1101,34 +1105,35 @@ export class WebGL2ParticleVFX {
     }
 
     if (kind === "fuel_tank") {
-      // Crisp metallic tank-ping shock ring
+      // Crisp metallic tank-ping shock ring + pressurized hydrocarbon vapor puff
       this._allocSlot(
         x, y, 0, 0, 0, 0.99, 28, 28, 1.75, 0, false, 0, 0.14,
         1.0, 0.82, 0.48, 0.86, 7, !isQuasar, 0
       );
-      // Glossy dark oil splash droplets flying out from impact (plus brief cling bead)
+      // Cohesive pressurized oil surge pouring directly down the punctured tank casing (no floating bullet-hell dots!)
       if (hasFuel) {
         for (let i = 0; i < 4; i++) {
-          const ang = rand(-Math.PI * 0.90, -0.10);
-          const spd = rand(140, 320);
-          this._spawnFluidBlob(
-            x + rand(-8, 8), y + rand(-8, 8),
-            Math.cos(ang) * spd + dirX * 55, Math.sin(ang) * spd - 30,
-            { radius: rand(14, 20), maxLife: rand(0.52, 0.86), gravity: 840, stretchFactor: 1.05, density: 0.92 }
-          );
-        }
-        if (anchor) {
-          this._spawnFluidBlob(x, y, rand(-10, 10), rand(22, 42), {
+          this._spawnFluidBlob(x + rand(-8, 8), y + i * 5, rand(-18, 18), rand(35, 78), {
             anchor,
-            offsetLx: rand(-6, 6),
-            offsetLy: 2,
-            clingSec: rand(0.42, 0.78),
-            clingVy: rand(56, 88),
-            radius: rand(16, 20),
-            maxLife: rand(0.85, 1.30),
-            stretchFactor: 0.60,
-            density: 0.90,
+            offsetLx: rand(-10, 10),
+            offsetLy: i * 6,
+            clingSec: rand(0.65, 1.25),
+            clingVy: rand(78, 132),
+            radius: rand(19, 26),
+            maxLife: rand(1.15, 1.75),
+            stretchFactor: 0.65,
+            density: 0.94,
           });
+        }
+        // Subtle dark hydrocarbon mist right at the impact puncture
+        for (let i = 0; i < 2; i++) {
+          const sz = rand(28, 46);
+          this._allocSlot(
+            x + rand(-14, 14), y + rand(-10, 10),
+            dirX * rand(22, 65) + rand(-24, 24), rand(-68, -24),
+            -8, 0.97, sz, sz, 0.85, rand(0, Math.PI * 2), false, rand(-0.8, 0.8),
+            rand(0.45, 0.78), 0.14, 0.13, 0.12, 0.38, 0, false, 0
+          );
         }
       }
       return;
@@ -1148,46 +1153,59 @@ export class WebGL2ParticleVFX {
     );
   }
 
-  /** Massive pressurized cohesive cel-shaded oil blowout dumping remaining fuel on complete tank rupture. */
+  /** Heavy cohesive pressurized oil blowout dumping remaining fuel on complete tank rupture (no radial dot-rays!). */
   spawnOilRupture(x, y, anchor = null, remainingFuel = 1.0) {
     const isQuasar = this.theme === "quasar";
-    const scale = Math.max(0.55, Math.min(1.45, 0.65 + remainingFuel * 0.78));
-    // Pressurized tank-burst shock ring + mist burst
+    const scale = Math.max(0.60, Math.min(1.35, 0.68 + remainingFuel * 0.68));
+    // Pressurized tank-burst shock ring
     this._allocSlot(
-      x, y, 0, 0, 0, 0.99, 54 * scale, 54 * scale, 1.95, 0, false, 0, 0.24,
-      0.42, 0.34, 0.26, 0.78, 7, false, 0
+      x, y, 0, 0, 0, 0.99, 52 * scale, 52 * scale, 1.85, 0, false, 0, 0.22,
+      0.42, 0.34, 0.26, 0.72, 7, false, 0
     );
-    // 7 high-velocity pressurized liquid geyser ribbons arcing outward in a dramatic blowout
-    const jetAngles = [-2.72, -2.32, -1.94, -1.56, -1.18, -0.80, -0.42];
-    const blobsPerJet = remainingFuel > 0.35 ? 7 : 5;
-    for (let j = 0; j < jetAngles.length; j++) {
-      const ang = jetAngles[j] + rand(-0.12, 0.12);
-      for (let k = 0; k < blobsPerJet; k++) {
-        const u = k / Math.max(1, blobsPerJet - 1);
-        const spd = (180 + u * 430) * scale + rand(-22, 22);
+    // 3 densely-packed cohesive curving oil gush streams (tight velocity bands so blobs stay fused into glossy ribbons!)
+    const streamDirs = [
+      { vx: -135, vy: -85 },
+      { vx: 15,   vy: -120 },
+      { vx: 145,  vy: -78 },
+    ];
+    const blobsPerStream = remainingFuel > 0.35 ? 8 : 5;
+    for (let s = 0; s < streamDirs.length; s++) {
+      const sd = streamDirs[s];
+      for (let k = 0; k < blobsPerStream; k++) {
+        const u = k / Math.max(1, blobsPerStream - 1);
+        // Tightly clustered velocities keep the metaball stream continuous instead of breaking into separate pills
+        const spdMul = (0.58 + u * 0.56) * scale;
         this._spawnFluidBlob(
-          x + Math.cos(ang) * (8 + k * 7), y + Math.sin(ang) * (8 + k * 7),
-          Math.cos(ang) * spd, Math.sin(ang) * spd - 65,
-          { radius: (29 - u * 7) * Math.min(1.2, scale), maxLife: 1.05 + u * 0.55, gravity: 880, stretchFactor: 1.32, density: 0.97 }
+          x + rand(-10, 10) + sd.vx * u * 0.06,
+          y + rand(-6, 6) + sd.vy * u * 0.04,
+          sd.vx * spdMul + rand(-18, 18),
+          sd.vy * spdMul + rand(-16, 22),
+          {
+            radius: (29 - u * 6) * Math.min(1.15, scale),
+            maxLife: 1.05 + u * 0.42,
+            gravity: 960,
+            stretchFactor: 0.95,
+            density: 0.98,
+          }
         );
       }
     }
     // Heavy viscous cascade flooding down the abdomen armor
-    const cascadeCount = remainingFuel > 0.35 ? 11 : 7;
+    const cascadeCount = remainingFuel > 0.35 ? 16 : 10;
     for (let s = 0; s < cascadeCount; s++) {
-      this._spawnFluidBlob(x + rand(-42, 42), y + rand(-12, 22), rand(-35, 35), rand(45, 95), {
+      this._spawnFluidBlob(x + rand(-46, 46), y + rand(-12, 24), rand(-28, 28), rand(48, 96), {
         anchor,
-        offsetLx: rand(-42, 42),
-        offsetLy: rand(-10, 24),
-        clingSec: rand(0.85, 1.85),
-        clingVy: rand(95, 165),
-        radius: rand(24, 32),
-        maxLife: rand(1.45, 2.25),
-        stretchFactor: 0.68,
-        density: 0.97,
+        offsetLx: rand(-44, 44),
+        offsetLy: rand(-10, 26),
+        clingSec: rand(0.95, 1.95),
+        clingVy: rand(95, 172),
+        radius: rand(25, 34),
+        maxLife: rand(1.55, 2.35),
+        stretchFactor: 0.65,
+        density: 0.98,
       });
     }
-    // Brief pressurized hydrocarbon mist puffs + dark sparks
+    // Brief pressurized dark hydrocarbon mist puffs + metallic sparks
     for (let i = 0; i < 6; i++) {
       const sz = rand(48, 86);
       this._allocSlot(

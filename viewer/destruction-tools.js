@@ -400,7 +400,7 @@ registerDestructionTool({
   severPower: 2.35,
   armorRadiusPx: 185,
   armorDamage: Object.freeze({ normal: 1.45, guarded: 0.85 }), // Concussive charge blows intact armor wide open
-  hitstopSec: Object.freeze({ normal: 0.048, breach: 0.056, guarded: 0.042 }),
+  hitstopSec: Object.freeze({ normal: 0.068, breach: 0.082, guarded: 0.056 }),
   zoneDamage: Object.freeze({ normal: 0.34, guarded: 0.18, internal: 0.46 }),
   internalDamage: Object.freeze({ exposed: 0.38, shielded: 0.14, opticDirect: 0.88 }),
   buildStamp({ isInternalHit, guarded }) {

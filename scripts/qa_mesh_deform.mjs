@@ -2422,24 +2422,49 @@ function runSuite9PhysicalDestruction(manifest) {
     for (let f = 0; f < 10; f++) rig.update(1 / 60, 1 / 60);
     assert(dmg.threat.armLGuardPose === "normal", `[Suite 9] Clicking outer idle arm must NOT flicker into guard, got ${dmg.threat.armLGuardPose}`);
 
-    // 9e) Legless 2-leg floor slump guard height mapping & raised short hip cables + parent-erosion auto-detach
+    // 9e) Legless 2-leg floor slump guard height mapping & hip-core cables (persisting through hammer hits!) + wire/hose role split
     dmg.setAutoGuard(true);
     dmg._severPart("leg_left", 1, rig);
     dmg._severPart("leg_right", -1, rig);
     const hipLCables = dmg.getDanglingCables().filter((c) => c.partId === "leg_left");
     const hipRCables = dmg.getDanglingCables().filter((c) => c.partId === "leg_right");
     assert(
-      hipLCables.length >= 2 && hipLCables.every((c) => c.ly <= 1430 && c.height <= 235),
-      `[Suite 9] leg_left hip cables must anchor high in hip core (ly<=1430) and stay above knee height (h<=235)`
+      hipLCables.length >= 2 && hipLCables.every((c) => c.ly <= 1385 && c.height <= 235),
+      `[Suite 9] leg_left hip cables must anchor cleanly inside solid hip core (ly<=1385) and stay above knee height (h<=235)`
     );
     assert(
-      hipRCables.length >= 2 && hipRCables.every((c) => c.ly <= 1430 && c.height <= 235),
-      `[Suite 9] leg_right hip cables must anchor high in hip core (ly<=1430) and stay above knee height (h<=235)`
+      hipRCables.length >= 2 && hipRCables.every((c) => c.ly <= 1385 && c.height <= 235),
+      `[Suite 9] leg_right hip cables must anchor cleanly inside solid hip core (ly<=1385) and stay above knee height (h<=235)`
     );
-    const detachedN = dmg.dangling.pruneDetachedFromParent("pelvis_base", (lx) => lx > 900);
-    assert(detachedN >= 2 && hipRCables.every((c) => c.detached), "[Suite 9] Hip cables whose parent pelvis anchor erodes away must auto-detach");
+    // Strict cable role separation: wires spark (no oil), hoses drip oil (no spark)
+    assert(
+      hipLCables.every((c) => (c.assetId.startsWith("hose") ? c.oilDrip && !c.sparkTip : c.sparkTip && !c.oilDrip)),
+      "[Suite 9] Wires must spark only and hoses must drip oil only"
+    );
+    // Hammering the hip socket must NOT make dangling cables disappear
+    for (let h = 0; h < 6; h++) {
+      dmg.applyImpact({ layerId: "pelvis_base", zone: "pelvis", x: 592, y: 1372, fracX: 0.25, fracY: 0.60 }, rig, { tool: "hammer" });
+    }
     for (let f = 0; f < 95; f++) rig.update(1 / 60, 1 / 60);
-    assert(dmg.getDanglingCables().filter((c) => c.partId === "leg_right").length === 0, "[Suite 9] Detached hip cables must fall and clear out cleanly");
+    assert(
+      dmg.getDanglingCables().filter((c) => c.partId === "leg_right").length >= 2,
+      "[Suite 9] Hip cables anchored inside solid hip core must persist through hammering"
+    );
+
+    // 9f) Powered-off (coreOffline / headSevered) hit reaction must NOT flap the tail on torso hits
+    dmg._severPart("head_base", 1, rig);
+    for (let f = 0; f < 40; f++) rig.update(1 / 60, 1 / 60);
+    const prevTailV = rig.springs.tailSeg0.v;
+    dmg.applyImpact({ layerId: "torso_base", zone: "chest", x: 876, y: 740, fracX: 0.5, fracY: 0.4 }, rig, { tool: "hammer" });
+    assert(
+      Math.abs(rig.springs.tailSeg0.v - prevTailV) < 0.02,
+      `[Suite 9] Decapitated/powered-off torso hit must NOT flap tail (dv=${Math.abs(rig.springs.tailSeg0.v - prevTailV).toFixed(3)})`
+    );
+    dmg.repairAll(false);
+    dmg.setAutoGuard(true);
+    dmg._severPart("leg_left", 1, rig);
+    dmg._severPart("leg_right", -1, rig);
+    for (let f = 0; f < 95; f++) rig.update(1 / 60, 1 / 60);
     const slumpY = eng.layerMap.get("pelvis_base").pose.ty;
     assert(slumpY > 490, `[Suite 9] Expected 2-leg floor slump (>490px), got ${slumpY.toFixed(1)}`);
     // Hover over the SLUMPED chest (world y = 760 + slumpY) -> body-local y ~ 760 -> guard_middle!
@@ -2458,7 +2483,7 @@ function runSuite9PhysicalDestruction(manifest) {
     );
   }
 
-  return { checks: 101 };
+  return { checks: 103 };
 }
 
 function main() {

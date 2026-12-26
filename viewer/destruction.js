@@ -1234,11 +1234,6 @@ export class DestructionController {
 
     if (breachR > 0.5 && !spec.skipIslandPrune) {
       this._pruneFloatingArmorIslands(surf);
-      if (this.dangling?.hasActive()) {
-        this.dangling.pruneDetachedFromParent(surf.layerId, (clx, cly) =>
-          this._isParentPixelVisible(surf.layerId, clx, cly)
-        );
-      }
     }
 
     surf.dirty = true;

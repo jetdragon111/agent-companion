@@ -25,6 +25,12 @@ const ALERT_EVENTS = new Set([
   "dmg_breach",
   "dmg_fault",
   "dmg_fire",
+  "dmg_flame",
+  "dmg_sticky_throw",
+  "dmg_sticky_attach",
+  "dmg_sticky_beep",
+  "dmg_explosion",
+  "dmg_sever",
   "dmg_repair",
 ]);
 
@@ -525,11 +531,13 @@ export class MechaSharkSFX {
   }
 
   _playDmgExplosion(now) {
-    // Deep concussive sticky-bomb blast + shrapnel crackle
-    this._tone(now, 0.34, 128, 34, "triangle", 0.38, 0.002);
-    this._tone(now, 0.24, 210, 48, "sawtooth", 0.18, 0.002);
-    this._noise(now, 0.38, "lowpass", 1850, 240, 0.9, 0.36, 0.003);
-    this._noise(now + 0.04, 0.26, "highpass", 1600, 820, 1.2, 0.16, 0.008);
+    // Deep concussive sticky-bomb blast: sub-bass shock thump + sharp blast crack + metallic hull ring + shrapnel rumble
+    this._tone(now, 0.46, 98, 24, "sine", 0.52, 0.002);
+    this._tone(now, 0.36, 148, 32, "triangle", 0.40, 0.002);
+    this._tone(now, 0.22, 240, 52, "sawtooth", 0.22, 0.002);
+    this._noise(now, 0.10, "highpass", 1800, 620, 0.9, 0.42, 0.001);
+    this._noise(now, 0.52, "lowpass", 1950, 180, 0.85, 0.46, 0.003);
+    this._noise(now + 0.05, 0.34, "bandpass", 1400, 520, 1.1, 0.22, 0.008);
   }
 
   _playDmgSever(now) {

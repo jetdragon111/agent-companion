@@ -105,7 +105,7 @@ export const SEVERABLE_PARTS = Object.freeze({
   leg_left: Object.freeze({
     partId: "leg_left",
     parentId: "pelvis_base",
-    socketLocal: Object.freeze([1156, 1416]),
+    socketLocal: Object.freeze([1154, 1372]),
     popVx: 205,
     popVy: -145,
     spin: 2.7,
@@ -117,21 +117,23 @@ export const SEVERABLE_PARTS = Object.freeze({
     dangling: Object.freeze([
       Object.freeze({
         assetId: "hose_1",
-        offset: Object.freeze([8, 4]),
+        offset: Object.freeze([8, 6]),
         scale: 0.68,
         z: 16,
         flipX: false,
         oilDrip: true,
+        sparkTip: false,
         baseRot: -0.44,
         restBend: Object.freeze([0.26, 0.14, 0.04]),
       }),
       Object.freeze({
         assetId: "wires_2",
-        offset: Object.freeze([-10, -4]),
+        offset: Object.freeze([-10, -2]),
         scale: 0.62,
         z: 19,
         flipX: false,
         oilDrip: false,
+        sparkTip: true,
         baseRot: -0.34,
         restBend: Object.freeze([0.20, 0.10, 0.04]),
       }),
@@ -140,7 +142,7 @@ export const SEVERABLE_PARTS = Object.freeze({
   leg_right: Object.freeze({
     partId: "leg_right",
     parentId: "pelvis_base",
-    socketLocal: Object.freeze([596, 1416]),
+    socketLocal: Object.freeze([592, 1372]),
     popVx: -205,
     popVy: -145,
     spin: -2.7,
@@ -152,21 +154,23 @@ export const SEVERABLE_PARTS = Object.freeze({
     dangling: Object.freeze([
       Object.freeze({
         assetId: "hose_2",
-        offset: Object.freeze([-8, 4]),
+        offset: Object.freeze([-8, 6]),
         scale: 0.68,
         z: 16,
         flipX: true,
         oilDrip: true,
+        sparkTip: false,
         baseRot: 0.44,
         restBend: Object.freeze([0.26, 0.14, 0.04]),
       }),
       Object.freeze({
         assetId: "wires_1",
-        offset: Object.freeze([10, -4]),
+        offset: Object.freeze([10, -2]),
         scale: 0.62,
         z: 19,
         flipX: true,
         oilDrip: false,
+        sparkTip: true,
         baseRot: 0.34,
         restBend: Object.freeze([0.20, 0.10, 0.04]),
       }),
@@ -224,12 +228,12 @@ export const SEVERABLE_PARTS = Object.freeze({
       "brow_r",
     ]),
     dangling: Object.freeze([
-      Object.freeze({ assetId: "wires_1", offset: Object.freeze([-58, -14]), scale: 0.72, z: 54, flipX: true, oilDrip: false, baseRot: 0.24, restBend: Object.freeze([0.14, 0.08, 0.02]) }),
-      Object.freeze({ assetId: "hose_2", offset: Object.freeze([-30, -18]), scale: 0.76, z: 54, flipX: true, oilDrip: true, baseRot: 0.12, restBend: Object.freeze([0.08, 0.04, 0.0]) }),
-      Object.freeze({ assetId: "wires_2", offset: Object.freeze([-4, -20]), scale: 0.84, z: 54, flipX: false, oilDrip: false, baseRot: 0.0, restBend: Object.freeze([0.0, 0.0, 0.0]) }),
-      Object.freeze({ assetId: "hose_1", offset: Object.freeze([24, -18]), scale: 0.76, z: 54, flipX: false, oilDrip: false, baseRot: -0.14, restBend: Object.freeze([0.08, 0.05, 0.01]) }),
-      Object.freeze({ assetId: "wires_1", offset: Object.freeze([52, -14]), scale: 0.72, z: 54, flipX: false, oilDrip: false, baseRot: -0.26, restBend: Object.freeze([0.16, 0.08, 0.02]) }),
-      Object.freeze({ assetId: "strand_1", offset: Object.freeze([8, -12]), scale: 0.78, z: 54, flipX: true, oilDrip: false, baseRot: 0.06, restBend: Object.freeze([0.04, 0.02, 0.0]) }),
+      Object.freeze({ assetId: "wires_1", offset: Object.freeze([-58, -8]), scale: 0.72, z: 54, flipX: true, oilDrip: false, sparkTip: true, baseRot: 0.24, restBend: Object.freeze([0.14, 0.08, 0.02]) }),
+      Object.freeze({ assetId: "hose_2", offset: Object.freeze([-30, -12]), scale: 0.76, z: 54, flipX: true, oilDrip: true, sparkTip: false, baseRot: 0.12, restBend: Object.freeze([0.08, 0.04, 0.0]) }),
+      Object.freeze({ assetId: "wires_2", offset: Object.freeze([-4, -14]), scale: 0.84, z: 54, flipX: false, oilDrip: false, sparkTip: true, baseRot: 0.0, restBend: Object.freeze([0.0, 0.0, 0.0]) }),
+      Object.freeze({ assetId: "hose_1", offset: Object.freeze([24, -12]), scale: 0.76, z: 54, flipX: false, oilDrip: true, sparkTip: false, baseRot: -0.14, restBend: Object.freeze([0.08, 0.05, 0.01]) }),
+      Object.freeze({ assetId: "wires_1", offset: Object.freeze([52, -8]), scale: 0.72, z: 54, flipX: false, oilDrip: false, sparkTip: true, baseRot: -0.26, restBend: Object.freeze([0.16, 0.08, 0.02]) }),
+      Object.freeze({ assetId: "strand_1", offset: Object.freeze([8, -6]), scale: 0.78, z: 54, flipX: true, oilDrip: false, sparkTip: true, baseRot: 0.06, restBend: Object.freeze([0.04, 0.02, 0.0]) }),
     ]),
   }),
   dorsal_fin: Object.freeze({
@@ -799,6 +803,9 @@ export class DanglingCableManager {
       const restA2 = Number(restBend[2]) || 0;
       const phaseSeed = (this.items.length + 1) * 2.17 + i * 1.43;
       const massScale = 0.86 + ((i * 37 + this.items.length * 19) % 32) / 100;
+      const isHose = typeof spec.assetId === "string" && spec.assetId.startsWith("hose");
+      const oilDrip = spec.oilDrip !== undefined ? Boolean(spec.oilDrip) : isHose;
+      const sparkTip = spec.sparkTip !== undefined ? Boolean(spec.sparkTip) : !isHose;
       this.items.push({
         partId,
         parentId,
@@ -809,7 +816,8 @@ export class DanglingCableManager {
         height: baseH * (spec.scale || 1.0),
         z: typeof spec.z === "number" ? spec.z : 34,
         flipX: Boolean(spec.flipX),
-        oilDrip: Boolean(spec.oilDrip),
+        oilDrip,
+        sparkTip,
         sideSign: sign,
         baseRot,
         restA0,
@@ -933,57 +941,60 @@ export class DanglingCableManager {
       it.worldX = worldPt.x;
       it.worldY = worldPt.y;
 
-      // Lazy, heavy, limp hanging-cable sway with per-strand independent natural frequency
+      // Subtle heavy gravitational stillness when idle (minimal ambient sway; reacts naturally when chassis moves)
       const flipSign = it.flipX ? -1 : 1;
       const ms = it.massScale || 1.0;
-      const freq = 1.65 / ms;
+      const freq = 1.15 / ms;
       const swayDrive =
         flipSign *
-        (Math.sin(this._time * freq + it.phase) * 0.042 +
-          Math.sin(this._time * freq * 1.73 + it.phase * 1.3) * 0.018);
+        (Math.sin(this._time * freq + it.phase) * 0.008 +
+          Math.sin(this._time * freq * 1.67 + it.phase * 1.3) * 0.0035);
       const sign = it.sideSign || 1;
       const accelTorque = clamp(
-        flipSign * (-it.smoothAx * 0.0014 + it.smoothAy * 0.00045 * sign),
-        -2.2,
-        2.2
+        flipSign * (-it.smoothAx * 0.0012 + it.smoothAy * 0.0004 * sign),
+        -2.0,
+        2.0
       );
 
       // Segment 0 (root curves gently out of socket with higher damping against sharp jolts)
-      const acc0 = -(12.0 / ms) * (it.a0 - (it.restA0 + swayDrive * 0.55)) - 3.6 * it.v0 + accelTorque * 0.65;
-      it.v0 = clamp(it.v0 + acc0 * safeDt, -4.5, 4.5);
+      const acc0 = -(12.5 / ms) * (it.a0 - (it.restA0 + swayDrive * 0.45)) - 4.0 * it.v0 + accelTorque * 0.60;
+      it.v0 = clamp(it.v0 + acc0 * safeDt, -4.2, 4.2);
       it.a0 = clamp(it.a0 + it.v0 * safeDt, it.restA0 - 0.55, it.restA0 + 0.55);
 
       // Segment 1 (mid bend hangs loosely and lags behind root)
       const d0 = it.a0 - it.restA0;
-      const acc1 = -(9.5 / ms) * (it.a1 - (it.restA1 + d0 * 0.32 + swayDrive * 0.85)) - 2.9 * it.v1 + accelTorque * 0.85 - it.v0 * 0.55;
-      it.v1 = clamp(it.v1 + acc1 * safeDt, -4.5, 4.5);
+      const acc1 = -(10.0 / ms) * (it.a1 - (it.restA1 + d0 * 0.30 + swayDrive * 0.75)) - 3.3 * it.v1 + accelTorque * 0.80 - it.v0 * 0.50;
+      it.v1 = clamp(it.v1 + acc1 * safeDt, -4.2, 4.2);
       it.a1 = clamp(it.a1 + it.v1 * safeDt, it.restA1 - 0.60, it.restA1 + 0.60);
 
-      // Segment 2 (frayed tip sways lazily under gravity)
+      // Segment 2 (frayed tip hangs heavy and still under gravity)
       const d1 = it.a1 - it.restA1;
-      const acc2 = -(7.6 / ms) * (it.a2 - (it.restA2 + d1 * 0.30 + swayDrive)) - 2.4 * it.v2 + accelTorque * 0.70 - it.v1 * 0.50;
-      it.v2 = clamp(it.v2 + acc2 * safeDt, -4.5, 4.5);
+      const acc2 = -(8.2 / ms) * (it.a2 - (it.restA2 + d1 * 0.28 + swayDrive)) - 2.8 * it.v2 + accelTorque * 0.65 - it.v1 * 0.45;
+      it.v2 = clamp(it.v2 + acc2 * safeDt, -4.2, 4.2);
       it.a2 = clamp(it.a2 + it.v2 * safeDt, it.restA2 - 0.62, it.restA2 + 0.62);
 
-      // World tip position along curved 3-segment FK chain (accounting for baseRot & flipX symmetry)
-      const segL = it.height * 0.30;
+      // Exact world tip position along curved 3-segment FK chain (matches GPU tail_bend segL = 105/320 * height)
+      const segL = it.height * (105.0 / 320.0);
       const wTh0 = it.baseRot + flipSign * it.a0;
       const wTh1 = it.baseRot + flipSign * (it.a0 + it.a1);
       const wTh2 = it.baseRot + flipSign * (it.a0 + it.a1 + it.a2);
-      it.tipX = it.worldX - (Math.sin(wTh0) + Math.sin(wTh1) + Math.sin(wTh2)) * segL;
-      it.tipY = it.worldY + (Math.cos(wTh0) + Math.cos(wTh1) + Math.cos(wTh2)) * segL;
+      it.tipX = it.worldX - (Math.sin(wTh0) + Math.sin(wTh1) + Math.sin(wTh2) * 0.92) * segL;
+      it.tipY = it.worldY + (Math.cos(wTh0) + Math.cos(wTh1) + Math.cos(wTh2) * 0.92) * segL;
 
       if (vfx && typeof vfx.spawnBreachLeak === "function") {
-        it.sparkAcc += safeDt * 1.15;
-        if (it.sparkAcc >= 1.0) {
-          it.sparkAcc -= 1.0;
-          vfx.spawnBreachLeak(it.tipX, it.tipY, "spark", 0.75);
+        // Strict cable-role separation: frayed electrical wires spark; severed hydraulic hoses drip oil/fuel
+        if (it.sparkTip) {
+          it.sparkAcc += safeDt * 1.85;
+          if (it.sparkAcc >= 1.0) {
+            it.sparkAcc -= 1.0;
+            vfx.spawnBreachLeak(it.tipX, it.tipY, "spark", 1.0);
+          }
         }
         if (it.oilDrip) {
-          it.oilAcc += safeDt * 1.25;
+          it.oilAcc += safeDt * 1.45;
           if (it.oilAcc >= 1.0) {
             it.oilAcc -= 1.0;
-            vfx.spawnBreachLeak(it.tipX, it.tipY, "oil", 0.72);
+            vfx.spawnBreachLeak(it.tipX, it.tipY, "oil", 0.85);
           }
         }
       }
