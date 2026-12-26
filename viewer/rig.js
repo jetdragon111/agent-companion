@@ -736,6 +736,12 @@ export class MechaSharkRig {
     this.stateName = name;
     this.stateTime = 0;
 
+    // Powered-off chassis (`coreOffline`) silently records real agent state for Repair recovery
+    // without twitching, playing state SFX, or emitting state sparkles/error bursts!
+    if (this.destruction?.enabled && this.destruction.faults?.coreOffline) {
+      return;
+    }
+
     if (name !== "idle" && name !== "drowsy" && name !== "sleeping") {
       const hasOwnAlertSfx = name === "error" || name === "done" || name === "waiting";
       this._wakeFromDrowsy(
@@ -1532,7 +1538,9 @@ export class MechaSharkRig {
     //   error state ONLY -> Tier 3 (strongest smoke + sparks, no blush)
     //   workTier (active thinking/working ONLY): >= 10 min (600s) -> Tier 1, >= 30 min (1800s) -> Tier 2
     //   meterTier: >= 40 -> Tier 1, >= 78 -> Tier 2 (50% VFX intensity + subtle rosy cheek blush!)
-    const targetBlush = this._computeOverheatAndBlush();
+    const preFaults = dmgCtrl ? dmgCtrl.faults : null;
+    const preCoreOffline = Boolean(preFaults && preFaults.coreOffline);
+    const targetBlush = preCoreOffline ? 0.0 : this._computeOverheatAndBlush();
     const kBlush = 1 - Math.exp(-3.8 * safeDt);
     this.blushFactor = lerp(this.blushFactor, targetBlush, kBlush);
 
@@ -1576,9 +1584,10 @@ export class MechaSharkRig {
     const physStr = this.overrides.physicsStrength;
     const happyBoost = smoothstep(50, 95, this._happiness); // 0..1 warm liveliness bonus
 
-    // Smooth rhythm-only WASAPI audio bands (0 when disabled, silent, sleeping, or error)
+    // Smooth rhythm-only WASAPI audio bands (0 when disabled, silent, sleeping, error, or coreOffline)
     const audioActive =
       this.audioReactiveEnabled &&
+      !preCoreOffline &&
       this.stateName !== "sleeping" &&
       this.stateName !== "error" &&
       this.audioEnergy.timer > 0;
@@ -1659,11 +1668,12 @@ export class MechaSharkRig {
     const dmgThreat = dmgCtrl ? dmgCtrl.threat : null;
     const dmgFaults = dmgCtrl ? dmgCtrl.faults : null;
     const coreOffline = Boolean(dmgFaults && dmgFaults.coreOffline);
+    const coreConvulse = coreOffline && dmgFaults ? clamp((dmgFaults.coreShutdownConvulseTimer || 0) / 0.65, 0, 1) : 0;
     const headSevered = Boolean(dmgFaults && dmgFaults.headSevered);
     const isBlind = Boolean(dmgFaults && dmgFaults.blind);
-    const aliveMotion = coreOffline ? 0.05 : headSevered ? 0.35 : 1.0;
+    const aliveMotion = coreOffline ? 0.0 : headSevered ? 0.35 : 1.0;
 
-    const effBreathSpeed = lerp(s.breathSpeed, 0.22, this.sleepyFactor) * (coreOffline ? 0.15 : 1.0);
+    const effBreathSpeed = lerp(s.breathSpeed, 0.22, this.sleepyFactor) * (coreOffline ? 0.0 : 1.0);
     const effBreathAmp = lerp(s.breathAmp, 1.22, this.sleepyFactor) * aliveMotion;
     this.breathPhase = (this.breathPhase + safeDt * effBreathSpeed * Math.PI * 2) % (Math.PI * 4);
     this.tailPhase = (this.tailPhase + safeDt * (s.tailWagSpeed * (1.0 + happyBoost * 0.22) * aliveMotion) * Math.PI * 2) % (Math.PI * 4);
@@ -1774,64 +1784,69 @@ export class MechaSharkRig {
 
     // Precompute frame-level spring targets, then advance all springs on a fixed 120Hz timestep
     let chestPuffGoal = 0;
-    if (this.stateName === "done") chestPuffGoal = 0.28;
+    if (coreOffline) chestPuffGoal = -0.26;
+    else if (this.stateName === "done") chestPuffGoal = 0.28;
     else if (this.stateName === "thinking") chestPuffGoal = -0.36;
     else if (this.stateName === "working") chestPuffGoal = -0.10;
     else if (this.stateName === "sleeping") chestPuffGoal = -0.24;
     else if (this.stateName === "drowsy") chestPuffGoal = -0.14;
 
     // Head follows the smooth upper-body groove subtly (music) or tilts gently while listening (speech)
-    let tiltBase =
-      s.headTiltBias +
-      Math.sin(this.time * 0.7) * 0.012 +
-      grooveHeadFollow * 0.032 +
-      Math.sin(this.time * 0.55) * 0.014 * speechAttend;
-    let tiltHeadXGain = 0.082;
-    if (this.stateName === "thinking") {
-      // Heavy slow strain sway
-      tiltBase += Math.sin(this.time * 0.95) * 0.022;
-    } else if (this.stateName === "working") {
-      tiltBase += Math.sin(this.time * 2.6) * 0.014;
-    } else if (this.stateName === "waiting") {
-      // Clear inquisitive puppy head-tilt cadence
-      tiltBase = s.headTiltBias + Math.sin(this.time * 1.1) * 0.015;
-      tiltHeadXGain = 0.055;
-    } else if (this.stateName === "responding") {
-      tiltBase += Math.sin(this.time * 2.8) * 0.032;
-    } else if (this.stateName === "sleeping") {
-      tiltBase = s.headTiltBias + Math.sin(this.time * 0.55) * 0.035;
-      tiltHeadXGain = 0.0;
-    } else if (this.stateName === "drowsy") {
-      tiltBase = s.headTiltBias + Math.sin(this.time * 0.65) * 0.032;
-      tiltHeadXGain = 0.050;
+    let tiltBase = coreOffline
+      ? 0.068 + (coreConvulse > 0 ? Math.sin(this.time * 68.0) * 0.085 * coreConvulse : 0)
+      : s.headTiltBias +
+        Math.sin(this.time * 0.7) * 0.012 +
+        grooveHeadFollow * 0.032 +
+        Math.sin(this.time * 0.55) * 0.014 * speechAttend;
+    let tiltHeadXGain = coreOffline ? 0.0 : 0.082;
+    if (!coreOffline) {
+      if (this.stateName === "thinking") {
+        // Heavy slow strain sway
+        tiltBase += Math.sin(this.time * 0.95) * 0.022;
+      } else if (this.stateName === "working") {
+        tiltBase += Math.sin(this.time * 2.6) * 0.014;
+      } else if (this.stateName === "waiting") {
+        // Clear inquisitive puppy head-tilt cadence
+        tiltBase = s.headTiltBias + Math.sin(this.time * 1.1) * 0.015;
+        tiltHeadXGain = 0.055;
+      } else if (this.stateName === "responding") {
+        tiltBase += Math.sin(this.time * 2.8) * 0.032;
+      } else if (this.stateName === "sleeping") {
+        tiltBase = s.headTiltBias + Math.sin(this.time * 0.55) * 0.035;
+        tiltHeadXGain = 0.0;
+      } else if (this.stateName === "drowsy") {
+        tiltBase = s.headTiltBias + Math.sin(this.time * 0.65) * 0.032;
+        tiltHeadXGain = 0.050;
+      }
     }
     const tiltOverride = this.overrides.headTilt !== null;
 
-    // Hybrid tail motion:
-    //  - Normal / speech: smooth root-led armored-shark arc for calm idle wag + 3-segment FK touch follow-through.
-    //  - Rhythmic music: root-led continuous beat-paired bob (sensitivity-independent blend; ~15% tighter arc,
-    //    progressive follow-through lag so root pivots cleanly without middle LBS squash/stretch!).
-    const audioTailBlend = smoothstep(0.08, 0.28, musicPresence) * smoothstep(0.0, 0.05, audioGate);
+    // Hybrid tail motion: completely motionless when coreOffline (except brief shutdown convulsion)
+    const audioTailBlend = coreOffline ? 0 : smoothstep(0.08, 0.28, musicPresence) * smoothstep(0.0, 0.05, audioGate);
     const idleTailKeep = 1.0 - audioTailBlend * 0.80;
-    const wagScale = s.tailWagAmp * (1.0 + happyBoost * 0.18) * idleTailKeep;
-    const wagSlow = Math.sin(this.tailPhase * 0.5 + 0.7) * 0.020 * s.tailWagAmp * idleTailKeep;
+    const wagScale = coreOffline ? 0 : s.tailWagAmp * (1.0 + happyBoost * 0.18) * idleTailKeep;
+    const wagSlow = coreOffline ? 0 : Math.sin(this.tailPhase * 0.5 + 0.7) * 0.020 * s.tailWagAmp * idleTailKeep;
     // Root-led tempo-locked bass bob: root carries main swing, mid/tip add gentle lagging follow-through
     const bassAmp = this._audioTailBob * audioTailBlend;
     const bassWave0 = Math.sin(this._audioGroovePhase);
     const bassWave1 = Math.sin(this._audioGroovePhase - 0.32);
     const bassWave2 = Math.sin(this._audioGroovePhase - 0.64);
+    const coreTailSpasm = coreConvulse > 0 ? Math.sin(this.time * 58.0) * 0.095 * coreConvulse : 0;
     // Cohesive tail motion (smooth weighted root-led arc; zero mid-tail squash/stretch)
     const tailActive0 =
-      Math.sin(this.tailPhase) * 0.044 * wagScale + wagSlow * 0.45 + bassAmp * (0.090 * bassWave0 - 0.012);
+      Math.sin(this.tailPhase) * 0.044 * wagScale + wagSlow * 0.45 + bassAmp * (0.090 * bassWave0 - 0.012) + coreTailSpasm;
     const tailActive1 =
-      Math.sin(this.tailPhase - 0.28) * 0.062 * wagScale + wagSlow * 0.55 + bassAmp * (0.052 * bassWave1 - 0.007);
+      Math.sin(this.tailPhase - 0.28) * 0.062 * wagScale + wagSlow * 0.55 + bassAmp * (0.052 * bassWave1 - 0.007) + coreTailSpasm * 0.7;
     const tailActive2 =
       Math.sin(this.tailPhase - 0.58) * 0.078 * wagScale + wagSlow * 0.65 + bassAmp * (0.040 * bassWave2 - 0.005);
 
     // Wing posture choreography (mechanical inertia & state-expressive spread/fold for winged characters)
     let wingBase = -breath * 0.022;
     let wingFoldGoal = 0.0;
-    if (this.stateName === "sleeping") {
+    if (coreOffline) {
+      wingBase = 0.08;
+      wingFoldGoal = 0.65;
+    } else if (this.stateName === "sleeping") {
       wingBase += 0.075;
       wingFoldGoal = 0.68;
     } else if (this.stateName === "drowsy") {
@@ -1891,8 +1906,10 @@ export class MechaSharkRig {
     const armRTremor = dmgFaults && !dmgFaults.armRDisabled && dmgFaults.armRDamageFactor > 0.25 && dmgThreat?.armRGuardAmt > 0.2
       ? Math.sin(this.time * 47.0 + 1.1) * 0.022 * dmgFaults.armRDamageFactor
       : 0;
+    const coreArmSpasmL = coreConvulse > 0 ? Math.sin(this.time * 82.0) * 0.14 * coreConvulse : 0;
+    const coreArmSpasmR = coreConvulse > 0 ? Math.sin(this.time * 88.0 + 1.4) * 0.14 * coreConvulse : 0;
     const guardLRot = dmgFaults?.armLDisabled || coreOffline
-      ? -0.075
+      ? -0.075 + coreArmSpasmL
       : armLShorted
       ? -0.06 + scTwitchL
       : armLHasGuardSprite
@@ -1901,7 +1918,7 @@ export class MechaSharkRig {
       ? -dmgThreat.armLGuardFlash * 0.08 + armLTremor + fireTwitchL
       : 0;
     const guardRRot = dmgFaults?.armRDisabled || coreOffline
-      ? 0.075
+      ? 0.075 - coreArmSpasmR
       : armRShorted
       ? 0.06 - scTwitchR
       : armRHasGuardSprite
@@ -1912,72 +1929,83 @@ export class MechaSharkRig {
     const armLBase = (-breath * 0.022 - armStateBias + bodySway * 0.010 - grooveBob * 0.019 + grooveSway * 0.014) * armScale * (armLHasGuardSprite ? 0.22 : 1.0) + guardLRot;
     const armRBase = (breath * 0.022 + armStateBias + bodySway * 0.010 + grooveBob * 0.019 + grooveSway * 0.014) * armScale * (armRHasGuardSprite ? 0.22 : 1.0) + guardRRot;
 
-    // 6. Blink, Smile Eyelid Arch, & Pseudo-Viseme Jaw/Mouth targets (P2-7)
-    const reactSquint = reactBrowStrength * this.reaction.squintDelta;
-    this._updateBlink(safeDt, reactSquint);
+    // 6. Blink, Smile Eyelid Arch, & Pseudo-Viseme Jaw/Mouth targets (frozen dead-open when coreOffline)
+    const reactSquint = coreOffline ? 0 : reactBrowStrength * this.reaction.squintDelta;
+    if (coreOffline) {
+      this.blinkValue = 0.0;
+    } else {
+      this._updateBlink(safeDt, reactSquint);
+    }
 
-    const smileArchGoal =
-      this.stateName === "done"
-        ? 1.0
-        : this.reaction.kind === "pet_happy" && reactBrowStrength > 0.01
-        ? reactBrowStrength * 0.95
-        : this.stateName === "idle"
-        ? happyBoost * 0.35
-        : 0.0;
+    const smileArchGoal = coreOffline
+      ? 0.0
+      : this.stateName === "done"
+      ? 1.0
+      : this.reaction.kind === "pet_happy" && reactBrowStrength > 0.01
+      ? reactBrowStrength * 0.95
+      : this.stateName === "idle"
+      ? happyBoost * 0.35
+      : 0.0;
     this._smoothSmileArch = lerp(this._smoothSmileArch, smileArchGoal, kBrow);
 
     this.speechViseme.timer = Math.max(0, this.speechViseme.timer - safeDt);
-    let jawGoal = s.jawTarget + reactJawStrength * this.reaction.jawBump;
+    let jawGoal = coreOffline ? 0.34 + (coreConvulse > 0 ? Math.abs(Math.sin(this.time * 54.0)) * 0.26 * coreConvulse : 0) : s.jawTarget + reactJawStrength * this.reaction.jawBump;
     let mouthWidthGoal = 0.0;
-    if (this.stateName === "responding") {
-      const baseSpeechJaw = this._computeSpeechJaw(this.time);
-      const rawSpeech =
-        this.externalAudioAmp === null && this.speechViseme.timer > 0
-          ? lerp(baseSpeechJaw, this.speechViseme.jaw, smoothstep(0, 0.08, this.speechViseme.timer))
-          : baseSpeechJaw;
-      if (this.allowClosedJaw) {
-        // Full expressive speech range from calmly closed (-0.48) to clearly open (+1.02)
-        jawGoal = lerp(-0.48, 1.02, clamp(rawSpeech, 0, 1));
-      } else {
-        jawGoal = rawSpeech;
+    if (!coreOffline) {
+      if (this.stateName === "responding") {
+        const baseSpeechJaw = this._computeSpeechJaw(this.time);
+        const rawSpeech =
+          this.externalAudioAmp === null && this.speechViseme.timer > 0
+            ? lerp(baseSpeechJaw, this.speechViseme.jaw, smoothstep(0, 0.08, this.speechViseme.timer))
+            : baseSpeechJaw;
+        if (this.allowClosedJaw) {
+          // Full expressive speech range from calmly closed (-0.48) to clearly open (+1.02)
+          jawGoal = lerp(-0.48, 1.02, clamp(rawSpeech, 0, 1));
+        } else {
+          jawGoal = rawSpeech;
+        }
+        if (this.externalAudioAmp === null && this.speechViseme.timer > 0) {
+          mouthWidthGoal = this.speechViseme.width * smoothstep(0, 0.08, this.speechViseme.timer);
+        } else {
+          mouthWidthGoal = Math.sin(this.time * 5.2) * 0.040;
+        }
+      } else if (this.stateName === "error") {
+        if (this.allowClosedJaw) {
+          // Stern clenched jaw on error (never goofy open smile)
+          jawGoal = s.jawTarget;
+          mouthWidthGoal = -0.025;
+        } else {
+          jawGoal = 0.24 + Math.abs(Math.sin(this.time * 7.5)) * 0.10;
+          mouthWidthGoal = 0.030;
+        }
+      } else if (this.stateName === "done") {
+        mouthWidthGoal = 0.045;
+      } else if (this.stateName === "waiting") {
+        mouthWidthGoal = 0.020;
       }
-      if (this.externalAudioAmp === null && this.speechViseme.timer > 0) {
-        mouthWidthGoal = this.speechViseme.width * smoothstep(0, 0.08, this.speechViseme.timer);
-      } else {
-        mouthWidthGoal = Math.sin(this.time * 5.2) * 0.040;
+      if (dmgFaults && (dmgFaults.jawSlack > 0.01 || jawShorted) && this.overrides.jaw === null) {
+        const jawChatter = jawShorted ? Math.abs(Math.sin(this.time * 42.0)) * 0.24 : 0;
+        jawGoal = clamp(jawGoal + dmgFaults.jawSlack * 0.38 + jawChatter, this.allowClosedJaw ? -0.95 : 0.0, 1.05);
       }
-    } else if (this.stateName === "error") {
-      if (this.allowClosedJaw) {
-        // Stern clenched jaw on error (never goofy open smile)
-        jawGoal = s.jawTarget;
-        mouthWidthGoal = -0.025;
-      } else {
-        jawGoal = 0.24 + Math.abs(Math.sin(this.time * 7.5)) * 0.10;
-        mouthWidthGoal = 0.030;
-      }
-    } else if (this.stateName === "done") {
-      mouthWidthGoal = 0.045;
-    } else if (this.stateName === "waiting") {
-      mouthWidthGoal = 0.020;
-    }
-    if (dmgFaults && (dmgFaults.jawSlack > 0.01 || jawShorted) && this.overrides.jaw === null) {
-      const jawChatter = jawShorted ? Math.abs(Math.sin(this.time * 42.0)) * 0.24 : 0;
-      jawGoal = clamp(jawGoal + dmgFaults.jawSlack * 0.38 + jawChatter, this.allowClosedJaw ? -0.95 : 0.0, 1.05);
     }
     if (this.overrides.jaw !== null) jawGoal = this.overrides.jaw;
 
     let cornerLiftGoal = 0.0;
-    if (this.stateName === "done") cornerLiftGoal = 0.80;
-    else if (this.stateName === "waiting") cornerLiftGoal = 0.45;
-    else if (this.stateName === "responding") cornerLiftGoal = 0.25;
-    else if (this.stateName === "idle") cornerLiftGoal = this.allowClosedJaw ? -0.32 : happyBoost * 0.40;
-    else if (this.stateName === "error") cornerLiftGoal = this.allowClosedJaw ? -1.0 : -0.75;
-    else if (this.stateName === "thinking") cornerLiftGoal = this.allowClosedJaw ? -0.55 : -0.35;
-    else if (this.stateName === "working") cornerLiftGoal = this.allowClosedJaw ? -0.35 : 0.0;
-    if (this.reaction.kind === "pet_happy") {
-      cornerLiftGoal = clamp(cornerLiftGoal + reactJawStrength * 0.75, -1.0, 1.0);
-    } else if (this.reaction.kind === "poke_pelvis" || this.reaction.kind === "startle") {
-      cornerLiftGoal = clamp(cornerLiftGoal - reactJawStrength * 0.45, -1.0, 1.0);
+    if (coreOffline) {
+      cornerLiftGoal = -0.35;
+    } else {
+      if (this.stateName === "done") cornerLiftGoal = 0.80;
+      else if (this.stateName === "waiting") cornerLiftGoal = 0.45;
+      else if (this.stateName === "responding") cornerLiftGoal = 0.25;
+      else if (this.stateName === "idle") cornerLiftGoal = this.allowClosedJaw ? -0.32 : happyBoost * 0.40;
+      else if (this.stateName === "error") cornerLiftGoal = this.allowClosedJaw ? -1.0 : -0.75;
+      else if (this.stateName === "thinking") cornerLiftGoal = this.allowClosedJaw ? -0.55 : -0.35;
+      else if (this.stateName === "working") cornerLiftGoal = this.allowClosedJaw ? -0.35 : 0.0;
+      if (this.reaction.kind === "pet_happy") {
+        cornerLiftGoal = clamp(cornerLiftGoal + reactJawStrength * 0.75, -1.0, 1.0);
+      } else if (this.reaction.kind === "poke_pelvis" || this.reaction.kind === "startle") {
+        cornerLiftGoal = clamp(cornerLiftGoal - reactJawStrength * 0.45, -1.0, 1.0);
+      }
     }
 
     // True reverse acceleration inertia (P2-5):
@@ -2175,15 +2203,17 @@ export class MechaSharkRig {
       pulse *= 1.0 + audioMid * 0.18 + audioHigh * 0.14 + audioBeat * 0.22 * rhythmConf;
     }
     let glitchX = 0;
-    if (this.stateName === "responding") {
-      // Speech-reactive eye glow pulsing cleanly with speech jaw amplitude!
-      pulse *= 0.88 + jawOpen * 0.42;
-    } else if (this.stateName === "error") {
-      // Optic glitch flicker
-      const gWave = Math.sin(this.time * 47.0) * Math.sin(this.time * 19.3);
-      if (gWave > 0.72) {
-        pulse *= 0.35;
-        glitchX = (this._rand() - 0.5) * 4.5;
+    if (!coreOffline) {
+      if (this.stateName === "responding") {
+        // Speech-reactive eye glow pulsing cleanly with speech jaw amplitude!
+        pulse *= 0.88 + jawOpen * 0.42;
+      } else if (this.stateName === "error") {
+        // Optic glitch flicker
+        const gWave = Math.sin(this.time * 47.0) * Math.sin(this.time * 19.3);
+        if (gWave > 0.72) {
+          pulse *= 0.35;
+          glitchX = (this._rand() - 0.5) * 4.5;
+        }
       }
     }
 
@@ -2220,56 +2250,71 @@ export class MechaSharkRig {
     }
 
     const sleepyDim = 1.0 - this.sleepyFactor * 0.10;
-    const eyeIntensityL = opticLDead ? 0.05 : s.eyeIntensity * pulseL * sleepyDim * this.overrides.eyeGlow;
-    const eyeIntensityR = opticRDead ? 0.05 : s.eyeIntensity * pulseR * sleepyDim * this.overrides.eyeGlow;
-    const eyeBloomL = opticLDead ? 0.0 : clamp(0.46 * eyeIntensityL, 0.0, 0.95);
-    const eyeBloomR = opticRDead ? 0.0 : clamp(0.46 * eyeIntensityR, 0.0, 0.95);
-    const eyeR = s.eyeColor[0];
-    const eyeG = s.eyeColor[1];
-    const eyeB = s.eyeColor[2];
+    // Dying electrical strobe during the first ~0.45s of core shutdown convulsion before snapping permanently pitch black
+    const dyingEyeFlash =
+      coreConvulse > 0.28 && Math.sin(this.time * 72.0) * Math.sin(this.time * 31.0) > 0.25
+        ? coreConvulse * 0.95
+        : 0.0;
+    const opticLSensorDead = Boolean(dmgCtrl?.components?.optic_l?.broken || headSevered);
+    const opticRSensorDead = Boolean(dmgCtrl?.components?.optic_r?.broken || headSevered);
+    const eyeIntensityL = opticLDead
+      ? (dyingEyeFlash > 0 && !opticLSensorDead ? dyingEyeFlash : 0.05)
+      : s.eyeIntensity * pulseL * sleepyDim * this.overrides.eyeGlow;
+    const eyeIntensityR = opticRDead
+      ? (dyingEyeFlash > 0 && !opticRSensorDead ? dyingEyeFlash : 0.05)
+      : s.eyeIntensity * pulseR * sleepyDim * this.overrides.eyeGlow;
+    const eyeBloomL = opticLDead ? (dyingEyeFlash > 0 && !opticLSensorDead ? dyingEyeFlash * 0.4 : 0.0) : clamp(0.46 * eyeIntensityL, 0.0, 0.95);
+    const eyeBloomR = opticRDead ? (dyingEyeFlash > 0 && !opticRSensorDead ? dyingEyeFlash * 0.4 : 0.0) : clamp(0.46 * eyeIntensityR, 0.0, 0.95);
+    const eyeR = dyingEyeFlash > 0 ? 0.35 : s.eyeColor[0];
+    const eyeG = dyingEyeFlash > 0 ? 0.92 : s.eyeColor[1];
+    const eyeB = dyingEyeFlash > 0 ? 1.0 : s.eyeColor[2];
 
-    // 9. Error recoil micro-shake + localized per-part short-circuit / shock tremors
+    // 9. Error recoil micro-shake + localized per-part short-circuit / shock / core-shutdown convulsion tremors
+    const coreConvulseShakeX = coreConvulse > 0 ? Math.sin(this.time * 96.0) * 10.5 * coreConvulse : 0;
+    const coreConvulseHeadX = coreConvulse > 0 ? Math.sin(this.time * 114.0 + 0.7) * 9.0 * coreConvulse : 0;
     const torsoTremorX = torsoShorted ? Math.sin(this.time * 78.0) * 4.5 : 0;
-    const headTremorX = headShorted ? Math.sin(this.time * 86.0) * 4.2 : 0;
+    const headTremorX = (headShorted ? Math.sin(this.time * 86.0) * 4.2 : 0) + coreConvulseHeadX;
     const shockTremorX =
       dmgFaults && dmgFaults.shockTimer > 0 && !torsoShorted && !headShorted
         ? Math.sin(this.time * 92.0) * 3.0
         : 0;
     const shakeX =
-      (this.stateName === "error"
+      (!coreOffline && this.stateName === "error"
         ? Math.sin(this.time * 38.0) * 5.0 * Math.exp(-this.stateTime * 1.3) + recoil * 5.0 * physStr
-        : recoil * 3.2 * physStr) + torsoTremorX + shockTremorX;
+        : recoil * 3.2 * physStr) + torsoTremorX + shockTremorX + coreConvulseShakeX;
 
     // 10. Apply poses to all layers (zero per-frame closures, Map lookups, or array allocations)
     const L = this._layers;
 
-    // Smooth posture interpolation (eliminates abrupt head/body jumps when entering thinking/working/done)
+    // Smooth posture interpolation (completely frozen into powered-down limp posture when coreOffline!)
     const kPosture = kJaw;
-    const crouchTarget =
-      (this.stateName === "thinking" ? 6.0 : 0) +
-      this.sleepyFactor * 8.0 -
-      (this.stateName === "done" ? 5.0 : 0) +
-      braceAmt * 12.0 +
-      (dmgThreat ? dmgThreat.braceCrouchY : 0);
+    const crouchTarget = coreOffline
+      ? 14.0 + (coreConvulse > 0 ? Math.sin(this.time * 64.0) * 6.0 * coreConvulse : 0)
+      : (this.stateName === "thinking" ? 6.0 : 0) +
+        this.sleepyFactor * 8.0 -
+        (this.stateName === "done" ? 5.0 : 0) +
+        braceAmt * 12.0 +
+        (dmgThreat ? dmgThreat.braceCrouchY : 0);
     this._smoothCrouch = lerp(this._smoothCrouch, crouchTarget, kPosture);
 
-    const armLiftTarget = this.stateName === "done" ? -3.5 : this.stateName === "thinking" ? 3.0 : 0;
+    const armLiftTarget = coreOffline ? 8.0 : this.stateName === "done" ? -3.5 : this.stateName === "thinking" ? 3.0 : 0;
     this._smoothArmLiftY = lerp(this._smoothArmLiftY, armLiftTarget, kPosture);
 
-    const finLiftTarget =
-      (this.stateName === "done" ? -5.0 : this.stateName === "waiting" ? -3.5 : 0) -
-      grooveBob * 4.0 -
-      audioHigh * 2.0 * rhythmConf;
+    const finLiftTarget = coreOffline
+      ? 4.0
+      : (this.stateName === "done" ? -5.0 : this.stateName === "waiting" ? -3.5 : 0) -
+        grooveBob * 4.0 -
+        audioHigh * 2.0 * rhythmConf;
     this._smoothFinLiftY = lerp(this._smoothFinLiftY, finLiftTarget, kPosture);
 
     // Proud double-nod beat on `done` entry (0..1.05s) + smooth state nod/droop targets
     const doneDoubleNod =
-      this.stateName === "done" && this.stateTime < 1.05
+      !coreOffline && this.stateName === "done" && this.stateTime < 1.05
         ? Math.sin(this.stateTime * Math.PI * 3.8) * 7.5 * (1.0 - this.stateTime / 1.05)
         : 0;
     const nodTarget =
       (coreOffline
-        ? 22.0
+        ? 26.0 + (coreConvulse > 0 ? Math.sin(this.time * 74.0) * 7.5 * coreConvulse : 0)
         : this.stateName === "thinking"
         ? 7.5 + Math.sin(this.breathPhase) * 2.8
         : this.stateName === "working"
@@ -2284,16 +2329,17 @@ export class MechaSharkRig {
         ? 7.5 + Math.pow(Math.sin(this.time * 0.72) * 0.5 + 0.5, 1.5) * 4.5
         : this.stateName === "drowsy"
         ? 4.0 + Math.sin(this.time * 0.85) * 3.0
-        : 0) + braceAmt * 8.5;
+        : 0) + (coreOffline ? 0 : braceAmt * 8.5);
     this._smoothNodY = lerp(this._smoothNodY, nodTarget, kPosture);
 
     // Root: legs_base (feet grounded; includes subtle boxing shoulder-roll sway & lean when guarding)
-    const hipSwayPx = (bodySway * 7.5 + headX * 5.0 + shakeX * 0.35 + grooveSway * 7.6 - braceSide * braceAmt * 22.0) * this.motionScale.hipSway;
+    const hipSwayPx = (bodySway * 7.5 + (coreOffline ? 0 : headX * 5.0) + shakeX * 0.35 + grooveSway * 7.6 - (coreOffline ? 0 : braceSide * braceAmt * 22.0)) * this.motionScale.hipSway;
     const crouchPx = (breathSigned * 2.2 + this._smoothCrouch + grooveBob * 4.7) * this.motionScale.crouch;
-    const torsoLean =
-      (bodySway * 0.011 + headX * 0.016 - braceSide * braceAmt * 0.022) * this.motionScale.torsoLean +
-      grooveSway * 0.013 +
-      (this.stateName === "working" ? Math.sin(this.time * 2.6) * 0.006 * Math.max(0.35, this.motionScale.torsoLean) : 0);
+    const torsoLean = coreOffline
+      ? 0.0
+      : (bodySway * 0.011 + headX * 0.016 - braceSide * braceAmt * 0.022) * this.motionScale.torsoLean +
+        grooveSway * 0.013 +
+        (this.stateName === "working" ? Math.sin(this.time * 2.6) * 0.006 * Math.max(0.35, this.motionScale.torsoLean) : 0);
 
     // Update finite-difference torso kinematics for reverse-acceleration injection on subsequent frames
     if (safeDt > 1e-4) {
@@ -2654,18 +2700,19 @@ export class MechaSharkRig {
     const baseIrisX = clamp(lookX * (irisCfg?.x ?? 14.0), irisCfg?.clampX?.[0] ?? -13, irisCfg?.clampX?.[1] ?? 13);
     const irisX = baseIrisX + glitchX;
     const irisY = clamp(lookY * (irisCfg?.y ?? 9.0), irisCfg?.clampY?.[0] ?? -7, irisCfg?.clampY?.[1] ?? 9);
-    const irisScale =
-      this.stateName === "error"
-        ? this.allowClosedJaw ? 0.84 : 0.93
-        : this.stateName === "waiting"
-        ? 1.05
-        : this.stateName === "done"
-        ? 1.04
-        : this.stateName === "thinking"
-        ? this.allowClosedJaw ? 0.92 : 0.96
-        : this.allowClosedJaw && this.stateName === "idle"
-        ? 0.96
-        : 1.0;
+    const irisScale = coreOffline
+      ? 1.0
+      : this.stateName === "error"
+      ? this.allowClosedJaw ? 0.84 : 0.93
+      : this.stateName === "waiting"
+      ? 1.05
+      : this.stateName === "done"
+      ? 1.04
+      : this.stateName === "thinking"
+      ? this.allowClosedJaw ? 0.92 : 0.96
+      : this.allowClosedJaw && this.stateName === "idle"
+      ? 0.96
+      : 1.0;
 
     const irisL = L.irisL;
     if (irisL) {
@@ -2718,35 +2765,39 @@ export class MechaSharkRig {
       p.deformParams[0] = this._smoothSmileArch; p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
     }
 
-    // Brows: asymmetric strained furrow in `thinking`, warm happy softness, & touch reactions
-    const happyBrowBias = this.stateName === "idle" ? -happyBoost * (this.allowClosedJaw ? 0.06 : 0.18) : 0;
+    // Brows: frozen neutral-slack when coreOffline; otherwise state/mood/reaction driven
+    const happyBrowBias = coreOffline ? 0 : this.stateName === "idle" ? -happyBoost * (this.allowClosedJaw ? 0.06 : 0.18) : 0;
     const baseMood =
       this.overrides.brow !== null
         ? this.overrides.brow
+        : coreOffline
+        ? 0.0
         : s.browAngle + happyBrowBias + reactBrowStrength * this.reaction.browDelta + braceAmt * 0.42;
 
     // Asymmetric strain: in `thinking`, left brow drops; `waiting` stays bright and symmetric
     const thinkAsym =
-      this.overrides.brow === null
+      this.overrides.brow === null && !coreOffline
         ? this.stateName === "thinking"
           ? 0.24
           : 0.0
         : 0.0;
-    const asym = thinkAsym + reactBrowStrength * this.reaction.browAsym;
+    const asym = coreOffline ? 0 : thinkAsym + reactBrowStrength * this.reaction.browAsym;
 
     const speechBrowLift =
-      this.stateName === "responding" && this.motionScale.browRot > 1.2
+      !coreOffline && this.stateName === "responding" && this.motionScale.browRot > 1.2
         ? -Math.max(0, jawOpen) * 4.2
         : 0;
-    const browBaseY = clamp(
-      (this.overrides.brow !== null ? baseMood * 7.0 : s.browOffsetY * this.engine.canvasHeight) +
-        lookY * 2.0 -
-        Math.max(0, jawOpen) * 2.0 +
-        speechBrowLift +
-        this.sleepyFactor * 1.5,
-      -12.0,
-      this.motionScale.browMaxDownPx
-    );
+    const browBaseY = coreOffline
+      ? 2.0
+      : clamp(
+          (this.overrides.brow !== null ? baseMood * 7.0 : s.browOffsetY * this.engine.canvasHeight) +
+            lookY * 2.0 -
+            Math.max(0, jawOpen) * 2.0 +
+            speechBrowLift +
+            this.sleepyFactor * 1.5,
+          -12.0,
+          this.motionScale.browMaxDownPx
+        );
 
     const browRotGain = 0.17 * this.motionScale.browRot;
     const browLRot = -(baseMood + asym) * browRotGain;
@@ -2863,12 +2914,14 @@ export class MechaSharkRig {
     // 12. Step 2D WebGL2 Particle VFX system (reuse ctx object to avoid per-frame GC)
     if (this.engine.vfx) {
       const vc = this._vfxCtx;
-      vc.state = this.stateName;
+      vc.state = coreOffline ? "offline" : this.stateName;
       const dmgHeat = dmgFaults ? Math.floor(dmgFaults.overheatBoost) : 0;
-      vc.overheatTier = Math.max(this.overheatTier, dmgHeat);
-      vc.overheatScale = dmgHeat > this.overheatTier ? 0.85 : this.overheatVfxScale;
-      vc.sleepy = this.sleepyFactor;
-      vc.happiness = this._happiness;
+      vc.overheatTier = coreOffline
+        ? Math.max(coreConvulse > 0 ? 3 : 1, Math.min(2, dmgHeat))
+        : Math.max(this.overheatTier, dmgHeat);
+      vc.overheatScale = coreOffline ? (coreConvulse > 0 ? 1.0 : 0.55) : dmgHeat > this.overheatTier ? 0.85 : this.overheatVfxScale;
+      vc.sleepy = coreOffline ? 0 : this.sleepyFactor;
+      vc.happiness = coreOffline ? 0 : this._happiness;
       this.engine.vfx.update(safeDt, vc);
     }
   }
@@ -2888,6 +2941,7 @@ export class MechaSharkRig {
         this.destruction.threat.armLGuardAmt > 0.02 ||
         this.destruction.threat.armRGuardAmt > 0.02 ||
         this.destruction.faults.shockTimer > 0 ||
+        this.destruction.faults.coreShutdownConvulseTimer > 0 ||
         this.destruction.faults.shortCircuitStunTimer > 0 ||
         this.destruction.faults.partStatus?.anyFire ||
         this.destruction.faults.partStatus?.anyShorted ||

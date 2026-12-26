@@ -1756,6 +1756,8 @@ function runSuite9PhysicalDestruction(manifest) {
     const activePoses = new Map();
     const cueLog = [];
     let oilRuptures = 0;
+    let coreShutdownBursts = 0;
+    let doneSparkles = 0;
     let fuelLeaks = 0;
     let hydraulicLeaks = 0;
     let firePlumes = 0;
@@ -1788,6 +1790,8 @@ function runSuite9PhysicalDestruction(manifest) {
     eng.vfx.spawnFirePlume = () => { firePlumes++; };
     eng.vfx.spawnPartShortCircuit = () => { shortSparks++; };
     eng.vfx.spawnOilRupture = () => { oilRuptures++; };
+    eng.vfx.spawnCoreShutdownBurst = () => { coreShutdownBursts++; };
+    eng.vfx.burstDoneSparkles = () => { doneSparkles++; };
     eng.vfx.spawnSeveranceBurst = () => { severanceBursts++; };
     eng.vfx.spawnExplosion = () => { explosions++; };
     eng.vfx.burstRepairShimmer = () => { repairShimmers++; };
@@ -1804,6 +1808,8 @@ function runSuite9PhysicalDestruction(manifest) {
       activePoses,
       cueLog,
       getOilRuptures: () => oilRuptures,
+      getCoreShutdownBursts: () => coreShutdownBursts,
+      getDoneSparkles: () => doneSparkles,
       getFuelLeaks: () => fuelLeaks,
       getHydraulicLeaks: () => hydraulicLeaks,
       getFirePlumes: () => firePlumes,
@@ -1944,7 +1950,7 @@ function runSuite9PhysicalDestruction(manifest) {
 
   // 3) Localized internal anatomy durability (6 chest hammer hits must NOT kill power core; sustained hits rupture tank & offline core)
   {
-    const { eng, rig, dmg, getOilRuptures } = createDestructionHarness();
+    const { eng, rig, dmg, getOilRuptures, getCoreShutdownBursts, getDoneSparkles } = createDestructionHarness();
     const coreHit = { layerId: "torso_base", zone: "chest", x: 876, y: 710, fracX: 0.5, fracY: 0.34 };
     for (let i = 0; i < 6; i++) dmg.applyImpact(coreHit, rig, { tool: "hammer" });
     assert(
@@ -1954,12 +1960,38 @@ function runSuite9PhysicalDestruction(manifest) {
 
     const bellyHit = { layerId: "torso_base", zone: "abs", x: 876, y: 1150, fracX: 0.5, fracY: 0.68 };
     for (let i = 0; i < 12; i++) dmg.applyImpact(bellyHit, rig, { tool: "railgun" });
-    assert(dmg.components.fuel_tank.ruptured && getOilRuptures() >= 1, "[Suite 9] Sustained railgun hits on belly fuel tank should leak & rupture");
+    assert(
+      dmg.components.fuel_tank.ruptured && getOilRuptures() >= 1 && dmg.components.fuel_tank.fuel <= 0.10,
+      `[Suite 9] Sustained railgun hits on belly fuel tank should trigger full-tank oil blowout (fuel=${dmg.components.fuel_tank.fuel.toFixed(2)})`
+    );
 
     for (let i = 0; i < 12; i++) dmg.applyImpact(coreHit, rig, { tool: "railgun" });
     assert(dmg.faults.coreOffline && dmg.faults.blind && dmg.faults.armLDisabled && dmg.faults.armRDisabled, "[Suite 9] Sustained core destruction must cause full shutdown");
-    rig.update(1 / 60, 1 / 60);
+    assert(getCoreShutdownBursts() >= 1 && dmg.faults.coreShutdownConvulseTimer > 0.4, "[Suite 9] Core shutdown must emit non-explosive EMP/steam burst and convulsion");
+    // Let 0.65s shutdown convulsion complete, then verify changing agent states produces ZERO difference vs staying idle!
+    for (let f = 0; f < 90; f++) rig.update(1 / 60, 1 / 60);
     assert(eng.layerMap.get("eye_iris_l").pose.intensity <= 0.08 && eng.layerMap.get("eye_iris_r").pose.intensity <= 0.08, "[Suite 9] Core shutdown must darken both eyes");
+    const runOfflineStateCheck = (switchStates) => {
+      const h = createDestructionHarness();
+      const cHit = { layerId: "torso_base", zone: "chest", x: 876, y: 710, fracX: 0.5, fracY: 0.34 };
+      for (let i = 0; i < 12; i++) h.dmg.applyImpact(cHit, h.rig, { tool: "railgun" });
+      for (let f = 0; f < 60; f++) h.rig.update(1 / 60, 1 / 60);
+      const spBefore = h.getDoneSparkles();
+      if (switchStates) h.rig.setState("done", { forceEffects: true });
+      for (let f = 0; f < 30; f++) h.rig.update(1 / 60, 1 / 60);
+      if (switchStates) h.rig.setState("responding", { forceEffects: true });
+      for (let f = 0; f < 30; f++) h.rig.update(1 / 60, 1 / 60);
+      if (switchStates) h.rig.setState("error", { forceEffects: true });
+      for (let f = 0; f < 30; f++) h.rig.update(1 / 60, 1 / 60);
+      return { snap: snapshotRigPoses(h.rig), sparklesDelta: h.getDoneSparkles() - spBefore };
+    };
+    const offIdle = runOfflineStateCheck(false);
+    const offSwitched = runOfflineStateCheck(true);
+    assert(offSwitched.sparklesDelta === 0, "[Suite 9] coreOffline must suppress state-change sparkles/VFX");
+    assert(
+      JSON.stringify(offIdle.snap) === JSON.stringify(offSwitched.snap),
+      "[Suite 9] coreOffline must be 100% invariant to agent state changes (done/responding/error vs idle)"
+    );
 
     // Extensible custom weapon registration works with zero hardcoded branches
     registerDestructionTool({
@@ -2374,9 +2406,31 @@ function runSuite9PhysicalDestruction(manifest) {
     for (const hid of ["head_base", "brow_l", "brow_r", "eye_iris_l", "eye_iris_r", "jaw_lower", "dorsal_fin"]) {
       assert(eng.layerMap.get(hid).pose.opacity === 1, `[Suite 9] Repair must restore severed head layer ${hid} opacity to 1`);
     }
+
+    // 9e) Legless 2-leg floor slump guard height mapping: hovering over slumped chest/head must pick guard_middle / guard_high (NOT guard_low!)
+    dmg.setAutoGuard(true);
+    dmg._severPart("leg_left", 1, rig);
+    dmg._severPart("leg_right", -1, rig);
+    for (let f = 0; f < 95; f++) rig.update(1 / 60, 1 / 60);
+    const slumpY = eng.layerMap.get("pelvis_base").pose.ty;
+    assert(slumpY > 490, `[Suite 9] Expected 2-leg floor slump (>490px), got ${slumpY.toFixed(1)}`);
+    // Hover over the SLUMPED chest (world y = 760 + slumpY) -> body-local y ~ 760 -> guard_middle!
+    dmg.updateThreatPointer(876, 760 + slumpY, true);
+    for (let f = 0; f < 30; f++) rig.update(1 / 60, 1 / 60);
+    assert(
+      dmg.threat.armLGuardPose === "guard_middle",
+      `[Suite 9] Hovering over slumped chest must raise guard_middle (not guard_low), got ${dmg.threat.armLGuardPose}`
+    );
+    // Hover over the SLUMPED head (world y = 280 + slumpY) -> body-local y ~ 280 -> guard_high!
+    dmg.updateThreatPointer(876, 280 + slumpY, true);
+    for (let f = 0; f < 45; f++) rig.update(1 / 60, 1 / 60);
+    assert(
+      dmg.threat.armLGuardPose === "guard_high",
+      `[Suite 9] Hovering over slumped head must raise guard_high, got ${dmg.threat.armLGuardPose}`
+    );
   }
 
-  return { checks: 88 };
+  return { checks: 95 };
 }
 
 function main() {

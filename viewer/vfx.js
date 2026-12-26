@@ -408,16 +408,48 @@ export class WebGL2ParticleVFX {
   }
 
   _rebuildVentCaches() {
-    const { headCrownVents, neckVents, shoulderVents, serratusVents, hipJointVents } = this.config;
-    this._tier1Vents = [...headCrownVents, ...neckVents];
-    this._tier2Vents = [...headCrownVents, ...neckVents, ...serratusVents];
+    const { headCrownVents, neckVents, shoulderVents, serratusVents, hipJointVents, mouthVents } = this.config;
+    const tag = (arr, layerId) => (arr || []).map((v) => [v[0], v[1], layerId]);
+    const headTagged = tag(headCrownVents, "head_base");
+    const neckTagged = tag(neckVents, "neck_collar");
+    const shoulderTagged = tag(shoulderVents, "torso_base");
+    const serratusTagged = tag(serratusVents, "torso_base");
+    const hipTagged = tag(hipJointVents, "pelvis_base");
+    this._mouthVentsTagged = tag(mouthVents, "head_base");
+    this._tier1Vents = [...headTagged, ...neckTagged];
+    this._tier2Vents = [...headTagged, ...neckTagged, ...serratusTagged];
     this._faultVents = [
-      ...headCrownVents,
-      ...shoulderVents,
-      ...neckVents,
-      ...serratusVents,
-      ...hipJointVents,
+      ...headTagged,
+      ...shoulderTagged,
+      ...neckTagged,
+      ...serratusTagged,
+      ...hipTagged,
     ];
+  }
+
+  /**
+   * Resolve a canonical vent `[lx, ly, hostLayerId]` through the live layer transform so smoke,
+   * sparks, and steam stay welded to the body even when slumped 545px down after 2-leg severance,
+   * and vanish cleanly if the host layer (e.g. `head_base`) has been severed.
+   */
+  _resolveVentPoint(vent) {
+    if (!vent) return null;
+    const vx = vent[0];
+    const vy = vent[1];
+    const layerId = vent[2] || "torso_base";
+    if (!this._resolveLayerPoint) return { x: vx, y: vy };
+    let pt = this._resolveLayerPoint(layerId, vx, vy);
+    if (!pt && layerId === "pelvis_base") {
+      pt = this._resolveLayerPoint("legs_base", vx, vy);
+    }
+    return pt;
+  }
+
+  _getBodyOffset() {
+    if (!this._resolveLayerPoint) return { dx: 0, dy: 0 };
+    const pt = this._resolveLayerPoint("torso_base", 876, 760);
+    if (!pt) return { dx: 0, dy: 0 };
+    return { dx: pt.x - 876, dy: pt.y - 760 };
   }
 
   setConfig(cfg, opts = {}) {
@@ -631,7 +663,10 @@ export class WebGL2ParticleVFX {
 
   /** Burst celebratory sparkles on `done` entry (organic full-body aura, NO ring particles). */
   burstDoneSparkles(count = 24) {
-    const [ax, ay, rx, ry] = this.config.doneAura;
+    const [ax0, ay0, rx, ry] = this.config.doneAura;
+    const off = this._getBodyOffset();
+    const ax = ax0 + off.dx;
+    const ay = ay0 + off.dy;
     const isQuasar = this.theme === "quasar";
     const actualCount = isQuasar ? Math.max(14, Math.round(count * 0.85)) : count;
     const pt = this._auraOut;
@@ -670,7 +705,10 @@ export class WebGL2ParticleVFX {
 
   /** Subtle attentive sparkles when Antigravity awaits user choice / approval. */
   burstWaitingPrompt(count = 8) {
-    const [cx, cy] = this.config.happySparkleAnchor || [876, 175];
+    const [cx0, cy0] = this.config.happySparkleAnchor || [876, 175];
+    const off = this._getBodyOffset();
+    const cx = cx0 + off.dx;
+    const cy = cy0 + off.dy;
     const isQuasar = this.theme === "quasar";
     for (let i = 0; i < count; i++) {
       const isAlt = Math.random() < 0.45;
@@ -688,21 +726,89 @@ export class WebGL2ParticleVFX {
 
   /** Instant burst of error crackling arcs, tiny sparks & smoke on `error` entry. */
   burstErrorFault() {
-    const c = this.config;
     const vents = this._faultVents;
     const isQuasar = this.theme === "quasar";
     const sparkCount = isQuasar ? 20 : 18;
     for (let i = 0; i < sparkCount; i++) {
-      const v = vents[i % vents.length];
-      this._spawnSpark(v[0], v[1], 3, 1.0);
+      const pt = this._resolveVentPoint(vents[i % vents.length]);
+      if (pt) this._spawnSpark(pt.x, pt.y, 3, 1.0);
     }
     const smokeCount = isQuasar ? 6 : 8;
     for (let i = 0; i < smokeCount; i++) {
-      const v = vents[i % vents.length];
-      this._spawnSmoke(v[0], v[1], 3, 1.0);
+      const pt = this._resolveVentPoint(vents[i % vents.length]);
+      if (pt) this._spawnSmoke(pt.x, pt.y, 3, 1.0);
     }
-    const m0 = c.mouthVents[0] || [876, 358];
-    this._spawnMouthSmoke(m0[0], m0[1]);
+    const m0 = this._mouthVentsTagged?.[0];
+    const mPt = m0 ? this._resolveVentPoint(m0) : null;
+    if (mPt) this._spawnMouthSmoke(mPt.x, mPt.y);
+  }
+
+  /**
+   * Dramatic non-explosive Power Core complete shutdown climax:
+   * radial high-voltage cyan-white arc discharge + dual EMP surge rings from chest core +
+   * simultaneous pressurized dark smoke & high-pressure steam blowout from every active body vent.
+   */
+  spawnCoreShutdownBurst(x, y) {
+    const isQuasar = this.theme === "quasar";
+    // Dual crisp cyan-white EMP overload rings radiating from the chest power core
+    this._allocSlot(
+      x, y, 0, 0, 0, 0.99, 86, 86, 2.45, 0, false, 0, 0.34,
+      0.32, 0.90, 1.0, 0.98, 7, !isQuasar, 0
+    );
+    this._allocSlot(
+      x, y, 0, 0, 0, 0.99, 48, 48, 3.05, 0, false, 0, 0.24,
+      0.92, 0.98, 1.0, 0.98, 7, !isQuasar, 0
+    );
+    // Intense radial cyan-white arc bolts bursting across the chest core
+    for (let i = 0; i < 16; i++) {
+      const ang = (i / 16) * Math.PI * 2 + rand(-0.22, 0.22);
+      const isWhite = i % 3 === 0;
+      this._allocSlot(
+        x + Math.cos(ang) * rand(18, 84), y + Math.sin(ang) * rand(18, 78),
+        Math.cos(ang) * rand(28, 76), Math.sin(ang) * rand(28, 76),
+        0, 0.92, rand(56, 118), rand(22, 38), 0.14, ang, false, rand(-2.2, 2.2),
+        rand(0.18, 0.38),
+        isWhite ? 0.90 : 0.26, isWhite ? 0.97 : 0.88, 1.0,
+        0.98, 1, !isQuasar, 52.0
+      );
+    }
+    // Fountain of flying cyan/white electrical discharge sparks
+    for (let i = 0; i < 28; i++) {
+      const ang = rand(-Math.PI, Math.PI);
+      const spd = rand(240, 720);
+      const isCyan = Math.random() < 0.68;
+      this._allocSlot(
+        x + rand(-28, 28), y + rand(-26, 26),
+        Math.cos(ang) * spd, Math.sin(ang) * spd - 65,
+        780, 0.955, rand(18, 38), rand(3.2, 5.6), -0.34, ang, true, 0,
+        rand(0.28, 0.62),
+        isCyan ? 0.34 : 1.0, isCyan ? 0.92 : 0.84, isCyan ? 1.0 : 0.32,
+        0.98, 4, !isQuasar, 0
+      );
+    }
+    // Simultaneous high-pressure dark smoke & white-grey steam blowout from all live vents + core
+    const vents = this._faultVents || [];
+    for (let i = 0; i < vents.length; i++) {
+      const pt = this._resolveVentPoint(vents[i]);
+      if (!pt) continue;
+      // Dark fault smoke billow
+      const szD = rand(72, 124);
+      this._allocSlot(
+        pt.x + rand(-18, 18), pt.y + rand(-12, 12),
+        (pt.x - x) * 0.24 + rand(-42, 42), rand(-165, -88),
+        -22, 0.982, szD, szD, 1.18, rand(0, Math.PI * 2), false, rand(-0.7, 0.7),
+        rand(1.25, 2.05), 0.12, 0.14, 0.17, 0.64, 0, false, 0
+      );
+      // High-pressure coolant steam jet
+      const szS = rand(54, 96);
+      this._allocSlot(
+        pt.x + rand(-14, 14), pt.y + rand(-10, 10),
+        (pt.x - x) * 0.32 + rand(-36, 36), rand(-145, -72),
+        -16, 0.984, szS, szS, 1.08, rand(0, Math.PI * 2), false, rand(-0.6, 0.6),
+        rand(0.95, 1.65), 0.78, 0.84, 0.90, 0.44, 0, false, 0
+      );
+      this._spawnSpark(pt.x, pt.y, 3, 1.0);
+    }
   }
 
   /** Weapon-specific strike visuals (hammer shockwave, laser cutting beam, railgun tracer, shock bolt). */
@@ -951,35 +1057,66 @@ export class WebGL2ParticleVFX {
     }
   }
 
-  /** Pressurized cohesive cel-shaded oil jet burst + heavy armor runoff when the belly fuel tank ruptures. */
-  spawnOilRupture(x, y, anchor = null) {
-    // 4 coherent pressurized liquid ribbons arcing outward and breaking cleanly into drops
-    const jetAngles = [-2.42, -1.85, -1.25, -0.68];
+  /** Massive pressurized cohesive cel-shaded oil blowout dumping remaining fuel on complete tank rupture. */
+  spawnOilRupture(x, y, anchor = null, remainingFuel = 1.0) {
+    const isQuasar = this.theme === "quasar";
+    const scale = Math.max(0.55, Math.min(1.45, 0.65 + remainingFuel * 0.78));
+    // Pressurized tank-burst shock ring + mist burst
+    this._allocSlot(
+      x, y, 0, 0, 0, 0.99, 54 * scale, 54 * scale, 1.95, 0, false, 0, 0.24,
+      0.42, 0.34, 0.26, 0.78, 7, false, 0
+    );
+    // 7 high-velocity pressurized liquid geyser ribbons arcing outward in a dramatic blowout
+    const jetAngles = [-2.72, -2.32, -1.94, -1.56, -1.18, -0.80, -0.42];
+    const blobsPerJet = remainingFuel > 0.35 ? 7 : 5;
     for (let j = 0; j < jetAngles.length; j++) {
-      const ang = jetAngles[j] + rand(-0.14, 0.14);
-      for (let k = 0; k < 5; k++) {
-        const u = k / 4;
-        const spd = 150 + u * 310 + rand(-18, 18);
+      const ang = jetAngles[j] + rand(-0.12, 0.12);
+      for (let k = 0; k < blobsPerJet; k++) {
+        const u = k / Math.max(1, blobsPerJet - 1);
+        const spd = (180 + u * 430) * scale + rand(-22, 22);
         this._spawnFluidBlob(
-          x + Math.cos(ang) * (8 + k * 6), y + Math.sin(ang) * (8 + k * 6),
-          Math.cos(ang) * spd, Math.sin(ang) * spd - 40,
-          { radius: 26 - u * 6, maxLife: 0.90 + u * 0.45, gravity: 860, stretchFactor: 1.25, density: 0.95 }
+          x + Math.cos(ang) * (8 + k * 7), y + Math.sin(ang) * (8 + k * 7),
+          Math.cos(ang) * spd, Math.sin(ang) * spd - 65,
+          { radius: (29 - u * 7) * Math.min(1.2, scale), maxLife: 1.05 + u * 0.55, gravity: 880, stretchFactor: 1.32, density: 0.97 }
         );
       }
     }
-    // Heavy viscous cascade clinging down the abs armor
-    for (let s = 0; s < 6; s++) {
-      this._spawnFluidBlob(x + rand(-28, 28), y + rand(-8, 16), rand(-25, 25), rand(35, 75), {
+    // Heavy viscous cascade flooding down the abdomen armor
+    const cascadeCount = remainingFuel > 0.35 ? 11 : 7;
+    for (let s = 0; s < cascadeCount; s++) {
+      this._spawnFluidBlob(x + rand(-42, 42), y + rand(-12, 22), rand(-35, 35), rand(45, 95), {
         anchor,
-        offsetLx: rand(-28, 28),
-        offsetLy: rand(-6, 18),
-        clingSec: rand(0.75, 1.55),
-        clingVy: rand(85, 145),
-        radius: rand(22, 29),
-        maxLife: rand(1.35, 2.05),
-        stretchFactor: 0.65,
-        density: 0.95,
+        offsetLx: rand(-42, 42),
+        offsetLy: rand(-10, 24),
+        clingSec: rand(0.85, 1.85),
+        clingVy: rand(95, 165),
+        radius: rand(24, 32),
+        maxLife: rand(1.45, 2.25),
+        stretchFactor: 0.68,
+        density: 0.97,
       });
+    }
+    // Brief pressurized hydrocarbon mist puffs + dark sparks
+    for (let i = 0; i < 6; i++) {
+      const sz = rand(48, 86);
+      this._allocSlot(
+        x + rand(-30, 30), y + rand(-20, 20),
+        rand(-95, 95), rand(-130, -40),
+        -12, 0.97, sz, sz, 1.05, rand(0, Math.PI * 2), false, rand(-0.9, 0.9),
+        rand(0.75, 1.35), 0.14, 0.13, 0.12, 0.44, 0, false, 0
+      );
+    }
+    if (!isQuasar) {
+      for (let i = 0; i < 8; i++) {
+        const ang = rand(-Math.PI, Math.PI);
+        const spd = rand(180, 420);
+        this._allocSlot(
+          x + rand(-18, 18), y + rand(-18, 18),
+          Math.cos(ang) * spd, Math.sin(ang) * spd - 40,
+          720, 0.96, rand(14, 24), rand(2.8, 4.4), -0.35, ang, true, 0,
+          rand(0.20, 0.42), 1.0, rand(0.58, 0.84), 0.22, 0.92, 4, true, 0
+        );
+      }
     }
   }
 
@@ -1446,13 +1583,15 @@ export class WebGL2ParticleVFX {
       sleepWispRect,
     } = this.config;
 
-    // Tier-specific cached vent distributions:
+    // Tier-specific cached vent distributions (layer-anchored so they follow slumped torso/head!):
     //   T1: head crown + side neck collar fins
     //   T2: head crown + side neck collar fins + serratus
     //   T3 (error): head crown + shoulders + side neck collar fins + serratus + hip joints (+ low-density mouth smoke)
     const tier1Vents = this._tier1Vents;
     const tier2Vents = this._tier2Vents;
     const faultVents = this._faultVents;
+    const mouthVentsTagged = this._mouthVentsTagged || [];
+    const bodyOff = this._getBodyOffset();
 
     const effScale = overheatTier >= 3 ? 1.0 : Math.max(0.25, Math.min(1.0, overheatScale));
     const isQuasar = this.theme === "quasar";
@@ -1465,19 +1604,21 @@ export class WebGL2ParticleVFX {
       while (this.emitAccum.smoke >= 1.0) {
         this.emitAccum.smoke -= 1.0;
         const vent = vents[Math.floor(Math.random() * vents.length)];
-        this._spawnSmoke(vent[0], vent[1], overheatTier, effScale);
+        const pt = this._resolveVentPoint(vent);
+        if (pt) this._spawnSmoke(pt.x, pt.y, overheatTier, effScale);
       }
     } else {
       this.emitAccum.smoke = 0;
     }
 
-    // Much lower-density dark smoke drifting out of the mouth during `error`
-    if (overheatTier >= 3) {
+    // Much lower-density dark smoke drifting out of the mouth during `error` (skipped if head severed)
+    if (overheatTier >= 3 && state === "error" && mouthVentsTagged.length > 0) {
       this.emitAccum.mouthSmoke += safeDt * 1.65;
       while (this.emitAccum.mouthSmoke >= 1.0) {
         this.emitAccum.mouthSmoke -= 1.0;
-        const vent = mouthVents[Math.floor(Math.random() * mouthVents.length)];
-        this._spawnMouthSmoke(vent[0], vent[1]);
+        const vent = mouthVentsTagged[Math.floor(Math.random() * mouthVentsTagged.length)];
+        const pt = this._resolveVentPoint(vent);
+        if (pt) this._spawnMouthSmoke(pt.x, pt.y);
       }
     } else {
       this.emitAccum.mouthSmoke = 0;
@@ -1492,9 +1633,12 @@ export class WebGL2ParticleVFX {
       while (this.emitAccum.spark >= 1.0) {
         this.emitAccum.spark -= 1.0;
         const vent = vents[Math.floor(Math.random() * vents.length)];
-        this._spawnSpark(vent[0], vent[1], overheatTier, effScale);
-        if (overheatTier === 2 && Math.random() < 0.12) {
-          this._spawnSpark(vent[0], vent[1], overheatTier, effScale);
+        const pt = this._resolveVentPoint(vent);
+        if (pt) {
+          this._spawnSpark(pt.x, pt.y, overheatTier, effScale);
+          if (overheatTier === 2 && Math.random() < 0.12) {
+            this._spawnSpark(pt.x, pt.y, overheatTier, effScale);
+          }
         }
       }
     } else {
@@ -1523,7 +1667,7 @@ export class WebGL2ParticleVFX {
       this.emitAccum.data = 0;
     }
 
-    // 3. Done celebratory sparkles (wide organic body aura with zero box cutoff; no rings)
+    // 3. Done celebratory sparkles (wide organic body aura following live slumped body position; no rings)
     if (state === "done") {
       this.emitAccum.sparkle += safeDt * (isQuasar ? 7.5 : 9.5);
       const pt = this._auraOut;
@@ -1531,8 +1675,8 @@ export class WebGL2ParticleVFX {
         this.emitAccum.sparkle -= 1.0;
         const isDeep = Math.random() < (isQuasar ? 0.55 : 0.35);
         randOrganicAuraInto(
-          doneAura[0],
-          doneAura[1] + 20,
+          doneAura[0] + bodyOff.dx,
+          doneAura[1] + 20 + bodyOff.dy,
           doneAura[2] + 20,
           doneAura[3] + 20,
           this.canvasWidth,
@@ -1564,8 +1708,8 @@ export class WebGL2ParticleVFX {
         this.emitAccum.sleep -= 1.0;
         const sz = rand(18, 32);
         this._allocSlot(
-          rand(sleepWispRect[0], sleepWispRect[1]),
-          rand(sleepWispRect[2], sleepWispRect[3]),
+          rand(sleepWispRect[0], sleepWispRect[1]) + bodyOff.dx,
+          rand(sleepWispRect[2], sleepWispRect[3]) + bodyOff.dy,
           rand(12, 28), rand(-56, -28), -5, 0.99, sz, sz, 0.48, 0,
           false, 0.35, rand(1.7, 2.6),
           isQuasar ? 0.16 : state === "sleeping" ? 0.46 : 0.56,

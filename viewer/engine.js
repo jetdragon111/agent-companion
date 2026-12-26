@@ -538,21 +538,21 @@ void main() {
           float iBaseLum = dot(innerRgb, vec3(0.299, 0.587, 0.114));
           float iNotInk = smoothstep(0.08, 0.22, iBaseLum);
           if (iNotInk > 0.01) {
-            vec2 idStep = uTexelSize * 5.0;
+            vec2 idStep = uTexelSize * 5.5;
             float rL = texture(uDamageTex, vTexCoord - vec2(idStep.x, 0.0)).r;
             float rR = texture(uDamageTex, vTexCoord + vec2(idStep.x, 0.0)).r;
             float rU = texture(uDamageTex, vTexCoord - vec2(0.0, idStep.y)).r;
             float rD = texture(uDamageTex, vTexCoord + vec2(0.0, idStep.y)).r;
             vec2 iGrad = vec2(rR - rL, rD - rU);
             float iDentW = iNotInk * clamp(intDmg, 0.0, 1.0);
-            vec2 iBuckleUv = clamp(iGrad * 4.5 * iDentW, vec2(-2.2), vec2(2.2)) * uTexelSize;
+            vec2 iBuckleUv = clamp(iGrad * 5.8 * iDentW, vec2(-2.6), vec2(2.6)) * uTexelSize;
             vec4 bInner = texture(uInternalTex, vTexCoord + iBuckleUv);
             if (bInner.a > 0.85) {
               float bLum = dot(bInner.rgb, vec3(0.299, 0.587, 0.114));
-              innerRgb = mix(innerRgb, bInner.rgb, iDentW * smoothstep(0.08, 0.20, bLum) * 0.72);
+              innerRgb = mix(innerRgb, bInner.rgb, iDentW * smoothstep(0.08, 0.20, bLum) * 0.78);
             }
-            float iSlope = clamp(dot(iGrad, vec2(0.7071, 0.7071)) * 2.2, -0.32, 0.32) * iDentW;
-            innerRgb = clamp(innerRgb * (1.0 + iSlope * 0.42) + max(0.0, iSlope) * vec3(0.08, 0.09, 0.11), 0.0, 1.0);
+            float iSlope = clamp(dot(iGrad, vec2(0.7071, 0.7071)) * 2.8, -0.38, 0.38) * iDentW;
+            innerRgb = clamp(innerRgb * (1.0 + iSlope * 0.52) + max(0.0, iSlope) * vec3(0.10, 0.12, 0.15), 0.0, 1.0);
           }
         }
       } else if (uHasInternalTex == 0) {
@@ -567,22 +567,18 @@ void main() {
         innerRgb = mix(innerRgb, vec3(0.44, 0.30, 0.18), pipeMask * 0.38);
       }
 
-      // Pure cold industrial mechanical wear on exposed internal machinery (retains >= 68% illustration detail;
-      // zero reddish/brownish organic wound tints — uses cool titanium scrapes, soot grime & sharp metallic fractures)
+      // Clean industrial wear on exposed internal machinery (NO exterior spiderweb crack lines overlaid on internals!):
+      // communicates damage via localized matte carbon-soot scorching, micro-dent concavity & subtle rim scuffing
+      // while keeping >= 65% of the underlying mechanical illustration sharp and clearly legible.
       if (uHasInternalTex != 2 && intDmg > 0.005) {
-        vec3 gunmetalPatina = vec3(0.68, 0.72, 0.78);
-        float wearAmt = clamp(intDmg * 0.58, 0.0, 0.58);
-        innerRgb = mix(innerRgb, innerRgb * gunmetalPatina, wearAmt);
+        float sootAmt = clamp(intDmg * 0.54 + scorch * 0.22, 0.0, 0.60);
+        innerRgb = mix(innerRgb, innerRgb * vec3(0.50, 0.53, 0.58), sootAmt);
 
-        // Crisp cool-silver chipped-steel highlights strictly along mechanical fracture edges
-        float scrapeEdge = smoothstep(0.12, 0.40, crack) * (1.0 - smoothstep(0.42, 0.76, crack));
-        float brightScrape = clamp(scrapeEdge * (0.42 + intDmg * 0.36), 0.0, 0.68);
-        vec3 titaniumEdge = mix(innerRgb * 1.35 + vec3(0.08, 0.11, 0.15), vec3(0.82, 0.88, 0.96), 0.48);
-        innerRgb = mix(innerRgb, clamp(titaniumEdge, 0.0, 1.0), brightScrape);
-
-        // Sharp narrow gunmetal fracture core (never paints dark muddy blotches over machinery)
-        float hairCrack = smoothstep(0.48, 0.86, crack) * clamp(0.32 + intDmg * 0.38, 0.0, 0.56);
-        innerRgb = mix(innerRgb, innerRgb * 0.24 + vec3(0.024, 0.030, 0.040), hairCrack);
+        // Subtle cool-titanium metallic scuff ring around the recessed internal impact rim
+        float rimScuff = smoothstep(0.08, 0.34, intDmg) * (1.0 - smoothstep(0.46, 0.82, intDmg)) * 0.24;
+        float iLum = dot(innerRgb, vec3(0.299, 0.587, 0.114));
+        float notInk = smoothstep(0.06, 0.18, iLum);
+        innerRgb = mix(innerRgb, clamp(innerRgb * 1.28 + vec3(0.09, 0.11, 0.14), 0.0, 1.0), rimScuff * notInk);
       }
 
       // Overhang drop shadow inside breach + crisp sheared metallic thickness bevel on the lip
@@ -2713,9 +2709,118 @@ export class WebGL2RigEngine {
   }
 
   /**
+   * Exact CPU mirror of VERT_SRC `tail_bend` (uDeformMode == 2): optional bottom-belly bulge
+   * followed by 3-segment spine FK + smooth LBS so hit-testing and VFX match the visually curled tail.
+   */
+  _evalTailBendLocal(layer, lx, ly) {
+    let py = ly;
+    if (this.tailBellyBulge[0] > 0.01) {
+      const [bulgePx, cx, rx, sy] = this.tailBellyBulge;
+      const bb = layer.def.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
+      const x0 = Math.max(0, bb[0] - 16);
+      const y0 = Math.max(0, bb[1] - 16);
+      const x1 = Math.min(this.canvasWidth, bb[2] + 16);
+      const y1 = Math.min(this.canvasHeight, bb[3] + 16);
+      const fx = Math.max(0, Math.min(1, (lx - x0) / Math.max(1, x1 - x0)));
+      const fy = Math.max(0, Math.min(1, (ly - y0) / Math.max(1, y1 - y0)));
+      const dxNorm = Math.max(-1, Math.min(1, (fx - cx) / Math.max(0.05, rx)));
+      const bx = 0.5 + 0.5 * Math.cos(dxNorm * Math.PI);
+      const by = smoothstepJS(sy, 0.98, fy);
+      py += bulgePx * bx * by;
+    }
+
+    const dp = layer.pose?.deformParams;
+    if (!dp || (Math.abs(dp[0]) < 1e-4 && Math.abs(dp[1]) < 1e-4 && Math.abs(dp[2]) < 1e-4)) {
+      return [lx, py];
+    }
+
+    const aLen = Math.hypot(this.tailAxis[0], this.tailAxis[1]) || 1.0;
+    const ax = this.tailAxis[0] / aLen;
+    const ay = this.tailAxis[1] / aLen;
+    const px = -ay;
+    const pyAxis = ax;
+    const segL = Math.max(80.0, this.tailSegLen);
+
+    const pivX = layer.pivotPx[0];
+    const pivY = layer.pivotPx[1];
+    const relX = lx - pivX;
+    const relY = py - pivY;
+    const along = relX * ax + relY * ay;
+    const across = relX * px + relY * pyAxis;
+
+    const th0 = dp[0];
+    const th1 = th0 + dp[1];
+    const th2 = th1 + dp[2];
+
+    const c0 = Math.cos(th0), s0 = Math.sin(th0);
+    const c1 = Math.cos(th1), s1 = Math.sin(th1);
+    const c2 = Math.cos(th2), s2 = Math.sin(th2);
+
+    const p1x = c0 * segL, p1y = s0 * segL;
+    const p2x = p1x + c1 * segL, p2y = p1y + s1 * segL;
+
+    const qRx = along, qRy = across;
+    const q0x = c0 * along - s0 * across;
+    const q0y = s0 * along + c0 * across;
+    const q1x = p1x + c1 * (along - segL) - s1 * across;
+    const q1y = p1y + s1 * (along - segL) + c1 * across;
+    const q2x = p2x + c2 * (along - 2.0 * segL) - s2 * across;
+    const q2y = p2y + s2 * (along - 2.0 * segL) + c2 * across;
+
+    const u = along / segL;
+    const t0 = smoothstepJS(-0.15, 0.55, u);
+    const t1 = smoothstepJS(0.55, 1.45, u);
+    const t2 = smoothstepJS(1.55, 2.45, u);
+
+    let bx = qRx + (q0x - qRx) * t0;
+    let by = qRy + (q0y - qRy) * t0;
+    bx = bx + (q1x - bx) * t1;
+    by = by + (q1y - by) * t1;
+    bx = bx + (q2x - bx) * t2;
+    by = by + (q2y - by) * t2;
+
+    return [pivX + ax * bx + px * by, pivY + ay * bx + pyAxis * by];
+  }
+
+  /**
+   * Fast 2D Newton-Raphson inverse of `_evalTailBendLocal` (~5 iterations, < 0.05px error)
+   * so clicking a strongly curled tail (e.g. legless floor slump) hits the EXACT visual pixel.
+   */
+  _unwarpTailBendLocal(layer, targetX, targetY) {
+    const dp = layer.pose?.deformParams;
+    const hasBend = Boolean(dp && (Math.abs(dp[0]) >= 1e-4 || Math.abs(dp[1]) >= 1e-4 || Math.abs(dp[2]) >= 1e-4));
+    if (!hasBend) {
+      return [targetX, this._unwarpLocalY(layer, targetX, targetY)];
+    }
+
+    let x = targetX;
+    let y = targetY;
+    const eps = 1.0;
+    for (let iter = 0; iter < 6; iter++) {
+      const f = this._evalTailBendLocal(layer, x, y);
+      const ex = targetX - f[0];
+      const ey = targetY - f[1];
+      if (ex * ex + ey * ey < 0.04) break;
+      const fx = this._evalTailBendLocal(layer, x + eps, y);
+      const fy = this._evalTailBendLocal(layer, x, y + eps);
+      const j00 = (fx[0] - f[0]) / eps;
+      const j10 = (fx[1] - f[1]) / eps;
+      const j01 = (fy[0] - f[0]) / eps;
+      const j11 = (fy[1] - f[1]) / eps;
+      const det = j00 * j11 - j01 * j10;
+      if (Math.abs(det) < 1e-4) break;
+      const dx = (j11 * ex - j01 * ey) / det;
+      const dy = (-j10 * ex + j00 * ey) / det;
+      x += Math.max(-240, Math.min(240, dx));
+      y += Math.max(-240, Math.min(240, dy));
+    }
+    return [x, y];
+  }
+
+  /**
    * Transform a local pixel point on a layer into world master-canvas coordinates,
-   * including live vertex-shader local deformation (`torso_breath`, `neck_soft`)
-   * so severed-socket dangling cables, breaches, and fluid drips stay 100% pixel-welded.
+   * including live vertex-shader local deformation (`torso_breath`, `tail_bend`, `neck_soft`)
+   * so severed-socket dangling cables, breaches, tail hits, and fluid drips stay 100% pixel-welded.
    */
   transformLayerPoint(layerId, lx, ly) {
     const layer = this.layerMap.get(layerId);
@@ -2741,6 +2846,11 @@ export class WebGL2RigEngine {
           + Math.sin(lean) * (pivY - ly) * upperW;
       py += -(breath * 9.0 + chestPuff * 10.0) * upperW
           + (1.0 - Math.cos(lean)) * (pivY - ly) * 0.35 * upperW;
+    } else if (dMode === 2) {
+      // Exact mirror of VERT_SRC `tail_bend` 3-segment spine FK deformation
+      const deformed = this._evalTailBendLocal(layer, lx, ly);
+      px = deformed[0];
+      py = deformed[1];
     } else if (dp && dMode === 6) {
       // Exact mirror of VERT_SRC `neck_soft` upper collar head-bridge deformation
       const bb = layer.activeBbox || layer.def?.bbox || [0, 0, this.canvasWidth, this.canvasHeight];
@@ -2847,8 +2957,15 @@ export class WebGL2RigEngine {
       const layer = hitOrder[i];
       if (layer.pose.opacity <= 0.02 || !layer.sampleMap) continue;
       const m = this._getInvWorldMat(layer);
-      const lx = m[0] * pt.x + m[3] * pt.y + m[6];
-      const ly = this._unwarpLocalY(layer, lx, m[1] * pt.x + m[4] * pt.y + m[7]);
+      let lx = m[0] * pt.x + m[3] * pt.y + m[6];
+      let ly = m[1] * pt.x + m[4] * pt.y + m[7];
+      if (layer.deformMode === 2) {
+        const unw = this._unwarpTailBendLocal(layer, lx, ly);
+        lx = unw[0];
+        ly = unw[1];
+      } else {
+        ly = this._unwarpLocalY(layer, lx, ly);
+      }
       const sm = layer.sampleMap;
       const sx = Math.round((lx - (sm.offsetX || 0)) / sm.scale);
       const sy = Math.round((ly - (sm.offsetY || 0)) / sm.scale);
@@ -2871,7 +2988,7 @@ export class WebGL2RigEngine {
       return null;
     }
 
-    // 1. Find topmost opaque character layer under point (evaluating inverse world matrix)
+    // 1. Find topmost opaque character layer under point (evaluating inverse world matrix + vertex unwarp)
     let hitLayer = null;
     let localX = canvasX;
     let localY = canvasY;
@@ -2881,8 +2998,15 @@ export class WebGL2RigEngine {
       const layer = hitOrder[i];
       if (layer.pose.opacity <= 0.02 || !layer.sampleMap) continue;
       const m = this._getInvWorldMat(layer);
-      const lx = m[0] * canvasX + m[3] * canvasY + m[6];
-      const ly = this._unwarpLocalY(layer, lx, m[1] * canvasX + m[4] * canvasY + m[7]);
+      let lx = m[0] * canvasX + m[3] * canvasY + m[6];
+      let ly = m[1] * canvasX + m[4] * canvasY + m[7];
+      if (layer.deformMode === 2) {
+        const unw = this._unwarpTailBendLocal(layer, lx, ly);
+        lx = unw[0];
+        ly = unw[1];
+      } else {
+        ly = this._unwarpLocalY(layer, lx, ly);
+      }
       const sm = layer.sampleMap;
       const sx = Math.round((lx - (sm.offsetX || 0)) / sm.scale);
       const sy = Math.round((ly - (sm.offsetY || 0)) / sm.scale);

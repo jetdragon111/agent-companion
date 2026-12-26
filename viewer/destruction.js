@@ -468,6 +468,7 @@ export class DestructionController {
       oilLeakActive: false,
       shortCircuitLevel: 0,
       shortCircuitStunTimer: 0,
+      coreShutdownConvulseTimer: 0,
       shockTimer: 0,
       partStatus: this.status ? this.status.flags : null,
       severedParts: {
@@ -1629,8 +1630,46 @@ export class DestructionController {
   }
 
   /**
+   * Convert a world canvas coordinate `(wx, wy)` into canonical `torso_base` body-local space
+   * so threat-zone checks, guard heights (`guard_high/middle/low`), blind guard, and self-aid
+   * remain 100% accurate even when Mecha-Shark is tilted (1 leg severed) or slumped 545px down
+   * on the floor (both legs severed)!
+   */
+  _worldToBodyLocal(wx, wy) {
+    const torso = this.engine?.layerMap?.get("torso_base");
+    if (torso) {
+      if (torso.worldMat && typeof this.engine._getInvWorldMat === "function") {
+        const inv = this.engine._getInvWorldMat(torso);
+        return {
+          x: inv[0] * wx + inv[3] * wy + inv[6],
+          y: inv[1] * wx + inv[4] * wy + inv[7],
+        };
+      }
+      // Fallback for headless test engines without evaluated worldMat: invert pelvis_base pose directly
+      const pelvis = this.engine?.layerMap?.get("pelvis_base");
+      if (pelvis?.pose) {
+        const tx = pelvis.pose.tx || 0;
+        const ty = pelvis.pose.ty || 0;
+        const rot = pelvis.pose.rot || 0;
+        const pivX = pelvis.pivotPx ? pelvis.pivotPx[0] : (this.engine?.canvasWidth || 1752) * 0.5;
+        const pivY = pelvis.pivotPx ? pelvis.pivotPx[1] : (this.engine?.canvasHeight || 2336) * 0.6164;
+        const dx = wx - pivX - tx;
+        const dy = wy - pivY - ty;
+        const c = Math.cos(-rot);
+        const s = Math.sin(-rot);
+        return {
+          x: pivX + dx * c - dy * s,
+          y: pivY + dx * s + dy * c,
+        };
+      }
+    }
+    return { x: wx, y: wy };
+  }
+
+  /**
    * Update active weapon hover position for real-time physical arm pursuit.
-   * When both eyes are broken (blind) or power core is offline, hovering does NOT trigger preemptive guard.
+   * Converts world cursor coordinates into torso-local body space so slumped/tilted postures
+   * guard the exact right height (`guard_high/middle/low`).
    */
   updateThreatPointer(canvasX, canvasY, active) {
     const t = this.threat;
@@ -1641,11 +1680,12 @@ export class DestructionController {
     }
     const W = this.engine?.canvasWidth || 1752;
     const H = this.engine?.canvasHeight || 2336;
+    const bodyPt = this._worldToBodyLocal(canvasX, canvasY);
     t.active = true;
-    t.x = canvasX;
-    t.y = canvasY;
-    t.normX = clamp(canvasX / W, 0, 1);
-    t.normY = clamp(canvasY / H, 0, 1);
+    t.x = bodyPt.x;
+    t.y = bodyPt.y;
+    t.normX = clamp(bodyPt.x / W, 0, 1);
+    t.normY = clamp(bodyPt.y / H, 0, 1);
 
     const dxCenter = t.normX - 0.5;
     t.side = dxCenter < -0.06 ? -1 : dxCenter > 0.06 ? 1 : 0;
@@ -1657,8 +1697,8 @@ export class DestructionController {
     const canSee = this.hasWorkingVision();
     t.visionActive = canSee && inThreatZone;
     if (t.visionActive && this.autoGuard) {
-      this._lastSeenThreatX = canvasX;
-      this._lastSeenThreatY = canvasY;
+      this._lastSeenThreatX = bodyPt.x;
+      this._lastSeenThreatY = bodyPt.y;
     }
   }
 
@@ -1803,8 +1843,9 @@ export class DestructionController {
     this._combatAlertTimer = COMBAT_ALERT_SEC;
     if (this.hasWorkingVision()) {
       const atkPt = this.engine.transformLayerPoint(target.layerId, target.lx, target.ly);
-      this._lastSeenThreatX = atkPt.x;
-      this._lastSeenThreatY = atkPt.y;
+      const atkBodyPt = this._worldToBodyLocal(atkPt.x, atkPt.y);
+      this._lastSeenThreatX = atkBodyPt.x;
+      this._lastSeenThreatY = atkBodyPt.y;
       this._preemptiveHoldTimer = Math.max(this._preemptiveHoldTimer, PREEMPTIVE_HOLD_SEC);
     }
 
@@ -2023,18 +2064,29 @@ export class DestructionController {
           core.broken = true;
           newlyCoreOffline = true;
           this.faults.coreOffline = true;
+          this.faults.coreShutdownConvulseTimer = 0.65;
           this.faults.opticLBroken = true;
           this.faults.opticRBroken = true;
           this.faults.blind = true;
           this.faults.armLDisabled = true;
           this.faults.armRDisabled = true;
           this.faults.jawSlack = Math.max(this.faults.jawSlack, 0.75);
-          this.faults.overheatBoost = 2.0;
+          this.faults.overheatBoost = 2.4;
           this._preemptiveHoldTimer = 0;
           this._blindReaction.pending = false;
           this._blindReaction.active = false;
           this._registerBreachSite("torso_base", target.lx, target.ly, "power_core");
+          if (this.engine?.vfx?.spawnCoreShutdownBurst) {
+            this.engine.vfx.spawnCoreShutdownBurst(worldPt.x, worldPt.y);
+          }
+          if (this.dangling?.hasActive()) {
+            this.dangling.impulseAll(dirX * 3.4);
+          }
+          if (rig?.springs?.recoil) {
+            rig.springs.recoil.impulse(2.8);
+          }
           this.onSfx("dmg_fault", {});
+          this.onSfx("dmg_shock", {});
         } else if (didBreach || isInternalHit) {
           this._registerBreachSite("torso_base", target.lx, target.ly, "power_core");
         }
@@ -2061,6 +2113,7 @@ export class DestructionController {
           });
         }
         if (!tank.ruptured && tank.hp <= 0.001) {
+          const prevFuel = tank.fuel;
           tank.hp = 0;
           tank.broken = true;
           tank.ruptured = true;
@@ -2072,15 +2125,23 @@ export class DestructionController {
             intensity: 1.4,
             isFuelTank: true,
           });
-          if (tank.fuel > 0.05 && this.engine?.vfx?.spawnOilRupture) {
-            this.engine.vfx.spawnOilRupture(worldPt.x, worldPt.y, {
-              layerId: "torso_base",
-              lx: target.lx,
-              ly: target.ly,
-            });
+          if (prevFuel > 0.02 && this.engine?.vfx?.spawnOilRupture) {
+            this.engine.vfx.spawnOilRupture(
+              worldPt.x,
+              worldPt.y,
+              { layerId: "torso_base", lx: target.lx, ly: target.ly },
+              prevFuel
+            );
           }
-          tank.fuel = Math.max(0, tank.fuel - 0.24);
+          // Dramatic full-tank blowout: dump almost all remaining pressurized fuel at once!
+          tank.fuel = Math.min(prevFuel, 0.07);
           this.faults.fuelLevel = tank.fuel;
+          if (this.dangling?.hasActive()) {
+            this.dangling.impulseAll(dirX * 2.4);
+          }
+          if (rig?.springs?.recoil) {
+            rig.springs.recoil.impulse(2.4);
+          }
           this.onSfx("dmg_breach", {});
         }
       }
@@ -2249,9 +2310,10 @@ export class DestructionController {
         this._blindReaction.pending = false;
         this._blindReaction.holdTimer = BLIND_GUARD_HOLD_SEC;
       } else {
-        // Unguarded strike while blind -> short latency, THEN belatedly raise arm(s) toward the struck spot!
-        this._blindReaction.x = worldPt.x;
-        this._blindReaction.y = worldPt.y;
+        // Unguarded strike while blind -> short latency, THEN belatedly raise arm(s) toward the struck spot (in body-local coords)!
+        const blindBodyPt = this._worldToBodyLocal(worldPt.x, worldPt.y);
+        this._blindReaction.x = blindBodyPt.x;
+        this._blindReaction.y = blindBodyPt.y;
         this._blindReaction.holdTimer = BLIND_GUARD_HOLD_SEC;
         if (!this._blindReaction.active) {
           this._blindReaction.pending = true;
@@ -2970,12 +3032,13 @@ export class DestructionController {
     // Priority 1: Attached Sticky Bomb -> urgent `brush_off`!
     const bomb = this.ordnance.getFirstStuckBomb();
     if (bomb) {
+      const bombBodyPt = this._worldToBodyLocal(bomb.x, bomb.y);
       const prefSide =
         bomb.partId === "arm_left"
           ? "right"
           : bomb.partId === "arm_right"
           ? "left"
-          : bomb.x >= W * 0.5
+          : bombBodyPt.x >= W * 0.5
           ? "left"
           : "right";
       const excludeSelf = bomb.partId === "arm_left" || bomb.partId === "arm_right" ? bomb.partId : null;
@@ -2984,8 +3047,8 @@ export class DestructionController {
         sa.action = "brush_off";
         sa.armSide = armSide;
         sa.targetPartId = bomb.partId;
-        sa.targetX = bomb.x;
-        sa.targetY = bomb.y;
+        sa.targetX = bombBodyPt.x;
+        sa.targetY = bombBodyPt.y;
         sa.phase += safeDt * 18.0;
         const p = this._armPursuit[armSide];
         const dmgSlow = armSide === "left" ? this.faults.armLDamageFactor : this.faults.armRDamageFactor;
@@ -3030,12 +3093,13 @@ export class DestructionController {
       }
       if (fireInst) {
         const pt = this.status.resolveWorldPoint(fireInst);
+        const fireBodyPt = this._worldToBodyLocal(pt.x, pt.y);
         const prefSide =
           fireInst.partId === "arm_left"
             ? "right"
             : fireInst.partId === "arm_right"
             ? "left"
-            : pt.x >= W * 0.5
+            : fireBodyPt.x >= W * 0.5
             ? "left"
             : "right";
         const excludePart = fireInst.partId === "arm_left" || fireInst.partId === "arm_right" ? fireInst.partId : null;
@@ -3052,8 +3116,8 @@ export class DestructionController {
           sa.action = "pat_fire";
           sa.armSide = armSide;
           sa.targetPartId = fireInst.partId;
-          sa.targetX = pt.x;
-          sa.targetY = pt.y;
+          sa.targetX = fireBodyPt.x;
+          sa.targetY = fireBodyPt.y;
           sa.phase += safeDt * 14.5;
           const p = this._armPursuit[armSide];
           if (p && p.engage >= 0.48) {
@@ -3085,10 +3149,6 @@ export class DestructionController {
         const rect = this._componentRects.fuel_tank || [660, 990, 1092, 1310];
         const fx = (rect[0] + rect[2]) * 0.5;
         const fy = (rect[1] + rect[3]) * 0.5;
-        const pt =
-          this.engine && typeof this.engine.transformLayerPoint === "function"
-            ? this.engine.transformLayerPoint("torso_base", fx, fy)
-            : { x: fx, y: fy };
         if (sa.action !== "plug_leak" && this._bubbleCooldown <= 0 && sa.bubbleSentFor !== "plug_leak") {
           sa.bubbleSentFor = "plug_leak";
           this.onBubble("self_aid_plug");
@@ -3097,8 +3157,8 @@ export class DestructionController {
         sa.action = "plug_leak";
         sa.armSide = armSide;
         sa.targetPartId = "torso_base";
-        sa.targetX = pt.x;
-        sa.targetY = pt.y;
+        sa.targetX = fx;
+        sa.targetY = fy;
         sa.phase += safeDt * 3.2;
         const p = this._armPursuit[armSide];
         sa.plugActive = Boolean(p && p.engage >= 0.58);
@@ -3137,6 +3197,12 @@ export class DestructionController {
     if (this._bubbleCooldown > 0) this._bubbleCooldown = Math.max(0, this._bubbleCooldown - safeDt);
     if (this.faults.opticGlitchTimer > 0) this.faults.opticGlitchTimer = Math.max(0, this.faults.opticGlitchTimer - safeDt);
     if (this.faults.shockTimer > 0) this.faults.shockTimer = Math.max(0, this.faults.shockTimer - safeDt);
+    if (this.faults.coreShutdownConvulseTimer > 0) {
+      this.faults.coreShutdownConvulseTimer = Math.max(0, this.faults.coreShutdownConvulseTimer - safeDt);
+    }
+    if (this.faults.coreOffline && this.faults.overheatBoost > 1.15) {
+      this.faults.overheatBoost = Math.max(1.15, this.faults.overheatBoost - safeDt * 0.12);
+    }
     for (const [k, rem] of this._toolSfxCooldowns) {
       if (rem <= safeDt) this._toolSfxCooldowns.delete(k);
       else this._toolSfxCooldowns.set(k, rem - safeDt);
