@@ -175,9 +175,6 @@ registerStatusEffect({
     }
 
     // Non-fuel-tank hydraulic limb leaks persist cleanly while breached (light rate handled in breach site)
-    if (mgr.hasEffect(inst.partId, "fire")) {
-      return true;
-    }
     return true;
   },
 });
@@ -382,14 +379,6 @@ export class PartStatusManager {
       if (e) return e;
     }
     return null;
-  }
-
-  getActivePartIds(effectId) {
-    const out = [];
-    for (const inst of this.effects.values()) {
-      if (inst.effectId === effectId) out.push(inst.partId);
-    }
-    return out;
   }
 
   /**

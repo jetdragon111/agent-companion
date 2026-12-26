@@ -489,6 +489,7 @@ export class OrdnanceManager {
     this.items = [];
     this._nextId = 1;
     this._visuals = [];
+    this._visualPool = [];
   }
 
   clear() {
@@ -737,14 +738,19 @@ export class OrdnanceManager {
 
       const urgency = clamp(1.0 - it.fuse / Math.max(0.1, it.maxFuse), 0, 1);
       const blinkOn = it.state === "stuck" ? (Math.sin(it.blinkPhase * Math.PI * 2) > -0.15) : true;
-      this._visuals.push({
-        x: it.x,
-        y: it.y,
-        rot: it.rot,
-        urgency,
-        blinkOn,
-        state: it.state,
-      });
+      const vIdx = this._visuals.length;
+      let vis = this._visualPool[vIdx];
+      if (!vis) {
+        vis = { x: 0, y: 0, rot: 0, urgency: 0, blinkOn: true, state: "flying" };
+        this._visualPool[vIdx] = vis;
+      }
+      vis.x = it.x;
+      vis.y = it.y;
+      vis.rot = it.rot;
+      vis.urgency = urgency;
+      vis.blinkOn = blinkOn;
+      vis.state = it.state;
+      this._visuals.push(vis);
     }
   }
 }
@@ -765,6 +771,15 @@ export class DanglingCableManager {
 
   hasActive() {
     return this.items.length > 0;
+  }
+
+  hasMovingCables() {
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
+      if (it.detached) return true;
+      if (Math.abs(it.v0) + Math.abs(it.v1) + Math.abs(it.v2) > 0.18) return true;
+    }
+    return false;
   }
 
   getRenderList() {
@@ -859,26 +874,6 @@ export class DanglingCableManager {
         this.items.splice(i, 1);
       }
     }
-  }
-
-  /**
-   * Detach any dangling cable whose parent anchor pixels have been completely blasted/cut away
-   * (e.g. eroding pelvis_base hip cylinders after leg severance), letting them fall cleanly under gravity.
-   */
-  pruneDetachedFromParent(parentPartId, isPointSolidFn) {
-    if (!parentPartId || typeof isPointSolidFn !== "function") return 0;
-    let detachedCount = 0;
-    for (let i = 0; i < this.items.length; i++) {
-      const it = this.items[i];
-      if (it.detached || it.parentId !== parentPartId) continue;
-      if (!isPointSolidFn(it.lx, it.ly)) {
-        it.detached = true;
-        it.fallVx = (it.sideSign || 0) * 45;
-        it.fallVy = 30;
-        detachedCount++;
-      }
-    }
-    return detachedCount;
   }
 
   impulseAll(dv = 1.0) {

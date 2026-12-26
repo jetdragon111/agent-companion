@@ -2999,7 +2999,7 @@ export class MechaSharkRig {
         this.destruction.faults.selfAidAction !== "none" ||
         this.destruction.debris?.hasMovingDebris() ||
         this.destruction.ordnance?.hasActiveOrdnance() ||
-        this.destruction.dangling?.hasActive() ||
+        this.destruction.dangling?.hasMovingCables() ||
         Math.abs(this._slumpVy) > 5.0 ||
         this.destruction.faults.opticGlitchTimer > 0 ||
         this.destruction.getHitstopActive())

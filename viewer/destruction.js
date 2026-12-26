@@ -364,6 +364,12 @@ export class DestructionController {
       blindTargetY: 700,
     };
 
+    // Pre-bound reusable callback & scratch objects to keep hot update() loops 0-alloc
+    this._onDebrisSfx = (sfxKey, meta) => {
+      if (this._canPlayToolSfx(sfxKey, 0.16)) this.onSfx(sfxKey, meta);
+    };
+    this._tmpOilAnchor = { layerId: "", lx: 0, ly: 0 };
+
     this._initCharacterConfig();
   }
 
@@ -758,18 +764,20 @@ export class DestructionController {
   }
 
   getIntegritySummary(out = { outer: 1, inner: 1 }) {
-    const zoneVals = Object.values(this.zones);
     let outerSum = 0;
-    for (let i = 0; i < zoneVals.length; i++) {
-      outerSum += clamp(zoneVals[i], 0, 1);
+    let outerCnt = 0;
+    for (const k in this.zones) {
+      outerSum += clamp(this.zones[k], 0, 1);
+      outerCnt++;
     }
-    const compVals = Object.values(this.components);
     let innerSum = 0;
-    for (let i = 0; i < compVals.length; i++) {
-      innerSum += clamp(compVals[i]?.hp ?? 1, 0, 1);
+    let innerCnt = 0;
+    for (const k in this.components) {
+      innerSum += clamp(this.components[k]?.hp ?? 1, 0, 1);
+      innerCnt++;
     }
-    out.outer = zoneVals.length > 0 ? clamp(outerSum / zoneVals.length, 0, 1) : 1;
-    out.inner = compVals.length > 0 ? clamp(innerSum / compVals.length, 0, 1) : 1;
+    out.outer = outerCnt > 0 ? clamp(outerSum / outerCnt, 0, 1) : 1;
+    out.inner = innerCnt > 0 ? clamp(innerSum / innerCnt, 0, 1) : 1;
     return out;
   }
 
@@ -942,7 +950,16 @@ export class DestructionController {
       h,
       texRect: [tr[0], tr[1], tr[2], tr[3]],
       dirty: false,
+      dMinX: w,
+      dMinY: h,
+      dMaxX: -1,
+      dMaxY: -1,
       hasHeat: false,
+      heatCarry: 0,
+      hMinX: w,
+      hMinY: h,
+      hMaxX: -1,
+      hMaxY: -1,
       breachCount: 0,
       breachPx: 0,
       wearPx: 0,
@@ -950,6 +967,19 @@ export class DestructionController {
     };
     this._surfaces.set(layerId, surf);
     return surf;
+  }
+
+  _markDirtyRect(surf, x0, y0, x1, y1) {
+    const cx0 = clamp(x0 | 0, 0, surf.w - 1);
+    const cy0 = clamp(y0 | 0, 0, surf.h - 1);
+    const cx1 = clamp(x1 | 0, 0, surf.w - 1);
+    const cy1 = clamp(y1 | 0, 0, surf.h - 1);
+    if (cx1 < cx0 || cy1 < cy0) return;
+    if (cx0 < surf.dMinX) surf.dMinX = cx0;
+    if (cy0 < surf.dMinY) surf.dMinY = cy0;
+    if (cx1 > surf.dMaxX) surf.dMaxX = cx1;
+    if (cy1 > surf.dMaxY) surf.dMaxY = cy1;
+    surf.dirty = true;
   }
 
   /**
@@ -1035,9 +1065,37 @@ export class DestructionController {
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, surf.tex);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, surf.w, surf.h, gl.RGBA, gl.UNSIGNED_BYTE, surf.data);
+
+    const hasSub =
+      gl.UNPACK_ROW_LENGTH !== undefined &&
+      surf.dMinX <= surf.dMaxX &&
+      surf.dMinY <= surf.dMaxY;
+    if (hasSub) {
+      const x0 = clamp(surf.dMinX, 0, surf.w - 1);
+      const y0 = clamp(surf.dMinY, 0, surf.h - 1);
+      const subW = clamp(surf.dMaxX, x0, surf.w - 1) - x0 + 1;
+      const subH = clamp(surf.dMaxY, y0, surf.h - 1) - y0 + 1;
+      if (subW === surf.w && subH === surf.h) {
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, surf.w, surf.h, gl.RGBA, gl.UNSIGNED_BYTE, surf.data);
+      } else {
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, surf.w);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, x0);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y0);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, x0, y0, subW, subH, gl.RGBA, gl.UNSIGNED_BYTE, surf.data);
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+      }
+    } else {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, surf.w, surf.h, gl.RGBA, gl.UNSIGNED_BYTE, surf.data);
+    }
+
     gl.bindTexture(gl.TEXTURE_2D, null);
     surf.dirty = false;
+    surf.dMinX = surf.w;
+    surf.dMinY = surf.h;
+    surf.dMaxX = -1;
+    surf.dMaxY = -1;
   }
 
   _localToMask(surf, lx, ly) {
@@ -1059,15 +1117,6 @@ export class DestructionController {
     const ix = clamp(Math.round(mx), 0, surf.w - 1);
     const iy = clamp(Math.round(my), 0, surf.h - 1);
     return surf.data[(iy * surf.w + ix) * 4] / 255.0;
-  }
-
-  _sampleCrackAt(layerId, lx, ly) {
-    const surf = this._surfaces.get(layerId);
-    if (!surf || !surf.data) return 0;
-    const { mx, my } = this._localToMask(surf, lx, ly);
-    const ix = clamp(Math.round(mx), 0, surf.w - 1);
-    const iy = clamp(Math.round(my), 0, surf.h - 1);
-    return surf.data[(iy * surf.w + ix) * 4 + 1] / 255.0;
   }
 
   _paintCrackLine(surf, x0, y0, x1, y1, strength, widthPx = 1.15) {
@@ -1229,58 +1278,28 @@ export class DestructionController {
           if (hByte > data[idx + 3]) {
             data[idx + 3] = hByte;
             surf.hasHeat = true;
+            if (px < surf.hMinX) surf.hMinX = px;
+            if (py < surf.hMinY) surf.hMinY = py;
+            if (px > surf.hMaxX) surf.hMaxX = px;
+            if (py > surf.hMaxY) surf.hMaxY = py;
           }
         }
       }
     }
 
+    this._markDirtyRect(surf, ix0, iy0, ix1, iy1);
+
     if (crackR > 1.0 && (spec.crackRays || 0) > 0) {
       this._paintSpiderwebCracks(surf, mx, my, crackR, spec.crackRays, seed, spec.crackStrength ?? 0.9);
+      const crPad = Math.ceil(crackR * 1.55) + 2;
+      this._markDirtyRect(surf, Math.floor(mx - crPad), Math.floor(my - crPad), Math.ceil(mx + crPad), Math.ceil(my + crPad));
     }
 
     if (breachR > 0.5 && !spec.skipIslandPrune) {
-      this._pruneFloatingArmorIslands(surf);
+      if (this._pruneFloatingArmorIslands(surf) > 0) {
+        this._markDirtyRect(surf, 0, 0, w - 1, h - 1);
+      }
     }
-
-    surf.dirty = true;
-  }
-
-  /**
-   * Check whether a parent layer still has solid visible material (unbreached exterior OR solid internal anatomy)
-   * around `(lx, ly)` so dangling wires detach and drop off if their host hip/socket is blasted completely away.
-   */
-  _isParentPixelVisible(layerId, lx, ly) {
-    const layer = this.engine?.layerMap?.get(layerId);
-    const extMap = layer?.sampleMap;
-    if (!layer || !extMap) return true;
-    const intMap = layer.internalSampleMap || null;
-    const isCutoutMode =
-      !layer.internalTexture &&
-      (layer.id === "brow_l" || layer.id === "brow_r" || Boolean(layer.def?.breachCutout));
-    const sampleAlpha = (sm, x, y) => {
-      if (!sm) return 0;
-      const sx = Math.round((x - (sm.offsetX || 0)) / sm.scale);
-      const sy = Math.round((y - (sm.offsetY || 0)) / sm.scale);
-      if (sx < 0 || sx >= sm.width || sy < 0 || sy >= sm.height) return 0;
-      return sm.channels === 1 ? sm.data[sy * sm.width + sx] : sm.data[(sy * sm.width + sx) * 2];
-    };
-    const offsets = [
-      [0, 0],
-      [-14, 0],
-      [14, 0],
-      [0, -14],
-      [0, 14],
-    ];
-    for (let i = 0; i < offsets.length; i++) {
-      const px = lx + offsets[i][0];
-      const py = ly + offsets[i][1];
-      if (sampleAlpha(extMap, px, py) < 32) continue;
-      const br = this._sampleBreachAt(layerId, px, py);
-      if (br < EXT_BREACH_CAP * 0.68) return true;
-      if (!isCutoutMode && intMap && sampleAlpha(intMap, px, py) >= 28) return true;
-      if (!isCutoutMode && !intMap) return true;
-    }
-    return false;
   }
 
   /**
@@ -1533,9 +1552,15 @@ export class DestructionController {
     surf.data.fill(0);
     if (surf.wear) surf.wear.fill(0);
     surf.hasHeat = false;
+    surf.heatCarry = 0;
+    surf.hMinX = surf.w;
+    surf.hMinY = surf.h;
+    surf.hMaxX = -1;
+    surf.hMaxY = -1;
     surf.breachPx = 0;
     surf.wearPx = 0;
     surf.crackPx = 0;
+    let anyBreach = false;
     if (bone && this._armStamps[key].length > 0) {
       for (let i = 0; i < this._armStamps[key].length; i++) {
         const rec = this._armStamps[key][i];
@@ -1544,14 +1569,18 @@ export class DestructionController {
           if (rec.wearDelta > 0) {
             this._addArmorWear(surf, pt.x, pt.y, rec.wearRadiusPx || 64, rec.wearDelta);
           }
+          if ((rec.spec?.breachRadiusPx || 0) > 0.5) anyBreach = true;
           this._stampSurface(surf, pt.x, pt.y, {
             ...rec.spec,
-            skipIslandPrune: i < this._armStamps[key].length - 1,
+            skipIslandPrune: true,
           });
         }
       }
+      if (anyBreach) {
+        this._pruneFloatingArmorIslands(surf);
+      }
     }
-    surf.dirty = true;
+    this._markDirtyRect(surf, 0, 0, surf.w - 1, surf.h - 1);
   }
 
   _recordArmSleeveStamp(layerId, lx, ly, spec, wearDelta = 0, wearRadiusPx = 64) {
@@ -3298,9 +3327,7 @@ export class DestructionController {
     }
 
     // Step 2D severed limb debris (with floor bounce/rest), ballistic ordnance & 3-segment FK dangling cables
-    this.debris.update(safeDt, this.engine, (sfxKey, meta) => {
-      if (this._canPlayToolSfx(sfxKey, 0.16)) this.onSfx(sfxKey, meta);
-    });
+    this.debris.update(safeDt, this.engine, this._onDebrisSfx);
     this.ordnance.update(safeDt, this, rig);
     this.dangling.update(safeDt, this.engine);
     if (this._combatAlertTimer > 0) this._combatAlertTimer = Math.max(0, this._combatAlertTimer - safeDt);
@@ -3586,22 +3613,70 @@ export class DestructionController {
       }
     }
 
-    // 3. Cool down glowing molten thermal pixels (alpha channel) cleanly
-    const coolDrop = Math.max(1, Math.round(safeDt * 125));
+    // 3. Cool down glowing molten thermal pixels (alpha channel) cleanly — framerate-independent & dirty-rect scoped
+    const heatDelta = safeDt * 125;
     for (const surf of this._surfaces.values()) {
       if (!surf.hasHeat || !surf.data) continue;
-      let anyHot = false;
+      surf.heatCarry = (surf.heatCarry || 0) + heatDelta;
+      const coolDrop = Math.floor(surf.heatCarry);
+      if (coolDrop < 1) continue;
+      surf.heatCarry -= coolDrop;
+
       const data = surf.data;
-      for (let i = 3; i < data.length; i += 4) {
-        const v = data[i];
-        if (v > 0) {
-          const nv = v > coolDrop ? v - coolDrop : 0;
-          data[i] = nv;
-          if (nv > 0) anyHot = true;
+      const w = surf.w;
+      const h = surf.h;
+      const x0 = surf.hMinX <= surf.hMaxX ? clamp(surf.hMinX, 0, w - 1) : 0;
+      const y0 = surf.hMinY <= surf.hMaxY ? clamp(surf.hMinY, 0, h - 1) : 0;
+      const x1 = surf.hMinX <= surf.hMaxX ? clamp(surf.hMaxX, 0, w - 1) : w - 1;
+      const y1 = surf.hMinY <= surf.hMaxY ? clamp(surf.hMaxY, 0, h - 1) : h - 1;
+
+      let anyHot = false;
+      let nextMinX = w;
+      let nextMinY = h;
+      let nextMaxX = -1;
+      let nextMaxY = -1;
+      let chgMinX = w;
+      let chgMinY = h;
+      let chgMaxX = -1;
+      let chgMaxY = -1;
+
+      for (let py = y0; py <= y1; py++) {
+        let idx = (py * w + x0) * 4 + 3;
+        for (let px = x0; px <= x1; px++, idx += 4) {
+          const v = data[idx];
+          if (v > 0) {
+            const nv = v > coolDrop ? v - coolDrop : 0;
+            data[idx] = nv;
+            if (px < chgMinX) chgMinX = px;
+            if (py < chgMinY) chgMinY = py;
+            if (px > chgMaxX) chgMaxX = px;
+            if (py > chgMaxY) chgMaxY = py;
+            if (nv > 0) {
+              anyHot = true;
+              if (px < nextMinX) nextMinX = px;
+              if (py < nextMinY) nextMinY = py;
+              if (px > nextMaxX) nextMaxX = px;
+              if (py > nextMaxY) nextMaxY = py;
+            }
+          }
         }
       }
+      if (chgMinX <= chgMaxX) {
+        this._markDirtyRect(surf, chgMinX, chgMinY, chgMaxX, chgMaxY);
+      }
       surf.hasHeat = anyHot;
-      surf.dirty = true;
+      if (anyHot) {
+        surf.hMinX = nextMinX;
+        surf.hMinY = nextMinY;
+        surf.hMaxX = nextMaxX;
+        surf.hMaxY = nextMaxY;
+      } else {
+        surf.heatCarry = 0;
+        surf.hMinX = w;
+        surf.hMinY = h;
+        surf.hMaxX = -1;
+        surf.hMaxY = -1;
+      }
     }
 
     // 4. Emit localized breach-anchored sparks, smoke wisps & anatomy-accurate oil droplets
@@ -3646,7 +3721,10 @@ export class DestructionController {
         if (b.oilAcc >= 1.0) {
           b.oilAcc -= 1.0;
           worldPt = worldPt || this.engine.transformLayerPoint(b.layerId, b.lx, b.ly);
-          const oilAnchor = { layerId: b.layerId, lx: b.lx, ly: b.ly };
+          const oilAnchor = this._tmpOilAnchor;
+          oilAnchor.layerId = b.layerId;
+          oilAnchor.lx = b.lx;
+          oilAnchor.ly = b.ly;
           if (isFuelTank && typeof vfx.spawnFuelLeak === "function") {
             vfx.spawnFuelLeak(worldPt.x, worldPt.y, inten, tank.ruptured, oilAnchor);
           } else {
