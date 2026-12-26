@@ -72,27 +72,31 @@
 - **Mecha-Shark**: A dependable mechanical shark with a black artificial muscle frame.
 - **Quasar**: A composed, white-armored mechanical dragon from the distant future, looking for ordinary company.
 
-## Destruction Mode (Full Edition, Optional)
+## Features
+
+- **Touch Interaction & Agent Sync**: Pet or poke the character directly on your desktop, or connect to Antigravity and OpenAI Codex (Desktop App & CLI) to reflect 9 live agent states (`idle`, `drowsy`, `sleeping`, `thinking`, `working`, `waiting`, `responding`, `done`, `error`).
+- **Low Resource Usage**: Uses around 190-220 MB RAM during normal use (~250-310 MB with optional Destruction Mode active), scales frame rate down when idle, and pauses rendering when hidden or on another virtual desktop.
+- **Click-Through Overlay**: Clicks outside the character silhouette pass directly through to windows underneath.
+- **Screen Rim Light & Audio Reactive**: Optional desktop-edge color reflection and system audio beat/speech reactivity (audio reactive is off by default).
+- **Custom Skins**: Swap character layer PNG/WebP files at runtime without rebuilding the app.
+- **Update Notifications**: Non-intrusive read-only check against GitHub Releases notifies you when a new version is available and opens the release page on click (never downloads or runs binaries automatically).
+
+<details>
+<summary><b>Destruction Mode (Optional)</b></summary>
+
+<br>
 
 <p align="center">
   <img src="assets/preview/destruction_mode.webp" width="320" alt="Mecha-Shark Destruction Mode preview">
 </p>
 
-Available in the Full edition (`Agent-Companion-Destruction-windows-x64.zip`) for **Mecha-Shark**, Destruction Mode is an opt-in 2.5D mechanical damage sandbox inspired by *Mechanical Destruction Simulation*. It is **OFF by default** (using zero extra VRAM until enabled in HUD > **Destruction Mode**) and can be reset instantly with 1-click **Repair All** (or <kbd>R</kbd>).
+An optional 2.5D mechanical damage sandbox for **Mecha-Shark** (`Agent-Companion-Destruction-windows-x64.zip`), inspired by *Mechanical Destruction Simulation*. It is **OFF by default** (using zero extra VRAM until enabled in HUD > **Destruction Mode**) and can be restored instantly with 1-click **Repair All** (or <kbd>R</kbd>).
 
 - **6 Tools + Hand Mode**: Switch between normal petting (`Hand`) and `Hammer`, `Laser`, `Railgun`, `Shock`, `Flamethrower`, and `Sticky Bomb` from a draggable, collapsible floating toolbar.
 - **Active Defense & Self-Aid**: Mecha-Shark physically guards incoming threats with 3-height arm poses, reacts to damaged optics or resting states, peels off sticky bombs, pats out fires, and covers leaking fuel tanks.
 - **Layered Mechanical Damage**: Crack outer armor to expose internal machinery, trigger localized short-circuits, fires, and oil leaks, sever limbs/tail/head with dangling wires and hoses, or restore everything in one click.
 
-## Features
-
-- **Touch Interaction & Agent Sync**: Pet or poke the character directly on your desktop, or connect to Antigravity and OpenAI Codex (Desktop App & CLI) to reflect 9 live agent states (`idle`, `drowsy`, `sleeping`, `thinking`, `working`, `waiting`, `responding`, `done`, `error`).
-- **Optional 2.5D Destruction Mode (Full Edition)**: Opt-in mechanical destruction sandbox for Mecha-Shark with 6 tools (`Hammer`, `Laser`, `Railgun`, `Shock`, `Flamethrower`, `Sticky Bomb`), active physical arm guarding, autonomous self-aid, internal anatomy, fluid leaks, part severance, and 1-click Repair (OFF by default; excluded from the Lite edition).
-- **Low Resource Usage**: Uses around 190-220 MB RAM during normal use (Full edition ~250-310 MB with Destruction Mode active), scales frame rate down when idle, and pauses rendering when hidden or on another virtual desktop.
-- **Click-Through Overlay**: Clicks outside the character silhouette pass directly through to windows underneath.
-- **Screen Rim Light & Audio Reactive**: Optional desktop-edge color reflection and system audio beat/speech reactivity (audio reactive is off by default).
-- **Custom Skins**: Swap character layer PNG/WebP files at runtime without rebuilding the app.
-- **Update Notifications**: Non-intrusive read-only check against GitHub Releases notifies you when a new version is available and opens the release page on click (never downloads or runs binaries automatically).
+</details>
 
 ## Getting Started
 
