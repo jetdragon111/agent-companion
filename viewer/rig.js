@@ -669,11 +669,19 @@ export class MechaSharkRig {
     const isDeadChassis = isPowerOff || isHeadless;
 
     const baseMult = isContinuous ? 0.24 : (isExplosive ? 1.55 : ev.isInternalHit ? 1.35 : ev.didBreach ? 1.18 : 1.0);
-    const deadMult = isPowerOff ? (isExplosive ? 0.45 : 0.22) : isHeadless ? (isExplosive ? 0.52 : 0.30) : 1.0;
-    const mult = (isShock ? baseMult * 0.46 : baseMult) * deadMult;
+    // Powered-off / decapitated chassis still reacts with subtle heavy-metal inertia;
+    // electric shock jolts dead actuators noticeably more than kinetic hits while staying strictly bounded.
+    const toolMult = isShock ? (isDeadChassis ? 0.62 : 0.46) : 1.0;
+    const deadMult = isPowerOff
+      ? (isExplosive ? 0.58 : isShock ? 0.90 : 0.38)
+      : isHeadless
+      ? (isExplosive ? 0.62 : isShock ? 0.94 : 0.44)
+      : 1.0;
+    const mult = baseMult * toolMult * deadMult;
+    this._recoilLeanDir = -sideSign;
 
     if (isExplosive) {
-      this._blastShakeTimer = Math.max(this._blastShakeTimer, isDeadChassis ? 0.18 : 0.30);
+      this._blastShakeTimer = Math.max(this._blastShakeTimer, isDeadChassis ? 0.20 : 0.30);
     }
 
     // Velocity-bounded spring impulse helper so rapid shock/hammer bursts NEVER spin arms 360° or destabilize springs!
@@ -681,10 +689,19 @@ export class MechaSharkRig {
       spring.v = clamp(spring.v + dv, -maxAbsV, maxAbsV);
     };
 
-    // Directional recoil & bounded spring impulses (strongly dampened dead-metal thud when coreOffline or headless!)
+    // Directional recoil & bounded spring impulses (dampened dead-metal thud when coreOffline/headless; extra electrical jolt on shock)
+    const recoilGain = ev.guarded
+      ? 1.5
+      : isExplosive
+      ? 4.6
+      : isShock && isDeadChassis
+      ? 3.2
+      : isHeavy
+      ? 2.8
+      : 1.1;
     boundedImpulse(
       this.springs.recoil,
-      (ev.guarded ? 1.5 : isExplosive ? 4.6 : isHeavy ? 2.8 : 1.1) * mult,
+      recoilGain * mult,
       isExplosive ? 7.8 : 5.5
     );
     if (!isHeadless) {
@@ -694,7 +711,7 @@ export class MechaSharkRig {
       if (this._hasDorsalFin) boundedImpulse(this.springs.dorsalFin, -sideSign * 0.62 * mult, 1.4);
     }
     // Powered-off or decapitated chassis: tail stays dead-limp on torso/limb hits (only shifts subtly if tail itself or explosion!)
-    const tailScale = isDeadChassis ? (ev.layerId === "tail_back" ? 0.38 : isExplosive ? 0.26 : 0.0) : 1.0;
+    const tailScale = isDeadChassis ? (ev.layerId === "tail_back" ? 0.45 : isExplosive ? 0.28 : 0.0) : 1.0;
     if (tailScale > 0.01) {
       this._impulseTail(clamp(-sideSign * (isExplosive ? 1.35 : 0.85) * mult * tailScale, -1.6, 1.6));
     }
@@ -707,13 +724,18 @@ export class MechaSharkRig {
       if (ev.guardSide === "left") boundedImpulse(this.springs.armL, -0.42 * mult, 1.6);
       else if (ev.guardSide === "right") boundedImpulse(this.springs.armR, 0.42 * mult, 1.6);
     } else if (ev.zone === "arm_left") {
-      boundedImpulse(this.springs.armL, -0.62 * mult, 1.8);
+      boundedImpulse(this.springs.armL, -(isDeadChassis && isShock ? 0.74 : 0.62) * mult, isDeadChassis ? 1.45 : 1.8);
     } else if (ev.zone === "arm_right") {
-      boundedImpulse(this.springs.armR, 0.62 * mult, 1.8);
-    } else if (!isDeadChassis || isExplosive) {
-      const armSideMult = isExplosive ? 0.52 : 0.24;
-      boundedImpulse(this.springs.armL, -armSideMult * mult, 1.6);
-      boundedImpulse(this.springs.armR, armSideMult * mult, 1.6);
+      boundedImpulse(this.springs.armR, (isDeadChassis && isShock ? 0.74 : 0.62) * mult, isDeadChassis ? 1.45 : 1.8);
+    } else {
+      const armSideMult = isExplosive
+        ? 0.52
+        : isDeadChassis
+        ? (isShock ? 0.42 : 0.22)
+        : 0.24;
+      const armMaxV = isDeadChassis ? 1.2 : 1.6;
+      boundedImpulse(this.springs.armL, -armSideMult * mult, armMaxV);
+      boundedImpulse(this.springs.armR, armSideMult * mult, armMaxV);
     }
 
     if (this.softMuscleEnabled && !isContinuous) {
@@ -2301,7 +2323,7 @@ export class MechaSharkRig {
     const headTremorX = (headShorted ? Math.sin(this.time * 86.0) * 4.2 : 0) + coreConvulseHeadX;
     const shockTremorX =
       dmgFaults && dmgFaults.shockTimer > 0 && !torsoShorted && !headShorted
-        ? Math.sin(this.time * 92.0) * 3.0
+        ? Math.sin(this.time * 92.0) * (chassisPoweredOff ? 3.8 : 3.0)
         : 0;
     const blastEnv = clamp(this._blastShakeTimer / 0.30, 0, 1);
     const blastShakeX = blastEnv > 0 ? Math.sin(this.time * 108.0) * 18.0 * blastEnv * blastEnv : 0;
@@ -2361,10 +2383,11 @@ export class MechaSharkRig {
     this._smoothNodY = lerp(this._smoothNodY, nodTarget, kPosture);
 
     // Root: legs_base (feet grounded; includes subtle boxing shoulder-roll sway & lean when guarding)
-    const hipSwayPx = (bodySway * 7.5 + (coreOffline ? 0 : headX * 5.0) + shakeX * 0.35 + grooveSway * 7.6 - (coreOffline ? 0 : braceSide * braceAmt * 22.0)) * this.motionScale.hipSway + blastShakeX * 0.55;
+    const hipSwayPx = (bodySway * 7.5 + (coreOffline ? 0 : headX * 5.0) + shakeX * (coreOffline ? 0.52 : 0.35) + grooveSway * 7.6 - (coreOffline ? 0 : braceSide * braceAmt * 22.0)) * this.motionScale.hipSway + blastShakeX * 0.55;
     const crouchPx = (breathSigned * 2.2 + this._smoothCrouch + grooveBob * 4.7) * this.motionScale.crouch + blastShakeY;
+    const recoilLean = recoil * (this._recoilLeanDir || 1) * 0.015 * physStr;
     const torsoLean = coreOffline
-      ? 0.0
+      ? recoilLean
       : (bodySway * 0.011 + headX * 0.016 - braceSide * braceAmt * 0.022) * this.motionScale.torsoLean +
         grooveSway * 0.013 +
         (this.stateName === "working" ? Math.sin(this.time * 2.6) * 0.006 * Math.max(0.35, this.motionScale.torsoLean) : 0);

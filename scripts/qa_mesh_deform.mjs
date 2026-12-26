@@ -2451,14 +2451,28 @@ function runSuite9PhysicalDestruction(manifest) {
       "[Suite 9] Hip cables anchored inside solid hip core must persist through hammering"
     );
 
-    // 9f) Powered-off (coreOffline / headSevered) hit reaction must NOT flap the tail on torso hits
+    // 9f) Powered-off (coreOffline / headSevered) hit reaction: subtle heavy-metal inertia, stronger electric shock jolt, NO tail flap on torso hits
     dmg._severPart("head_base", 1, rig);
     for (let f = 0; f < 40; f++) rig.update(1 / 60, 1 / 60);
     const prevTailV = rig.springs.tailSeg0.v;
+    const prevRecoilV = rig.springs.recoil.v;
     dmg.applyImpact({ layerId: "torso_base", zone: "chest", x: 876, y: 740, fracX: 0.5, fracY: 0.4 }, rig, { tool: "hammer" });
+    const hammerRecoilDv = Math.abs(rig.springs.recoil.v - prevRecoilV);
     assert(
       Math.abs(rig.springs.tailSeg0.v - prevTailV) < 0.02,
       `[Suite 9] Decapitated/powered-off torso hit must NOT flap tail (dv=${Math.abs(rig.springs.tailSeg0.v - prevTailV).toFixed(3)})`
+    );
+    assert(
+      hammerRecoilDv > 0.8 && hammerRecoilDv < 2.2,
+      `[Suite 9] Powered-off hammer hit should give subtle dead-metal recoil (0.8..2.2), got ${hammerRecoilDv.toFixed(3)}`
+    );
+    for (let f = 0; f < 40; f++) rig.update(1 / 60, 1 / 60);
+    const preShockRecoilV = rig.springs.recoil.v;
+    dmg.applyImpact({ layerId: "torso_base", zone: "chest", x: 876, y: 740, fracX: 0.5, fracY: 0.4 }, rig, { tool: "shock" });
+    const shockRecoilDv = Math.abs(rig.springs.recoil.v - preShockRecoilV);
+    assert(
+      shockRecoilDv > hammerRecoilDv * 1.15 && shockRecoilDv < 3.4,
+      `[Suite 9] Powered-off electric shock should jolt more than hammer (${hammerRecoilDv.toFixed(3)}), got ${shockRecoilDv.toFixed(3)}`
     );
     dmg.repairAll(false);
     dmg.setAutoGuard(true);
