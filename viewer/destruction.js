@@ -2113,18 +2113,18 @@ export class DestructionController {
       }
     }
 
-    // 3) Chest Power Core / Engine (intact exterior armor protects it; requires ~12-15+ exposed internal hits to kill!)
+    // 3) Chest Power Core / Engine (intact exterior armor protects it; ~14+ exposed hammer hits to kill!)
     if (target.layerId === "torso_base" && pointInRectPad(target.lx, target.ly, this._componentRects.power_core, 18)) {
       if (isInternalHit || didBreach || toolDef.damageType === "shock") {
         hitSpecificInternal = isInternalHit;
         if (isInternalHit) internalHitKind = "power_core";
         const core = this.components.power_core;
         const coreAmt = isInternalHit
-          ? compDmg * 0.90
+          ? compDmg * 0.72
           : didBreach
-          ? compDmg * 0.35
+          ? compDmg * 0.22
           : toolDef.damageType === "shock"
-          ? 0.018
+          ? 0.014
           : 0;
         core.hp = clamp(core.hp - coreAmt, 0, 1);
         if (core.hp < 0.72) {
@@ -2165,15 +2165,15 @@ export class DestructionController {
       }
     }
 
-    // 4) Belly Fuel / Oil Tank (protected by exterior abs armor; ~4-5 exposed hits to leak, ~10-12 exposed hits to rupture)
+    // 4) Belly Fuel / Oil Tank (heavy armored tank: ~6-7 exposed hammer hits to leak, ~15-16 to rupture)
     if (target.layerId === "torso_base" && pointInRectPad(target.lx, target.ly, this._componentRects.fuel_tank, 18)) {
       if (isInternalHit || didBreach) {
         hitSpecificInternal = isInternalHit;
         if (isInternalHit) internalHitKind = "fuel_tank";
         const tank = this.components.fuel_tank;
-        const tankAmt = isInternalHit ? compDmg * 1.05 : compDmg * 0.35;
+        const tankAmt = isInternalHit ? compDmg * 0.62 : compDmg * 0.14;
         tank.hp = clamp(tank.hp - tankAmt, 0, 1);
-        if (!tank.leaking && tank.hp <= 0.68 && tank.fuel > 0.01) {
+        if (!tank.leaking && tank.hp <= 0.56 && tank.fuel > 0.01) {
           tank.leaking = true;
           newlyOilLeak = true;
           this.faults.oilLeakActive = true;

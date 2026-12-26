@@ -1959,6 +1959,11 @@ function runSuite9PhysicalDestruction(manifest) {
     );
 
     const bellyHit = { layerId: "torso_base", zone: "abs", x: 876, y: 1150, fracX: 0.5, fracY: 0.68 };
+    for (let i = 0; i < 6; i++) dmg.applyImpact(bellyHit, rig, { tool: "hammer" });
+    assert(
+      !dmg.components.fuel_tank.leaking && dmg.components.fuel_tank.hp > 0.56,
+      `[Suite 9] Armored fuel tank must NOT leak after 6 belly hammer hits (hp=${dmg.components.fuel_tank.hp.toFixed(2)})`
+    );
     for (let i = 0; i < 12; i++) dmg.applyImpact(bellyHit, rig, { tool: "railgun" });
     assert(
       dmg.components.fuel_tank.ruptured && getOilRuptures() >= 1 && dmg.components.fuel_tank.fuel <= 0.10,
