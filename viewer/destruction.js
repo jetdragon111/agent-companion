@@ -1223,6 +1223,42 @@ export class DestructionController {
     }
   }
 
+  _sampleMapAlpha(sm, lx, ly) {
+    if (!sm) return 0;
+    const sx = Math.round((lx - (sm.offsetX || 0)) / sm.scale);
+    const sy = Math.round((ly - (sm.offsetY || 0)) / sm.scale);
+    if (sx < 0 || sx >= sm.width || sy < 0 || sy >= sm.height) return 0;
+    return sm.channels === 1 ? sm.data[sy * sm.width + sx] : sm.data[(sy * sm.width + sx) * 2];
+  }
+
+  /**
+   * Built-in mechanical neck bore (torso_base y < 456) and upper neck_collar ring where no
+   * internal texture exists must never receive transparent breach cutouts (cracks/scorch/heat only).
+   */
+  _isProtectedNeckSocket(layerId, cx, cy, intMap) {
+    if (layerId === "torso_base") {
+      if (cy < 456) return true;
+      if (cy < 476 && intMap && this._sampleMapAlpha(intMap, cx, cy) < 180) return true;
+      return false;
+    }
+    if (layerId === "neck_collar") {
+      if (cy < 335) return true;
+      if (cy < 485) {
+        if (!intMap) return true;
+        if (
+          this._sampleMapAlpha(intMap, cx, cy) < 200 ||
+          this._sampleMapAlpha(intMap, cx - 6, cy) < 200 ||
+          this._sampleMapAlpha(intMap, cx + 6, cy) < 200 ||
+          this._sampleMapAlpha(intMap, cx, cy - 6) < 200 ||
+          this._sampleMapAlpha(intMap, cx, cy + 6) < 200
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   /**
    * Stamp an organic irregular sheared-armor breach (2D FBM noise + elliptical impact tilt),
    * progressive exposed-internal charring (`internalDamageDelta`), scorch halo, and optional thermal rim.
@@ -1240,6 +1276,11 @@ export class DestructionController {
 
     const maxR = Math.ceil(Math.max(breachR * 1.48, internalR * 1.35, scorchR, heatR, 2));
     const { data, w, h } = surf;
+    const isNeckGuardedLayer = surf.layerId === "torso_base" || surf.layerId === "neck_collar";
+    const neckIntMap = isNeckGuardedLayer ? (this.engine?.layerMap?.get(surf.layerId)?.internalSampleMap || null) : null;
+    const [srx, sry, srw, srh] = surf.texRect;
+    const invMaskW = srw / Math.max(1, w);
+    const invMaskH = srh / Math.max(1, h);
     const ix0 = Math.max(0, Math.floor(mx - maxR));
     const ix1 = Math.min(w - 1, Math.ceil(mx + maxR));
     const iy0 = Math.max(0, Math.floor(my - maxR));
@@ -1274,12 +1315,17 @@ export class DestructionController {
           Math.max(0, Math.cos(ang - chipAng2) - 0.68) * 0.28;
 
         if (breachR > 0.5) {
-          const effR = breachR * (1.0 + fbm * jagAmp * 2.0 + chip);
-          if (ellipDist < effR * 1.22) {
-            const norm = ellipDist / Math.max(0.5, effR);
-            const bVal = clamp(1.0 - (norm - 0.74) / 0.36, 0, 1) * (spec.breachStrength ?? 1.0);
-            const bByte = clampByte(Math.round(bVal * EXT_BREACH_CAP_BYTE));
-            if (bByte > data[idx]) data[idx] = bByte;
+          const canBreachCell =
+            !isNeckGuardedLayer ||
+            !this._isProtectedNeckSocket(surf.layerId, srx + (px + 0.5) * invMaskW, sry + (py + 0.5) * invMaskH, neckIntMap);
+          if (canBreachCell) {
+            const effR = breachR * (1.0 + fbm * jagAmp * 2.0 + chip);
+            if (ellipDist < effR * 1.22) {
+              const norm = ellipDist / Math.max(0.5, effR);
+              const bVal = clamp(1.0 - (norm - 0.74) / 0.36, 0, 1) * (spec.breachStrength ?? 1.0);
+              const bByte = clampByte(Math.round(bVal * EXT_BREACH_CAP_BYTE));
+              if (bByte > data[idx]) data[idx] = bByte;
+            }
           }
         }
 
@@ -1387,6 +1433,8 @@ export class DestructionController {
     const canCutTransparent = Boolean(intMap) || isCutoutMode;
     let prunedCount = 0;
 
+    const isNeckGuardedLayer = surf.layerId === "torso_base" || surf.layerId === "neck_collar";
+
     // Pass 1: Disconnected visible shards floating in transparent void (where internal texture is empty)
     if (canCutTransparent) {
       for (let my = 0; my < h; my++) {
@@ -1397,8 +1445,9 @@ export class DestructionController {
           const idx = row + mx;
           const extOpaque = sampleAlpha(extMap, lx, ly) >= 34;
           const intOpaque = !isCutoutMode && intMap ? sampleAlpha(intMap, lx, ly) >= 28 : false;
-          intBuf[idx] = intOpaque ? 1 : 0;
-          visBuf[idx] = extOpaque && (data[idx * 4] < 120 || intOpaque) ? 1 : 0;
+          const protectedNeck = isNeckGuardedLayer && this._isProtectedNeckSocket(surf.layerId, lx, ly, intMap);
+          intBuf[idx] = intOpaque || protectedNeck ? 1 : 0;
+          visBuf[idx] = extOpaque && (data[idx * 4] < 120 || intOpaque || protectedNeck) ? 1 : 0;
         }
       }
 

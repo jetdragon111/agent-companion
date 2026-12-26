@@ -2263,7 +2263,7 @@ function runSuite9PhysicalDestruction(manifest) {
     const pelvisOneLeg = eng.layerMap.get("pelvis_base").pose;
     assert(pelvisOneLeg.rot < -0.04 && pelvisOneLeg.ty > 15 && pelvisOneLeg.ty < 90, `[Suite 9] 1-leg severance should gently tilt & dip pelvis (rot=${pelvisOneLeg.rot.toFixed(3)}, ty=${pelvisOneLeg.ty.toFixed(1)})`);
     const legCables = dmg.getDanglingCables().filter((c) => c.partId === "leg_right");
-    assert(legCables.length === 2, `[Suite 9] Severed leg_right must spawn 2 dangling hose/wire bundles, got ${legCables.length}`);
+    assert(legCables.length === 3, `[Suite 9] Severed leg_right must spawn 3 dangling hose/wire bundles, got ${legCables.length}`);
     for (const c of legCables) {
       assert(Number.isFinite(c.a0) && Number.isFinite(c.a1) && Number.isFinite(c.a2) && Math.abs(c.a0) <= 0.80, "[Suite 9] Dangling cable FK angles must stay finite and bounded");
     }
@@ -2394,7 +2394,17 @@ function runSuite9PhysicalDestruction(manifest) {
       "[Suite 9] Severed head must tumble as one composite multi-layer debris unit"
     );
     const neckCables = dmg.getDanglingCables().filter((c) => c.partId === "head_base");
-    assert(neckCables.length >= 5 && neckCables.every((c) => c.parentId === "neck_collar"), `[Suite 9] Severed head must spawn rich dangling cables (>=5) on neck_collar, got ${neckCables.length}`);
+    assert(neckCables.length === 5 && neckCables.every((c) => c.parentId === "neck_collar"), `[Suite 9] Severed head must spawn 5 balanced dangling cables on neck_collar, got ${neckCables.length}`);
+
+    // 9c2) Built-in neck bore (torso_base y < 456) and upper neck_collar rim must NEVER breach into transparent background holes
+    for (let h = 0; h < 6; h++) {
+      dmg.applyImpact({ layerId: "torso_base", zone: "neck", x: 940, y: 340, fracX: 0.56, fracY: 0.06 }, rig, { tool: "railgun" });
+      dmg.applyImpact({ layerId: "neck_collar", zone: "neck", x: 940, y: 310, fracX: 0.58, fracY: 0.22 }, rig, { tool: "railgun" });
+    }
+    assert(
+      dmg._sampleBreachAt("torso_base", 940, 340) < 0.05 && dmg._sampleBreachAt("neck_collar", 940, 310) < 0.05,
+      "[Suite 9] Neck bore and upper collar rim must stay solid (zero transparent background cutout holes)"
+    );
 
     // 9d) Outer shoulder socket curved-root cable placement (anchored in torso_base shoulder sockets, dual-depth z=28 & z=34)
     dmg._severPart("arm_left", 1, rig);
@@ -2434,12 +2444,12 @@ function runSuite9PhysicalDestruction(manifest) {
     const hipLCables = dmg.getDanglingCables().filter((c) => c.partId === "leg_left");
     const hipRCables = dmg.getDanglingCables().filter((c) => c.partId === "leg_right");
     assert(
-      hipLCables.length >= 2 && hipLCables.every((c) => c.ly <= 1385 && c.height <= 235),
-      `[Suite 9] leg_left hip cables must anchor cleanly inside solid hip core (ly<=1385) and stay above knee height (h<=235)`
+      hipLCables.length === 3 && hipLCables.every((c) => c.ly <= 1385 && c.height <= 235),
+      `[Suite 9] leg_left hip cables must spawn 3 bundles anchored cleanly inside solid hip core (ly<=1385) and stay above knee height (h<=235), got ${hipLCables.length}`
     );
     assert(
-      hipRCables.length >= 2 && hipRCables.every((c) => c.ly <= 1385 && c.height <= 235),
-      `[Suite 9] leg_right hip cables must anchor cleanly inside solid hip core (ly<=1385) and stay above knee height (h<=235)`
+      hipRCables.length === 3 && hipRCables.every((c) => c.ly <= 1385 && c.height <= 235),
+      `[Suite 9] leg_right hip cables must spawn 3 bundles anchored cleanly inside solid hip core (ly<=1385) and stay above knee height (h<=235), got ${hipRCables.length}`
     );
     // Strict cable role separation: wires spark (no oil), hoses drip oil (no spark)
     assert(
