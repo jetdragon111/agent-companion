@@ -414,12 +414,37 @@ function applyLocalDeform(
     ];
   }
   if (mode === 4) {
-    // legs_anchor
+    // legs_anchor (matches VERT_SRC: w>=1.5 pelvis_base, 0.5<=w<1.5 single leg, w<0.5 unified legs_base)
     const swayX = deformParams[0];
     const crouchY = deformParams[1];
     const legExtendPx = deformParams[2] || 0;
+    const legMode = deformParams[3] || 0;
+    if (legMode >= 1.5) {
+      const pelvisZone =
+        smoothstep(0.22, 0.44, fy) *
+        smoothstep(0.98, 0.78, fy) *
+        smoothstep(0.24, 0.38, fx) *
+        smoothstep(0.76, 0.62, fx);
+      const backX = softJiggle[0] * 0.80;
+      const backY = Math.min(softJiggle[1], 0.0) * 0.92 + Math.max(softJiggle[1], 0.0) * 0.52;
+      return [
+        px + (backX * pelvisZone + pokeX * pelvisZone) * softW,
+        py + (backY * pelvisZone + pokeY * pelvisZone) * softW,
+      ];
+    }
     const legStretchY =
       legExtendPx * (0.46 * smoothstep(0.32, 0.60, fy) + 0.54 * smoothstep(0.65, 0.86, fy));
+    if (legMode >= 0.5) {
+      const hipW = smoothstep(0.92, 0.24, fy);
+      const thighZone = smoothstep(0.14, 0.30, fy) * smoothstep(0.62, 0.46, fy);
+      const legSoftX = softJiggle[2] * thighZone * softW;
+      const legSoftY = softJiggle[3] * thighZone * softW;
+      const pokeGate = smoothstep(0.64, 0.46, fy) * smoothstep(0.08, 0.22, fy);
+      return [
+        px + swayX * hipW + legSoftX + pokeX * pokeGate,
+        py + crouchY * hipW + legStretchY + legSoftY + pokeY * pokeGate,
+      ];
+    }
     const hipW = smoothstep(0.92, 0.36, fy);
     const centerGroinCol =
       smoothstep(0.30, 0.41, fx) * smoothstep(0.70, 0.59, fx) * smoothstep(0.48, 0.36, fy);
@@ -722,13 +747,14 @@ function runSuite1A(manifest, meshes, canvasSize) {
   const states = Object.keys(manifest.states);
   const physVals = [1.0, 1.5];
   const gazes = [-1, 0, 1];
+  const hasSplitLegs = manifest.layers.some((l) => l.id === "pelvis_base");
   const pokeTargets = [
     ["torso_base", "chest", "muscle", 0.38, 0.35],
     ["torso_base", "chest", "muscle", 0.62, 0.35],
     ["torso_base", "abs", "muscle", 0.50, 0.58],
     ["torso_base", "pelvis", "muscle", 0.50, 0.85],
-    ["legs_base", "pelvis", "muscle", 0.50, 0.25],
-    ["legs_base", "thighs", "muscle", 0.35, 0.42],
+    [hasSplitLegs ? "pelvis_base" : "legs_base", "pelvis", "muscle", 0.50, 0.55],
+    [hasSplitLegs ? "leg_right" : "legs_base", "thighs", "muscle", 0.45, 0.36],
     ["arm_left", "arm_left", "muscle", 0.50, 0.35],
     ["arm_right", "arm_right", "muscle", 0.50, 0.35],
     ["neck_collar", "neck", "muscle", 0.50, 0.45],
@@ -871,6 +897,59 @@ function runSuite1B(meshes, canvasSize) {
                 softJiggleAux: [sj, -sj, 0, 0],
                 pelvisSoft: [0, 0],
                 softImpulse: [imp, -imp, 0.35, 0.42],
+              });
+            }
+          }
+        }
+      }
+      return out;
+    },
+    pelvis_base: () => {
+      const out = [];
+      for (const sj of [-16, 16]) {
+        for (const imp of [-15, 15]) {
+          out.push({
+            deformParams: [0, 0, 0, 2.0],
+            softJiggle: [sj, -sj, 0, 0],
+            softJiggleAux: [0, 0, 0, 0],
+            pelvisSoft: [0, 0],
+            softImpulse: [imp, -imp, 0.5, 0.6],
+          });
+        }
+      }
+      return out;
+    },
+    leg_left: () => {
+      const out = [];
+      for (const sway of [-24, 24]) {
+        for (const crouch of [-12, 34]) {
+          for (const sj of [-16, 16]) {
+            for (const imp of [-15, 15]) {
+              out.push({
+                deformParams: [sway, crouch, 0, 1.0],
+                softJiggle: [0, 0, sj, -sj],
+                softJiggleAux: [0, 0, 0, 0],
+                pelvisSoft: [0, 0],
+                softImpulse: [imp, -imp, 0.45, 0.38],
+              });
+            }
+          }
+        }
+      }
+      return out;
+    },
+    leg_right: () => {
+      const out = [];
+      for (const sway of [-24, 24]) {
+        for (const crouch of [-12, 34]) {
+          for (const sj of [-16, 16]) {
+            for (const imp of [-15, 15]) {
+              out.push({
+                deformParams: [sway, crouch, 0, 1.0],
+                softJiggle: [0, 0, sj, -sj],
+                softJiggleAux: [0, 0, 0, 0],
+                pelvisSoft: [0, 0],
+                softImpulse: [imp, -imp, 0.45, 0.38],
               });
             }
           }
@@ -1022,11 +1101,13 @@ function runSuite2Seams(manifest) {
   const ch = manifest.canvas.height;
   const torsoDef = manifest.layers.find((l) => l.id === "torso_base");
   const legsDef = manifest.layers.find((l) => l.id === "legs_base");
+  const legLeftDef = manifest.layers.find((l) => l.id === "leg_left");
   const torsoLayer = {
     def: torsoDef,
     pivotPx: [torsoDef.pivot[0] * cw, torsoDef.pivot[1] * ch],
   };
-  const legsPivot = [legsDef.pivot[0] * cw, legsDef.pivot[1] * ch];
+  const refLegDef = legsDef || legLeftDef;
+  const legsPivot = [refLegDef.pivot[0] * cw, refLegDef.pivot[1] * ch];
   const sockets = manifest.rigConfig.sockets;
   let maxErr = 0;
 
@@ -1065,13 +1146,15 @@ function runSuite2Seams(manifest) {
     }
   }
 
-  // Verify legs_anchor upper pelvic border (frac.y <= 0.36) matches torso_base (hipSwayPx, crouchPx) 100%
-  const lbb = legsDef.bbox;
+  // Verify legs_anchor upper hip border matches pelvis/torso (hipSwayPx, crouchPx) 100%
+  const lbb = refLegDef.bbox;
   const ly0 = Math.max(0, lbb[1] - MESH_PAD);
   const ly1 = Math.min(ch, lbb[3] + MESH_PAD);
+  const legModeFlag = legsDef ? 0.0 : 1.0;
+  const topFracs = legsDef ? [0.0, 0.18, 0.36] : [0.0, 0.12, 0.24];
   for (const sway of [-18, 0, 18]) {
     for (const crouch of [-10, 0, 16]) {
-      for (const fy of [0.0, 0.18, 0.36]) {
+      for (const fy of topFracs) {
         const py = ly0 + (ly1 - ly0) * fy;
         const [gx, gy] = applyLocalDeform(
           4,
@@ -1082,7 +1165,7 @@ function runSuite2Seams(manifest) {
           0.0,
           legsPivot,
           [cw, ch],
-          [sway, crouch, 0, 0],
+          [sway, crouch, 0, legModeFlag],
           [0, 0, 0, 0],
           [0, 0, 0, 0],
           [0, 0],
@@ -1164,7 +1247,8 @@ function runSuite4StaggeredTiming(manifest) {
 
   const base = makeRig();
   const poked = makeRig();
-  const pelvisHit = makeHit(manifest, "legs_base", "pelvis", "muscle", 0.5, 0.25);
+  const pelvisLayerId = manifest.layers.some((l) => l.id === "pelvis_base") ? "pelvis_base" : "legs_base";
+  const pelvisHit = makeHit(manifest, pelvisLayerId, "pelvis", "muscle", 0.5, 0.45);
   poked.handlePoke(pelvisHit, 0, 12);
 
   // Frame 1 (16.7 ms): gaze lead active, brow/lid & jaw reaction delta === 0
@@ -1340,7 +1424,8 @@ function runSuite6PhaseB(manifest) {
 
   const eThigh = createMockEngine(manifest);
   const rThigh = new MechaSharkRig(eThigh, manifest, { seed: 12 });
-  const rightThighHit = makeHit(manifest, "legs_base", "thighs", "muscle", 0.30, 0.42); // normX < 0.5 -> char Right
+  const rightLegId = manifest.layers.some((l) => l.id === "leg_right") ? "leg_right" : "legs_base";
+  const rightThighHit = makeHit(manifest, rightLegId, "thighs", "muscle", 0.35, 0.38); // normX < 0.5 -> char Right
   rThigh.handlePoke(rightThighHit, 0, 18);
   rThigh.update(1 / 60, 1 / 60);
   rThigh.update(1 / 60, 1 / 60);
@@ -1432,9 +1517,10 @@ function runSuite6PhaseB(manifest) {
     rAudBase.update(1 / 60, 1 / 60);
     rAudMusic.update(1 / 60, 1 / 60);
     rAudSpeech.update(1 / 60, 1 / 60);
+    const audRootId = eAudMusic.layerMap.has("pelvis_base") ? "pelvis_base" : "torso_base";
     const td = Math.hypot(
-      eAudMusic.layerMap.get("torso_base").pose.tx - eAudBase.layerMap.get("torso_base").pose.tx,
-      eAudMusic.layerMap.get("torso_base").pose.ty - eAudBase.layerMap.get("torso_base").pose.ty
+      eAudMusic.layerMap.get(audRootId).pose.tx - eAudBase.layerMap.get(audRootId).pose.tx,
+      eAudMusic.layerMap.get(audRootId).pose.ty - eAudBase.layerMap.get(audRootId).pose.ty
     );
     const tailMusicPose = eAudMusic.layerMap.get("tail_back").pose;
     const tailBasePose = eAudBase.layerMap.get("tail_back").pose;
@@ -1460,9 +1546,10 @@ function runSuite6PhaseB(manifest) {
   assert(audHeadDy < 0.01, `[Suite 6] Head should not drop independently on bass: headDy=${audHeadDy.toFixed(4)}`);
   assert(audJawDiff === 0, `[Suite 6] Rhythm-only audio must not move jaw: jawDiff=${audJawDiff}`);
 
+  const audSpeechRootId = eAudSpeech.layerMap.has("pelvis_base") ? "pelvis_base" : "torso_base";
   const speechTorsoDiff = Math.hypot(
-    eAudSpeech.layerMap.get("torso_base").pose.tx - eAudBase.layerMap.get("torso_base").pose.tx,
-    eAudSpeech.layerMap.get("torso_base").pose.ty - eAudBase.layerMap.get("torso_base").pose.ty
+    eAudSpeech.layerMap.get(audSpeechRootId).pose.tx - eAudBase.layerMap.get(audSpeechRootId).pose.tx,
+    eAudSpeech.layerMap.get(audSpeechRootId).pose.ty - eAudBase.layerMap.get(audSpeechRootId).pose.ty
   );
   const speechTailDiff = Math.abs(
     eAudSpeech.layerMap.get("tail_back").pose.rot - eAudBase.layerMap.get("tail_back").pose.rot
@@ -1499,9 +1586,21 @@ function runSuite7QaMatrix(manifest, meshes, canvasSize) {
           inverted += q.inverted;
           if (q.minRatio < minRatio) minRatio = q.minRatio;
         }
-        const legsP = engine.layerMap.get("legs_base").pose.deformParams;
-        const torsoP = engine.layerMap.get("torso_base").pose;
-        const hipErr = Math.hypot(torsoP.tx - legsP[0], torsoP.ty - legsP[1]);
+        const pelvisL = engine.layerMap.get("pelvis_base");
+        let hipErr = 0;
+        if (pelvisL) {
+          const legLP = engine.layerMap.get("leg_left").pose.deformParams;
+          const legRP = engine.layerMap.get("leg_right").pose.deformParams;
+          const pp = pelvisL.pose;
+          hipErr = Math.max(
+            Math.hypot(pp.tx - legLP[0], pp.ty - legLP[1]),
+            Math.hypot(pp.tx - legRP[0], pp.ty - legRP[1])
+          );
+        } else {
+          const legsP = engine.layerMap.get("legs_base").pose.deformParams;
+          const torsoP = engine.layerMap.get("torso_base").pose;
+          hipErr = Math.hypot(torsoP.tx - legsP[0], torsoP.ty - legsP[1]);
+        }
         if (hipErr > maxHipSeamErr) maxHipSeamErr = hipErr;
 
         cells.push({
@@ -2051,7 +2150,68 @@ function runSuite9PhysicalDestruction(manifest) {
     eng.manifest.rigConfig.destruction = savedDestr;
   }
 
-  return { checks: 51 };
+  // 8) Asset-Dependent Destruction Upgrades: 10 clean per-part internals, L/R leg severance + balance/floor slump, 3-segment FK dangling wires/hoses
+  {
+    const baseInternalIds = manifest.layers.filter((l) => l.internalFile).map((l) => l.id);
+    for (const reqId of ["torso_base", "head_base", "jaw_lower", "neck_collar", "arm_left", "arm_right", "pelvis_base", "leg_left", "leg_right", "tail_back"]) {
+      assert(baseInternalIds.includes(reqId), `[Suite 9] Missing clean per-part internalFile on ${reqId}`);
+    }
+    const dAssets = manifest.rigConfig?.destruction?.danglingAssets || {};
+    for (const aid of ["wires_1", "wires_2", "hose_1", "hose_2", "strand_1"]) {
+      assert(dAssets[aid]?.file, `[Suite 9] Missing danglingAssets.${aid} in manifest`);
+    }
+
+    const { eng, rig, dmg } = createDestructionHarness();
+    dmg.setAutoGuard(false);
+
+    // 8a) Sever leg_right independently -> hides leg_right, keeps leg_left intact, tilts pelvis gently toward missing leg, spawns dangling hose/wires
+    dmg.setTool("laser");
+    for (let step = 0; step < 26 && !dmg.debris.isSevered("leg_right"); step++) {
+      dmg.applyDragTool({ layerId: "leg_right", zone: "legs", x: 560 + (step % 3) * 18, y: 1520 + (step % 2) * 18, fracX: 0.5, fracY: 0.35 }, rig);
+      rig.update(1 / 60, 1 / 60);
+    }
+    dmg.endDragTool();
+    for (let f = 0; f < 45; f++) rig.update(1 / 60, 1 / 60);
+    assert(dmg.debris.isSevered("leg_right") && dmg.faults.legRSevered && !dmg.faults.legLSevered, "[Suite 9] Independent leg_right severance failed");
+    assert(eng.layerMap.get("leg_right").pose.opacity === 0 && eng.layerMap.get("leg_left").pose.opacity === 1, "[Suite 9] Severed leg_right must hide while leg_left stays visible");
+    const pelvisOneLeg = eng.layerMap.get("pelvis_base").pose;
+    assert(pelvisOneLeg.rot < -0.04 && pelvisOneLeg.ty > 15 && pelvisOneLeg.ty < 90, `[Suite 9] 1-leg severance should gently tilt & dip pelvis (rot=${pelvisOneLeg.rot.toFixed(3)}, ty=${pelvisOneLeg.ty.toFixed(1)})`);
+    const legCables = dmg.getDanglingCables().filter((c) => c.partId === "leg_right");
+    assert(legCables.length === 2, `[Suite 9] Severed leg_right must spawn 2 dangling hose/wire bundles, got ${legCables.length}`);
+    for (const c of legCables) {
+      assert(Number.isFinite(c.a0) && Number.isFinite(c.a1) && Number.isFinite(c.a2) && Math.abs(c.a0) <= 0.80, "[Suite 9] Dangling cable FK angles must stay finite and bounded");
+    }
+
+    // 8b) Sever leg_left too -> gravity floor slump drop onto bottom baseline (~620px)
+    for (let step = 0; step < 26 && !dmg.debris.isSevered("leg_left"); step++) {
+      dmg.applyDragTool({ layerId: "leg_left", zone: "legs", x: 1180 + (step % 3) * 18, y: 1520 + (step % 2) * 18, fracX: 0.5, fracY: 0.35 }, rig);
+      rig.update(1 / 60, 1 / 60);
+    }
+    dmg.endDragTool();
+    for (let f = 0; f < 90; f++) rig.update(1 / 60, 1 / 60);
+    assert(dmg.debris.isSevered("leg_left") && dmg.faults.legLSevered, "[Suite 9] Second leg (leg_left) severance failed");
+    assert(eng.layerMap.get("leg_left").pose.opacity === 0, "[Suite 9] Both severed legs must have opacity=0");
+    const pelvisTwoLegs = eng.layerMap.get("pelvis_base").pose;
+    assert(pelvisTwoLegs.ty > 560, `[Suite 9] 2-leg severance must slump pelvis to floor height (>560px), got ty=${pelvisTwoLegs.ty.toFixed(1)}`);
+
+    // 8c) Jaw gets 1 slender strand; dorsal_fin gets 0 dangling cables
+    dmg._severPart("jaw_lower", 1, rig);
+    dmg._severPart("dorsal_fin", 1, rig);
+    rig.update(1 / 60, 1 / 60);
+    const jawCables = dmg.getDanglingCables().filter((c) => c.partId === "jaw_lower");
+    const finCables = dmg.getDanglingCables().filter((c) => c.partId === "dorsal_fin");
+    assert(jawCables.length === 1 && jawCables[0].assetId === "strand_1", "[Suite 9] Severed jaw_lower must spawn 1 slender strand_1");
+    assert(finCables.length === 0, "[Suite 9] Severed dorsal_fin must spawn 0 dangling cables");
+
+    // 8d) 1-click Repair clears all dangling cables, restores both legs & brings pelvis smoothly back to standing
+    dmg.repairAll(false);
+    for (let f = 0; f < 90; f++) rig.update(1 / 60, 1 / 60);
+    assert(dmg.getDanglingCables().length === 0, "[Suite 9] Repair must clear all dangling cables");
+    assert(eng.layerMap.get("leg_left").pose.opacity === 1 && eng.layerMap.get("leg_right").pose.opacity === 1, "[Suite 9] Repair must restore both legs");
+    assert(Math.abs(eng.layerMap.get("pelvis_base").pose.ty) < 12, `[Suite 9] Repair must restore pelvis to standing height, got ty=${eng.layerMap.get("pelvis_base").pose.ty.toFixed(1)}`);
+  }
+
+  return { checks: 64 };
 }
 
 function main() {

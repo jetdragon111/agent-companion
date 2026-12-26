@@ -25,6 +25,14 @@
       "neck": [
         876,
         480
+      ],
+      "hipLeft": [
+        1140,
+        1472
+      ],
+      "hipRight": [
+        612,
+        1472
       ]
     },
     "eyelidSlidePx": -32.0,
@@ -89,7 +97,13 @@
       ],
       "threshold": 0.44,
       "bounds": {
-        "legs_base": {
+        "pelvis_base": {
+          "maxNormY": 0.765
+        },
+        "leg_left": {
+          "maxNormY": 0.765
+        },
+        "leg_right": {
           "maxNormY": 0.765
         },
         "arm_left": {
@@ -255,6 +269,33 @@
       ]
     },
     "destruction": {
+      "danglingAssets": {
+        "wires_1": {
+          "file": "layers/loose_wires_a.png",
+          "width": 162,
+          "height": 320
+        },
+        "wires_2": {
+          "file": "layers/loose_wires_b.png",
+          "width": 110,
+          "height": 320
+        },
+        "hose_1": {
+          "file": "layers/loose_hose_a.png",
+          "width": 174,
+          "height": 320
+        },
+        "hose_2": {
+          "file": "layers/loose_hose_b.png",
+          "width": 100,
+          "height": 320
+        },
+        "strand_1": {
+          "file": "layers/loose_strand_a.png",
+          "width": 52,
+          "height": 240
+        }
+      },
       "components": {
         "optic_l": [939, 231, 995, 287],
         "optic_r": [760, 232, 814, 282],
@@ -576,7 +617,7 @@
       "id": "tail_back",
       "file": "layers/tail_back.png",
       "internalFile": "layers/tail_back_internal.png",
-      "parent": "legs_base",
+      "parent": "pelvis_base",
       "z": 10,
       "pivot": [
         0.5,
@@ -600,24 +641,70 @@
       }
     },
     {
-      "id": "legs_base",
-      "file": "layers/legs_base.png",
-      "internalFile": "layers/legs_base_internal.png",
+      "id": "pelvis_base",
+      "file": "layers/pelvis_base.png",
+      "internalFile": "layers/pelvis_base_internal.png",
+      "parent": null,
+      "z": 18,
+      "pivot": [
+        0.5,
+        0.6164
+      ],
+      "bbox": [
+        480,
+        1063,
+        1272,
+        1581
+      ],
+      "mesh": {
+        "cols": 6,
+        "rows": 6,
+        "mode": "legs_anchor",
+        "softMuscle": true
+      }
+    },
+    {
+      "id": "leg_left",
+      "file": "layers/leg_left.png",
+      "internalFile": "layers/leg_left_internal.png",
       "parent": null,
       "z": 20,
       "pivot": [
-        0.5,
-        0.9803
+        0.6478,
+        0.6271
       ],
       "bbox": [
-        296,
-        1063,
-        1456,
-        2314
+        902,
+        1185,
+        1457,
+        2315
       ],
       "mesh": {
-        "cols": 8,
-        "rows": 12,
+        "cols": 6,
+        "rows": 10,
+        "mode": "legs_anchor",
+        "softMuscle": true
+      }
+    },
+    {
+      "id": "leg_right",
+      "file": "layers/leg_right.png",
+      "internalFile": "layers/leg_right_internal.png",
+      "parent": null,
+      "z": 21,
+      "pivot": [
+        0.3522,
+        0.6271
+      ],
+      "bbox": [
+        295,
+        1187,
+        852,
+        2313
+      ],
+      "mesh": {
+        "cols": 6,
+        "rows": 10,
         "mode": "legs_anchor",
         "softMuscle": true
       }
@@ -626,7 +713,7 @@
       "id": "torso_base",
       "file": "layers/torso_base.png",
       "internalFile": "layers/torso_base_internal.png",
-      "parent": "legs_base",
+      "parent": "pelvis_base",
       "z": 30,
       "pivot": [
         0.5,

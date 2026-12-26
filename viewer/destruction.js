@@ -37,6 +37,7 @@ import {
   SEVERABLE_PART_IDS,
   SeveredDebrisManager,
   OrdnanceManager,
+  DanglingCableManager,
 } from "./destruction-physics.js";
 
 export {
@@ -57,6 +58,7 @@ export {
   SEVERABLE_PART_IDS,
   SeveredDebrisManager,
   OrdnanceManager,
+  DanglingCableManager,
 };
 
 const DESTRUCTIBLE_LAYERS = new Set([
@@ -68,6 +70,9 @@ const DESTRUCTIBLE_LAYERS = new Set([
   "neck_collar",
   "arm_left",
   "arm_right",
+  "pelvis_base",
+  "leg_left",
+  "leg_right",
   "legs_base",
   "tail_back",
   "dorsal_fin",
@@ -271,9 +276,10 @@ export class DestructionController {
     this.components = this._createFreshComponents();
     // Per-part MDS-style status effect engine (`short_circuit`, `fire`, `oil_leak`)
     this.status = new PartStatusManager(this);
-    // Phase D4: 2D severed limb debris + ballistic attached ordnance (sticky bombs)
+    // Phase D4+: 2D severed limb debris, ballistic attached ordnance & 3-segment FK dangling cables
     this.debris = new SeveredDebrisManager();
     this.ordnance = new OrdnanceManager();
+    this.dangling = new DanglingCableManager();
     this._severIntegrity = this._createFreshSeverIntegrity();
     this.selfAid = this._createFreshSelfAid();
     // Cascading mechanical faults read by rig.js & index.html
@@ -391,6 +397,8 @@ export class DestructionController {
     return {
       arm_left: 1.0,
       arm_right: 1.0,
+      leg_left: 1.0,
+      leg_right: 1.0,
       tail_back: 1.0,
       dorsal_fin: 1.0,
       jaw_lower: 1.0,
@@ -430,6 +438,8 @@ export class DestructionController {
       armRDisabled: false,
       armLSevered: false,
       armRSevered: false,
+      legLSevered: false,
+      legRSevered: false,
       armLDamageFactor: 0, // 0..1 degrades servo speed & adds tremor before full disable
       armRDamageFactor: 0,
       overheatBoost: 0,
@@ -442,6 +452,8 @@ export class DestructionController {
       severedParts: {
         arm_left: false,
         arm_right: false,
+        leg_left: false,
+        leg_right: false,
         tail_back: false,
         dorsal_fin: false,
         jaw_lower: false,
@@ -588,6 +600,7 @@ export class DestructionController {
     this.status.clear();
     this.debris.clear();
     this.ordnance.clear();
+    this.dangling.clear();
     this._severIntegrity = this._createFreshSeverIntegrity();
     this.selfAid = this._createFreshSelfAid();
     this.faults = this._createFreshFaults();
@@ -725,6 +738,10 @@ export class DestructionController {
     return this.enabled ? this.ordnance.getVisuals() : null;
   }
 
+  getDanglingCables() {
+    return this.enabled ? this.dangling.getRenderList() : null;
+  }
+
   hasWorkingVision() {
     if (this.faults.coreOffline) return false;
     return !this.faults.opticLBroken || !this.faults.opticRBroken;
@@ -791,6 +808,7 @@ export class DestructionController {
     this.status.clear();
     this.debris.clear();
     this.ordnance.clear();
+    this.dangling.clear();
     this._severIntegrity = this._createFreshSeverIntegrity();
     this.selfAid = this._createFreshSelfAid();
     this.faults = this._createFreshFaults();
@@ -1194,7 +1212,9 @@ export class DestructionController {
     }
     if (layerId === "arm_left") return "arm_left";
     if (layerId === "arm_right") return "arm_right";
-    if (layerId === "legs_base") return "legs";
+    if (layerId === "legs_base" || layerId === "pelvis_base" || layerId === "leg_left" || layerId === "leg_right") {
+      return "legs";
+    }
     if (layerId === "tail_back") return "tail";
     if (layerId === "wing_left") return "wing_left";
     if (layerId === "wing_right") return "wing_right";
@@ -1727,7 +1747,12 @@ export class DestructionController {
       surf.breachCount++;
       this.faults.totalBreaches++;
       const isHydraulicLimb =
-        target.layerId === "arm_left" || target.layerId === "arm_right" || target.layerId === "legs_base";
+        target.layerId === "arm_left" ||
+        target.layerId === "arm_right" ||
+        target.layerId === "leg_left" ||
+        target.layerId === "leg_right" ||
+        target.layerId === "pelvis_base" ||
+        target.layerId === "legs_base";
       const defaultKind = isHydraulicLimb ? "hydraulic" : "armor";
       this._registerBreachSite(target.layerId, target.lx, target.ly, defaultKind);
       if (isHydraulicLimb) {
@@ -1771,6 +1796,9 @@ export class DestructionController {
           statusPartId === "jaw_lower" ||
           statusPartId === "arm_left" ||
           statusPartId === "arm_right" ||
+          statusPartId === "pelvis_base" ||
+          statusPartId === "leg_left" ||
+          statusPartId === "leg_right" ||
           statusPartId === "legs_base" ||
           statusPartId === "tail_back"));
     if (isElectronicHit && !this.faults.coreOffline) {
@@ -1906,6 +1934,10 @@ export class DestructionController {
       this.onSfx("dmg_breach", {});
     } else if ((isInternalHit || newlyDisabledArm) && !isDragStep) {
       this.onSfx("dmg_fault", {});
+    }
+
+    if (this.dangling?.hasActive() && !isDragStep) {
+      this.dangling.impulseAll(dirX * (toolDef.damageType === "explosive" ? 3.0 : 1.55));
     }
 
     // 12) Physical recoil & tactile expression in rig.js
@@ -2062,6 +2094,10 @@ export class DestructionController {
       this.components.arm_r_actuator.broken = true;
       this.threat.armRGuard = "none";
       this.threat.armRGuardAmt = 0;
+    } else if (partId === "leg_left") {
+      this.faults.legLSevered = true;
+    } else if (partId === "leg_right") {
+      this.faults.legRSevered = true;
     } else if (partId === "jaw_lower") {
       this.components.jaw_servo.hp = 0;
       this.components.jaw_servo.broken = true;
@@ -2077,32 +2113,40 @@ export class DestructionController {
     this.status.removePartEffects(partId);
     this.ordnance.detachForSeveredPart(partId, dirX);
 
+    // Spawn 3-segment FK dangling wire/hose bundles on major severed joints (+ single strand on jaw)
+    this.dangling.spawnForSeveredPart(partId, this.engine, dirX);
+
     // Expose seared sparking joint socket on the parent body part!
+    const parentId =
+      cfg.parentId === "pelvis_base" && this.engine?.layerMap && !this.engine.layerMap.has("pelvis_base")
+        ? "legs_base"
+        : cfg.parentId;
     const [sx, sy] = cfg.socketLocal;
-    const parentSurf = this._ensureSurface(cfg.parentId);
+    const parentSurf = this._ensureSurface(parentId);
+    const hasBuiltInSocket = partId === "leg_left" || partId === "leg_right" || partId === "arm_left" || partId === "arm_right";
     if (parentSurf) {
       this._stampSurface(parentSurf, sx, sy, {
-        breachRadiusPx: partId === "dorsal_fin" ? 24 : 44,
-        breachStrength: 1.0,
-        internalRadiusPx: partId === "dorsal_fin" ? 28 : 48,
-        internalDamageDelta: 0.78,
-        crackRadiusPx: 72,
-        crackRays: 5,
-        crackStrength: 0.92,
-        scorchRadiusPx: 82,
-        scorchStrength: 0.88,
-        heatRadiusPx: 54,
-        heatStrength: 0.95,
+        breachRadiusPx: partId === "dorsal_fin" ? 24 : hasBuiltInSocket ? 20 : 44,
+        breachStrength: hasBuiltInSocket ? 0.65 : 1.0,
+        internalRadiusPx: partId === "dorsal_fin" ? 28 : hasBuiltInSocket ? 24 : 48,
+        internalDamageDelta: hasBuiltInSocket ? 0.35 : 0.78,
+        crackRadiusPx: hasBuiltInSocket ? 54 : 72,
+        crackRays: hasBuiltInSocket ? 4 : 5,
+        crackStrength: 0.88,
+        scorchRadiusPx: 76,
+        scorchStrength: 0.84,
+        heatRadiusPx: 50,
+        heatStrength: 0.92,
         heatRing: true,
-        jaggedness: 0.52,
+        jaggedness: 0.48,
         seed: ++this._stampSeq,
       });
     }
-    this._registerBreachSite(cfg.parentId, sx, sy, "socket");
+    this._registerBreachSite(parentId, sx, sy, "socket");
 
     const sockWorld =
       this.engine && typeof this.engine.transformLayerPoint === "function"
-        ? this.engine.transformLayerPoint(cfg.parentId, sx, sy)
+        ? this.engine.transformLayerPoint(parentId, sx, sy)
         : { x: sx, y: sy };
     const vfx = this.engine?.vfx;
     if (vfx) {
@@ -2111,7 +2155,7 @@ export class DestructionController {
           sockWorld.x,
           sockWorld.y,
           cfg.side === "left" ? 1 : cfg.side === "right" ? -1 : dirX,
-          { layerId: cfg.parentId, lx: sx, ly: sy }
+          { layerId: parentId, lx: sx, ly: sy }
         );
       } else if (typeof vfx.spawnDamageImpact === "function") {
         vfx.spawnDamageImpact(sockWorld.x, sockWorld.y, {
@@ -2127,7 +2171,7 @@ export class DestructionController {
     if (rig && typeof rig.handleDamageImpact === "function") {
       rig.handleDamageImpact({
         zone: cfg.zone,
-        layerId: cfg.parentId,
+        layerId: parentId,
         tool: "railgun",
         guarded: false,
         didBreach: true,
@@ -2647,9 +2691,10 @@ export class DestructionController {
       else this._toolSfxCooldowns.set(k, rem - safeDt);
     }
 
-    // Step 2D severed limb debris & ballistic attached ordnance (sticky bombs)
+    // Step 2D severed limb debris, ballistic attached ordnance & 3-segment FK dangling cables
     this.debris.update(safeDt, this.engine);
     this.ordnance.update(safeDt, this, rig);
+    this.dangling.update(safeDt, this.engine);
 
     // Step MDS per-part status effects (`short_circuit`, `fire`, `oil_leak`) independently per part!
     const statusFlags = this.status.update(safeDt);

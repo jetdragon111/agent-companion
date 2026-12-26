@@ -73,7 +73,7 @@ def verify_character(char_id: str | None) -> bool:
     print(f"{'Layer':22s} {'Size':10s} {'KB':7s} {'BBox (x0,y0,x1,y1)':24s} {'Noise':6s} {'ZeroRGB':8s} {'Halo':6s}")
     print("-" * 92)
 
-    def check_rgba_file(tag: str, file_path: str):
+    def check_rgba_file(tag: str, file_path: str, exact_canvas: bool = True):
         nonlocal ok
         if not os.path.exists(file_path):
             print(f"[FAIL] Missing layer: {file_path}")
@@ -82,8 +82,11 @@ def verify_character(char_id: str | None) -> bool:
         with Image.open(file_path) as im:
             kb = os.path.getsize(file_path) / 1024.0
             im_size = im.size
-            if im_size != (expected_w, expected_h) or im.mode != "RGBA":
+            if exact_canvas and (im_size != (expected_w, expected_h) or im.mode != "RGBA"):
                 print(f"[FAIL] {tag}: expected {expected_w}x{expected_h} RGBA, got {im_size} {im.mode}")
+                ok = False
+            elif not exact_canvas and im.mode != "RGBA":
+                print(f"[FAIL] {tag}: expected RGBA, got {im.mode}")
                 ok = False
             rgba = im.convert("RGBA")
 
@@ -142,6 +145,13 @@ def verify_character(char_id: str | None) -> bool:
             rgba = check_rgba_file(f"{layer_id}:{pose_name}_i", os.path.join(char_dir, rel_file))
             if rgba is not None:
                 loaded_pose_internals[(layer_id, pose_name)] = rgba
+
+    dangling_assets = manifest.get("rigConfig", {}).get("destruction", {}).get("danglingAssets") or {}
+    if dangling_assets:
+        print(f"--- Dangling Wire/Hose Assets ({len(dangling_assets)}) ---")
+        for aid, dspec in dangling_assets.items():
+            if dspec and dspec.get("file"):
+                check_rgba_file(f"dangling:{aid}", os.path.join(char_dir, dspec["file"]), exact_canvas=False)
 
     if not ok:
         return False

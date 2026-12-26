@@ -23,6 +23,10 @@ export const SEVERABLE_PARTS = Object.freeze({
     zone: "arm_left",
     requireLowActuator: true,
     integrityScale: 1.0,
+    dangling: Object.freeze([
+      Object.freeze({ assetId: "wires_1", offset: Object.freeze([14, 18]), scale: 0.96, z: 34, flipX: false, oilDrip: false }),
+      Object.freeze({ assetId: "hose_1", offset: Object.freeze([-10, 26]), scale: 0.84, z: 34, flipX: false, oilDrip: true }),
+    ]),
   }),
   arm_right: Object.freeze({
     partId: "arm_right",
@@ -35,11 +39,47 @@ export const SEVERABLE_PARTS = Object.freeze({
     zone: "arm_right",
     requireLowActuator: true,
     integrityScale: 1.0,
+    dangling: Object.freeze([
+      Object.freeze({ assetId: "wires_2", offset: Object.freeze([-14, 18]), scale: 0.96, z: 34, flipX: true, oilDrip: false }),
+      Object.freeze({ assetId: "hose_2", offset: Object.freeze([10, 26]), scale: 0.84, z: 34, flipX: true, oilDrip: true }),
+    ]),
+  }),
+  leg_left: Object.freeze({
+    partId: "leg_left",
+    parentId: "pelvis_base",
+    socketLocal: Object.freeze([1136, 1472]),
+    popVx: 215,
+    popVy: -145,
+    spin: 2.9,
+    side: "left",
+    zone: "legs",
+    requireLowActuator: false,
+    integrityScale: 1.08,
+    dangling: Object.freeze([
+      Object.freeze({ assetId: "hose_1", offset: Object.freeze([-10, 14]), scale: 1.02, z: 22, flipX: false, oilDrip: true }),
+      Object.freeze({ assetId: "wires_2", offset: Object.freeze([18, 6]), scale: 0.82, z: 22, flipX: false, oilDrip: false }),
+    ]),
+  }),
+  leg_right: Object.freeze({
+    partId: "leg_right",
+    parentId: "pelvis_base",
+    socketLocal: Object.freeze([616, 1472]),
+    popVx: -215,
+    popVy: -145,
+    spin: -2.9,
+    side: "right",
+    zone: "legs",
+    requireLowActuator: false,
+    integrityScale: 1.08,
+    dangling: Object.freeze([
+      Object.freeze({ assetId: "hose_2", offset: Object.freeze([10, 14]), scale: 1.02, z: 22, flipX: true, oilDrip: true }),
+      Object.freeze({ assetId: "wires_1", offset: Object.freeze([-18, 6]), scale: 0.82, z: 22, flipX: true, oilDrip: false }),
+    ]),
   }),
   tail_back: Object.freeze({
     partId: "tail_back",
-    parentId: "legs_base",
-    socketLocal: Object.freeze([876, 1495]),
+    parentId: "pelvis_base",
+    socketLocal: Object.freeze([932, 1492]),
     popVx: 330,
     popVy: -150,
     spin: 2.5,
@@ -47,6 +87,9 @@ export const SEVERABLE_PARTS = Object.freeze({
     zone: "tail",
     requireLowActuator: false,
     integrityScale: 0.88,
+    dangling: Object.freeze([
+      Object.freeze({ assetId: "hose_2", offset: Object.freeze([0, 6]), scale: 0.94, z: 12, flipX: false, oilDrip: true }),
+    ]),
   }),
   dorsal_fin: Object.freeze({
     partId: "dorsal_fin",
@@ -59,6 +102,7 @@ export const SEVERABLE_PARTS = Object.freeze({
     zone: "fin",
     requireLowActuator: false,
     integrityScale: 0.65,
+    dangling: Object.freeze([]),
   }),
   jaw_lower: Object.freeze({
     partId: "jaw_lower",
@@ -71,6 +115,9 @@ export const SEVERABLE_PARTS = Object.freeze({
     zone: "head",
     requireLowActuator: false,
     integrityScale: 0.78,
+    dangling: Object.freeze([
+      Object.freeze({ assetId: "strand_1", offset: Object.freeze([22, 8]), scale: 0.54, z: 75, flipX: false, oilDrip: false }),
+    ]),
   }),
 });
 
@@ -448,6 +495,162 @@ export class OrdnanceManager {
         blinkOn,
         state: it.state,
       });
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Severed-Socket Dangling Wire / Hydraulic Hose 3-Segment FK Pendulum Manager
+// ---------------------------------------------------------------------------
+
+export class DanglingCableManager {
+  constructor() {
+    this.items = [];
+    this._time = 0;
+  }
+
+  clear() {
+    this.items.length = 0;
+  }
+
+  hasActive() {
+    return this.items.length > 0;
+  }
+
+  getRenderList() {
+    return this.items;
+  }
+
+  spawnForSeveredPart(partId, engine, dirX = 1) {
+    const cfg = SEVERABLE_PARTS[partId];
+    if (!cfg || !Array.isArray(cfg.dangling) || cfg.dangling.length === 0) return;
+
+    const parentId =
+      cfg.parentId === "pelvis_base" && engine?.layerMap && !engine.layerMap.has("pelvis_base")
+        ? "legs_base"
+        : cfg.parentId;
+    const [sx, sy] = cfg.socketLocal;
+    const dAssets = engine?.manifest?.rigConfig?.destruction?.danglingAssets || {};
+
+    for (let i = 0; i < cfg.dangling.length; i++) {
+      const spec = cfg.dangling[i];
+      const meta = dAssets[spec.assetId];
+      const baseW = Number(meta?.width) || 140;
+      const baseH = Number(meta?.height) || 300;
+      const lx = sx + (spec.offset?.[0] || 0);
+      const ly = sy + (spec.offset?.[1] || 0);
+      const worldPt =
+        engine && typeof engine.transformLayerPoint === "function"
+          ? engine.transformLayerPoint(parentId, lx, ly)
+          : { x: lx, y: ly };
+
+      const sign = cfg.side === "left" ? 1 : cfg.side === "right" ? -1 : (Math.sign(dirX) || 1);
+      const phaseSeed = (this.items.length + 1) * 2.17 + i * 1.43;
+      this.items.push({
+        partId,
+        parentId,
+        assetId: spec.assetId,
+        lx,
+        ly,
+        width: baseW * (spec.scale || 1.0),
+        height: baseH * (spec.scale || 1.0),
+        z: typeof spec.z === "number" ? spec.z : 34,
+        flipX: Boolean(spec.flipX),
+        oilDrip: Boolean(spec.oilDrip),
+        worldX: worldPt.x,
+        worldY: worldPt.y,
+        prevWorldX: worldPt.x,
+        prevWorldY: worldPt.y,
+        prevVx: 0,
+        tipX: worldPt.x,
+        tipY: worldPt.y + baseH * (spec.scale || 1.0) * 0.88,
+        // 3-segment FK gravity pendulum state (mirrors tail_bend a0/a1/a2)
+        a0: clamp(sign * (0.14 + i * 0.08), -0.6, 0.6),
+        v0: sign * (3.2 + i * 1.1),
+        a1: clamp(sign * 0.10, -0.5, 0.5),
+        v1: sign * (2.6 + i * 0.9),
+        a2: 0,
+        v2: sign * 2.2,
+        phase: phaseSeed,
+        sparkAcc: 0.25 + i * 0.2,
+        oilAcc: 0.15,
+      });
+    }
+  }
+
+  impulseAll(dv = 1.0) {
+    const clamped = clamp(Number(dv) || 0, -4.5, 4.5);
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
+      it.v0 = clamp(it.v0 + clamped * 0.72, -6.5, 6.5);
+      it.v1 = clamp(it.v1 + clamped * 0.55, -6.5, 6.5);
+      it.v2 = clamp(it.v2 + clamped * 0.42, -6.5, 6.5);
+    }
+  }
+
+  update(dt, engine) {
+    if (this.items.length === 0) return;
+    const safeDt = Math.max(0, Math.min(Number(dt) || 0, 0.05));
+    if (safeDt <= 1e-5) return;
+    this._time += safeDt;
+
+    const vfx = engine?.vfx;
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
+      const worldPt =
+        engine && typeof engine.transformLayerPoint === "function"
+          ? engine.transformLayerPoint(it.parentId, it.lx, it.ly)
+          : { x: it.lx, y: it.ly };
+
+      const vx = (worldPt.x - it.prevWorldX) / safeDt;
+      const ax = clamp((vx - it.prevVx) / safeDt, -2600, 2600);
+      it.prevWorldX = worldPt.x;
+      it.prevWorldY = worldPt.y;
+      it.prevVx = vx;
+      it.worldX = worldPt.x;
+      it.worldY = worldPt.y;
+
+      // Subtle living micro-sway + horizontal parent socket inertia into 3-segment FK gravity pendulum
+      const swayDrive = Math.sin(this._time * 2.3 + it.phase) * 0.028;
+      const accelTorque = -ax * 0.00145;
+
+      // Segment 0 (root out of socket)
+      const acc0 = -24.0 * (it.a0 - swayDrive) - 4.2 * it.v0 + accelTorque;
+      it.v0 = clamp(it.v0 + acc0 * safeDt, -6.5, 6.5);
+      it.a0 = clamp(it.a0 + it.v0 * safeDt, -0.78, 0.78);
+
+      // Segment 1 (mid bend lags segment 0)
+      const acc1 = -19.0 * (it.a1 - it.a0 * 0.25) - 3.6 * it.v1 + accelTorque * 0.75 - it.v0 * 0.85;
+      it.v1 = clamp(it.v1 + acc1 * safeDt, -6.5, 6.5);
+      it.a1 = clamp(it.a1 + it.v1 * safeDt, -0.72, 0.72);
+
+      // Segment 2 (frayed tip whips smoothly)
+      const acc2 = -15.5 * (it.a2 - it.a1 * 0.22) - 3.1 * it.v2 + accelTorque * 0.55 - it.v1 * 0.75;
+      it.v2 = clamp(it.v2 + acc2 * safeDt, -6.5, 6.5);
+      it.a2 = clamp(it.a2 + it.v2 * safeDt, -0.68, 0.68);
+
+      // Approximate world tip position along downward (0, 1) 3-segment FK chain
+      const segL = it.height * 0.30;
+      const th0 = it.a0;
+      const th1 = th0 + it.a1;
+      const th2 = th1 + it.a2;
+      it.tipX = it.worldX - (Math.sin(th0) + Math.sin(th1) + Math.sin(th2)) * segL;
+      it.tipY = it.worldY + (Math.cos(th0) + Math.cos(th1) + Math.cos(th2)) * segL;
+
+      if (vfx && typeof vfx.spawnBreachLeak === "function") {
+        it.sparkAcc += safeDt * 1.15;
+        if (it.sparkAcc >= 1.0) {
+          it.sparkAcc -= 1.0;
+          vfx.spawnBreachLeak(it.tipX, it.tipY, "spark", 0.75);
+        }
+        if (it.oilDrip) {
+          it.oilAcc += safeDt * 1.25;
+          if (it.oilAcc >= 1.0) {
+            it.oilAcc -= 1.0;
+            vfx.spawnBreachLeak(it.tipX, it.tipY, "oil", 0.72);
+          }
+        }
+      }
     }
   }
 }

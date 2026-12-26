@@ -43,11 +43,14 @@ export const PART_ADJACENCY = Object.freeze({
   jaw_lower: Object.freeze(["head_base", "neck_collar"]),
   dorsal_fin: Object.freeze(["head_base"]),
   neck_collar: Object.freeze(["head_base", "jaw_lower", "torso_base"]),
-  torso_base: Object.freeze(["neck_collar", "arm_left", "arm_right", "legs_base"]),
+  torso_base: Object.freeze(["neck_collar", "arm_left", "arm_right", "pelvis_base", "legs_base"]),
   arm_left: Object.freeze(["torso_base"]),
   arm_right: Object.freeze(["torso_base"]),
+  pelvis_base: Object.freeze(["torso_base", "leg_left", "leg_right", "tail_back"]),
+  leg_left: Object.freeze(["pelvis_base"]),
+  leg_right: Object.freeze(["pelvis_base"]),
   legs_base: Object.freeze(["torso_base", "tail_back"]),
-  tail_back: Object.freeze(["legs_base"]),
+  tail_back: Object.freeze(["pelvis_base", "legs_base"]),
 });
 
 export const PART_IGNITION_HEAT_THRESHOLD = 100;
@@ -544,8 +547,9 @@ export class PartStatusManager {
       f.headShorted = true;
     } else if (partId === "jaw_lower") f.jawShorted = true;
     else if (partId === "torso_base" || partId === "neck_collar") f.torsoShorted = true;
-    else if (partId === "legs_base") f.legsShorted = true;
-    else if (partId === "tail_back") f.tailShorted = true;
+    else if (partId === "legs_base" || partId === "pelvis_base" || partId === "leg_left" || partId === "leg_right") {
+      f.legsShorted = true;
+    } else if (partId === "tail_back") f.tailShorted = true;
   }
 
   _markBurningPart(partId) {

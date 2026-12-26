@@ -521,6 +521,16 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
       }
     }
   }
+  const danglingAssets = manifest.rigConfig?.destruction?.danglingAssets || {};
+  for (const dSpec of Object.values(danglingAssets)) {
+    if (!dSpec || typeof dSpec.file !== "string") continue;
+    const name = path.basename(dSpec.file);
+    const key = name.toLowerCase();
+    if (!seenFiles.has(key)) {
+      seenFiles.add(key);
+      stageTargets.push({ name, def: null, poseSpec: null, isVariant: true, isInternal: true, isPose: false });
+    }
+  }
 
   let copiedLayers = 0;
   let fullPixels = 0;
@@ -696,6 +706,15 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
           const dir = path.posix.dirname(relFile.replace(/\\/g, "/"));
           spec.layers[layerId] = dir === "." ? mapped : `${dir}/${mapped}`;
         }
+      }
+    }
+    for (const dSpec of Object.values(manifest.rigConfig?.destruction?.danglingAssets || {})) {
+      if (!dSpec || typeof dSpec.file !== "string") continue;
+      const base = path.basename(dSpec.file).toLowerCase();
+      const mapped = stagedExtByName.get(base);
+      if (mapped) {
+        const dir = path.posix.dirname(dSpec.file.replace(/\\/g, "/"));
+        dSpec.file = dir === "." ? mapped : `${dir}/${mapped}`;
       }
     }
 

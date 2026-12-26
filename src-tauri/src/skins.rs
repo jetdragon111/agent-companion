@@ -10,6 +10,9 @@ const VALID_LAYERS: &[&str] = &[
     "wing_left",
     "wing_right",
     "legs_base",
+    "pelvis_base",
+    "leg_left",
+    "leg_right",
     "torso_base",
     "arm_left",
     "arm_right",
@@ -388,6 +391,9 @@ mod tests {
     fn parses_valid_internal_layer_stems() {
         assert_eq!(parse_internal_stem("torso_base_internal"), Some("torso_base"));
         assert_eq!(parse_internal_stem("legs_base_internal"), Some("legs_base"));
+        assert_eq!(parse_internal_stem("pelvis_base_internal"), Some("pelvis_base"));
+        assert_eq!(parse_internal_stem("leg_left_internal"), Some("leg_left"));
+        assert_eq!(parse_internal_stem("leg_right_internal"), Some("leg_right"));
         assert_eq!(parse_internal_stem("tail_back_internal"), Some("tail_back"));
         assert_eq!(parse_internal_stem("torso_base"), None);
         assert_eq!(parse_internal_stem("unknown_layer_internal"), None);

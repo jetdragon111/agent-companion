@@ -1648,7 +1648,7 @@ class UiaStreamWatcher(threading.Thread):
 
 
 VALID_SKIN_LAYERS = {
-    "tail_back", "wing_left", "wing_right", "legs_base", "torso_base",
+    "tail_back", "wing_left", "wing_right", "legs_base", "pelvis_base", "leg_left", "leg_right", "torso_base",
     "arm_left", "arm_right", "neck_collar", "dorsal_fin", "horns",
     "mouth_inner", "jaw_lower", "eye_sclera_l", "eye_sclera_r",
     "eye_iris_l", "eye_iris_r", "eyelid_l", "eyelid_r", "head_base", "brow_l", "brow_r",

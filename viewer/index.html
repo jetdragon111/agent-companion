@@ -3372,6 +3372,7 @@
 
       function evaluateSeamMarkers() {
         const torsoLayer = engine.layerMap.get("torso_base");
+        const pelvisLayer = engine.layerMap.get("pelvis_base");
         const legsLayer = engine.layerMap.get("legs_base");
         const jawLayer = engine.layerMap.get("jaw_lower");
         const sockets = manifest.rigConfig?.sockets || {};
@@ -3410,7 +3411,9 @@
           },
           {
             id: "hipSeam",
-            parent: engine.transformLayerPoint("legs_base", torsoPiv[0] + lp[0], torsoPiv[1] + lp[1]),
+            parent: pelvisLayer
+              ? engine.transformLayerPoint("pelvis_base", torsoPiv[0], torsoPiv[1])
+              : engine.transformLayerPoint("legs_base", torsoPiv[0] + lp[0], torsoPiv[1] + lp[1]),
             child: engine.transformLayerPoint("torso_base", torsoPiv[0], torsoPiv[1]),
           },
           {

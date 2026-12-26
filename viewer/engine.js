@@ -151,17 +151,37 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
     return basePos + armSoft + poke * bicepZone;
   }
   if (uDeformMode == 4) {
-    // legs_anchor: upper pelvic overlap (frac.y <= 0.36) moves 100% with torso_base for zero hip seam,
-    // smoothly interpolating down to 0 displacement at the grounded clawed feet.
-    // Mask thigh & poke out of the center groin column (owned by torso_base z=30) and damp downward
-    // backing-groin travel so legs_base's duplicate groin NEVER peeks out behind torso_base.
+    // legs_anchor:
+    //   uDeformParams.w < 0.5  -> unified legs_base (Quasar): upper pelvis tracks torso, feet grounded
+    //   0.5 <= w < 1.5         -> independent leg_left / leg_right (Mecha-Shark): upper hip tracks pelvis socket, foot grounded
+    //   w >= 1.5               -> pelvis_base (Mecha-Shark): root moves via worldMat, soft groin bounce only
     float swayX = uDeformParams.x;
     float crouchY = uDeformParams.y;
     float legExtendPx = uDeformParams.z;
+    float legMode = uDeformParams.w;
+
+    if (legMode >= 1.5) {
+      float pelvisZone = smoothstep(0.22, 0.44, frac.y) * smoothstep(0.98, 0.78, frac.y)
+                       * smoothstep(0.24, 0.38, frac.x) * smoothstep(0.76, 0.62, frac.x);
+      vec2 backingPelvis = vec2(
+        uSoftJiggle.x * 0.80,
+        min(uSoftJiggle.y, 0.0) * 0.92 + max(uSoftJiggle.y, 0.0) * 0.52
+      );
+      return pos + (backingPelvis * pelvisZone + poke * pelvisZone) * softW;
+    }
+
     float legStretchY = legExtendPx * (
       0.46 * smoothstep(0.32, 0.60, frac.y) +
       0.54 * smoothstep(0.65, 0.86, frac.y)
     );
+    if (legMode >= 0.5) {
+      float hipW = smoothstep(0.92, 0.24, frac.y);
+      float thighZone = smoothstep(0.14, 0.30, frac.y) * smoothstep(0.62, 0.46, frac.y);
+      vec2 legSoft = uSoftJiggle.zw * thighZone * softW;
+      float pokeGate = smoothstep(0.64, 0.46, frac.y) * smoothstep(0.08, 0.22, frac.y);
+      return pos + vec2(swayX * hipW, crouchY * hipW + legStretchY) + legSoft + poke * pokeGate;
+    }
+
     float hipW = smoothstep(0.92, 0.36, frac.y);
     float centerGroinCol = smoothstep(0.30, 0.41, frac.x) * smoothstep(0.70, 0.59, frac.x)
                          * smoothstep(0.48, 0.36, frac.y);
@@ -997,6 +1017,8 @@ export class WebGL2RigEngine {
     this._variantReqId = 0;
     this._internalReqId = 0;
     this._torsoLayer = null;
+    this._danglingAssets = new Map();
+    this._danglingStripMesh = null;
     this.destruction = null;
     this.contextLost = false;
     this.onContextRestored = null;
@@ -1458,6 +1480,7 @@ export class WebGL2RigEngine {
   _disposeAllCharacterResources() {
     this._internalReqId++;
     this._disposeBakedTorso();
+    this._disposeDanglingAssets();
     this._torsoLayer = null;
     if (this.destruction && typeof this.destruction.disposeSurfaces === "function") {
       this.destruction.disposeSurfaces();
@@ -1574,13 +1597,86 @@ export class WebGL2RigEngine {
     if (typeof extOverride === "string" && extOverride.length > 0) {
       return extOverride;
     }
+    if (layer.id === "pelvis_base" && !this.layerMap.has("legs_base")) {
+      const legacyLegsInt = variantSpec?.internalLayers?.legs_base;
+      if (typeof legacyLegsInt === "string" && legacyLegsInt.length > 0) {
+        return legacyLegsInt;
+      }
+    }
     return typeof layer.def?.internalFile === "string" && layer.def.internalFile.length > 0
       ? layer.def.internalFile
       : null;
   }
 
+  _disposeDanglingAssets() {
+    const gl = this.gl;
+    for (const asset of this._danglingAssets.values()) {
+      if (asset?.texture) gl.deleteTexture(asset.texture);
+    }
+    this._danglingAssets.clear();
+    if (this._danglingStripMesh) {
+      if (this._danglingStripMesh.vbo) gl.deleteBuffer(this._danglingStripMesh.vbo);
+      if (this._danglingStripMesh.ibo) gl.deleteBuffer(this._danglingStripMesh.ibo);
+      if (this._danglingStripMesh.vao) gl.deleteVertexArray(this._danglingStripMesh.vao);
+      this._danglingStripMesh = null;
+    }
+  }
+
+  _ensureDanglingStripMesh() {
+    if (this._danglingStripMesh) return this._danglingStripMesh;
+    const gl = this.gl;
+    const cols = 4;
+    const rows = 10;
+    const baseW = 160.0;
+    const baseH = 320.0;
+    const verts = [];
+    for (let r = 0; r <= rows; r++) {
+      const fy = r / rows;
+      const py = baseH * fy;
+      for (let c = 0; c <= cols; c++) {
+        const fx = c / cols;
+        const px = (fx - 0.5) * baseW;
+        verts.push(px, py, fx, fy, fx, fy, 0.0);
+      }
+    }
+    const indices = [];
+    const stride = cols + 1;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const i0 = r * stride + c;
+        const i1 = i0 + 1;
+        const i2 = i0 + stride;
+        const i3 = i2 + 1;
+        indices.push(i0, i1, i2, i1, i3, i2);
+      }
+    }
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+    const floatStride = 7 * 4;
+    gl.enableVertexAttribArray(this.attribs.localPos);
+    gl.vertexAttribPointer(this.attribs.localPos, 2, gl.FLOAT, false, floatStride, 0);
+    gl.enableVertexAttribArray(this.attribs.texCoord);
+    gl.vertexAttribPointer(this.attribs.texCoord, 2, gl.FLOAT, false, floatStride, 2 * 4);
+    gl.enableVertexAttribArray(this.attribs.bboxFrac);
+    gl.vertexAttribPointer(this.attribs.bboxFrac, 2, gl.FLOAT, false, floatStride, 4 * 4);
+    if (this.attribs.softWeight >= 0) {
+      gl.enableVertexAttribArray(this.attribs.softWeight);
+      gl.vertexAttribPointer(this.attribs.softWeight, 1, gl.FLOAT, false, floatStride, 6 * 4);
+    }
+    const ibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    this._danglingStripMesh = { vao, vbo, ibo, count: indices.length, baseW, baseH };
+    return this._danglingStripMesh;
+  }
+
   disposeInternalTextures() {
     this._internalReqId++;
+    this._disposeDanglingAssets();
     const gl = this.gl;
     for (const layer of this.layers) {
       if (!layer) continue;
@@ -1744,6 +1840,44 @@ export class WebGL2RigEngine {
           } catch (err) {
             console.warn("[Engine] Optional guard pose '%s:%s' failed to load:", layer.id, poseName, err);
           }
+        }
+      }
+    }
+
+    // Lazy-load compact severed-socket dangling wire/hose textures (< 0.9 MB total RGBA VRAM)
+    const danglingCfg = this.manifest?.rigConfig?.destruction?.danglingAssets;
+    if (danglingCfg && typeof danglingCfg === "object") {
+      this._ensureDanglingStripMesh();
+      for (const [assetId, dSpec] of Object.entries(danglingCfg)) {
+        if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
+        if (!dSpec?.file) continue;
+        if (!forceReload && this._danglingAssets.has(assetId)) continue;
+        const relFile = dSpec.file;
+        const isDirect =
+          relFile.startsWith("/") ||
+          relFile.startsWith("http://") ||
+          relFile.startsWith("https://") ||
+          relFile.startsWith("skin://") ||
+          relFile.startsWith("data:") ||
+          relFile.startsWith("blob:");
+        const url = isDirect ? relFile : this.assetsBaseUrl + relFile;
+        try {
+          const decoded = await this._loadImageSource(url, null);
+          try {
+            if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
+            const tex = this._createTexture(decoded.source, true);
+            const oldAsset = this._danglingAssets.get(assetId);
+            if (oldAsset?.texture) this.gl.deleteTexture(oldAsset.texture);
+            this._danglingAssets.set(assetId, {
+              texture: tex,
+              width: Number(dSpec.width) || decoded.source.width || 160,
+              height: Number(dSpec.height) || decoded.source.height || 320,
+            });
+          } finally {
+            if (decoded.close) decoded.close();
+          }
+        } catch (err) {
+          console.warn("[Engine] Optional dangling asset '%s' failed to load:", assetId, err);
         }
       }
     }
@@ -2371,7 +2505,7 @@ export class WebGL2RigEngine {
       if (typeof bounds.minPxX === "number" && px < bounds.minPxX) return 0.0;
       if (typeof bounds.maxPxX === "number" && px > bounds.maxPxX) return 0.0;
     } else {
-      if (layerId === "legs_base" && ny >= 0.765) return 0.0;
+      if ((layerId === "legs_base" || layerId === "pelvis_base" || layerId === "leg_left" || layerId === "leg_right") && ny >= 0.765) return 0.0;
       if ((layerId === "arm_left" || layerId === "arm_right") && (ny <= 0.285 || ny >= 0.475)) return 0.0;
       if (layerId === "neck_collar" && (px < 730 || px > 1022)) return 0.0;
     }
@@ -2713,6 +2847,10 @@ export class WebGL2RigEngine {
       zone = "tail";
     } else if (hitLayer.id === "torso_base") {
       zone = normY < torsoChestY ? "chest" : normY < torsoAbsY ? "abs" : "pelvis";
+    } else if (hitLayer.id === "pelvis_base") {
+      zone = "pelvis";
+    } else if (hitLayer.id === "leg_left" || hitLayer.id === "leg_right") {
+      zone = normY < legsThighsY ? "thighs" : "feet";
     } else if (hitLayer.id === "legs_base") {
       zone = normY < legsPelvisY ? "pelvis" : normY < legsThighsY ? "thighs" : "feet";
     }
@@ -3002,8 +3140,73 @@ export class WebGL2RigEngine {
     let lastRimInt = -1;
     let lastRimRad = -1;
 
+    const danglingList = this.destruction?.getDanglingCables?.();
+    const hasDangling = Boolean(danglingList && danglingList.length > 0 && this._danglingStripMesh);
+    const drawDanglingRange = (minZ, maxZ) => {
+      if (!hasDangling) return;
+      const strip = this._danglingStripMesh;
+      let drewAny = false;
+      for (let i = 0; i < danglingList.length; i++) {
+        const c = danglingList[i];
+        if (c.z <= minZ || c.z > maxZ) continue;
+        const asset = this._danglingAssets.get(c.assetId);
+        if (!asset?.texture) continue;
+
+        if (!drewAny) {
+          drewAny = true;
+          if (blendMode !== 0) {
+            gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+            blendMode = 0;
+          }
+          if (lastUseMask !== 0) { gl.uniform1i(u.useMask, 0); lastUseMask = 0; }
+          if (lastIsBloom !== 0) { gl.uniform1i(u.isBloom, 0); lastIsBloom = 0; }
+          if (lastBlush !== 0) { gl.uniform1f(u.blush, 0.0); lastBlush = 0; }
+          if (lastSuitPattern !== 0.0) { gl.uniform1f(u.suitPattern, 0.0); lastSuitPattern = 0.0; }
+          if (lastHipFeather !== 0.0) { gl.uniform1f(u.hipSeamFeather, 0.0); lastHipFeather = 0.0; }
+          if (lastRimInt !== 0.0) { gl.uniform1f(u.rimIntensity, 0.0); lastRimInt = 0.0; }
+          if (lastUseDamage !== 0) { gl.uniform1i(u.useDamage, 0); lastUseDamage = 0; }
+          gl.bindVertexArray(strip.vao);
+          gl.uniform2f(u.tailAxis, 0.0, 1.0);
+          gl.uniform1f(u.tailSegLen, 105.0);
+          gl.uniform4f(u.tailBellyBulge, 0.0, 0.5, 0.25, 0.7);
+          gl.uniform2f(u.pivotPx, 0.0, 0.0);
+          gl.uniform1i(u.deformMode, 2);
+          gl.uniform3f(u.tint, 1.0, 1.0, 1.0);
+          gl.uniform1f(u.intensity, 1.0);
+          gl.uniform1f(u.opacity, 1.0);
+        }
+
+        const sx = (c.flipX ? -1.0 : 1.0) * (c.width / strip.baseW);
+        const sy = c.height / strip.baseH;
+        const cMat = mat3LocalPivotInto(0, 0, c.worldX, c.worldY, 0, sx, sy, this._tmpLocalMat);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, asset.texture);
+        gl.uniform2f(u.texelSize, 1.0 / Math.max(1, asset.width), 1.0 / Math.max(1, asset.height));
+        gl.uniformMatrix3fv(u.worldMat, false, cMat);
+        gl.uniform4f(u.deformParams, c.a0, c.a1, c.a2, 0.0);
+        gl.drawElements(gl.TRIANGLES, strip.count, gl.UNSIGNED_SHORT, 0);
+      }
+      if (drewAny) {
+        gl.uniform2f(u.tailAxis, this.tailAxis[0], this.tailAxis[1]);
+        gl.uniform1f(u.tailSegLen, this.tailSegLen);
+        gl.uniform4f(
+          u.tailBellyBulge,
+          this.tailBellyBulge[0],
+          this.tailBellyBulge[1],
+          this.tailBellyBulge[2],
+          this.tailBellyBulge[3]
+        );
+      }
+    };
+
+    let prevLayerZ = -9999;
     const drawOrder = this._renderLayers.length === this.layers.length ? this._renderLayers : this.layers;
     for (const layer of drawOrder) {
+      const layerZ = layer.zOverride !== null && layer.zOverride !== undefined ? layer.zOverride : layer.def.z;
+      if (hasDangling && layerZ > prevLayerZ) {
+        drawDanglingRange(prevLayerZ, layerZ);
+      }
+      prevLayerZ = Math.max(prevLayerZ, layerZ);
       const p = layer.pose;
       if (p.opacity <= 0.004) continue;
 
@@ -3186,6 +3389,10 @@ export class WebGL2RigEngine {
         }
         gl.drawElements(gl.TRIANGLES, layer.mesh.count, gl.UNSIGNED_SHORT, 0);
       }
+    }
+
+    if (hasDangling) {
+      drawDanglingRange(prevLayerZ, 9999);
     }
 
     // Phase D4: Render tumbling severed limb debris using existing GPU layer meshes/textures (0 extra VRAM)

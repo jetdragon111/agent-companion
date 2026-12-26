@@ -244,6 +244,11 @@ export class MechaSharkRig {
     this._smoothArmLiftY = 0;
     this._smoothFinLiftY = 0;
     this._smoothSmileArch = 0;
+    // Independent L/R leg severance balance & gravity floor-slump physics
+    this._slumpY = 0;
+    this._slumpVy = 0;
+    this._slumpX = 0;
+    this._slumpRot = 0;
 
     // Torso finite-difference kinematics for reverse acceleration inertia injection (P2-5)
     this._prevTorsoX = 0;
@@ -275,10 +280,13 @@ export class MechaSharkRig {
     this._audioBeatCooldown = 0;
     this._audioBeatSign = 1;
 
-    // Cached direct layer references (eliminates 21 Map.get() string lookups every frame)
+    // Cached direct layer references (eliminates Map.get() string lookups every frame)
     const initLm = this.engine.layerMap;
     this._layers = {
       legs: initLm?.get("legs_base") || null,
+      pelvis: initLm?.get("pelvis_base") || null,
+      legL: initLm?.get("leg_left") || null,
+      legR: initLm?.get("leg_right") || null,
       tail: initLm?.get("tail_back") || null,
       torso: initLm?.get("torso_base") || null,
       wingL: initLm?.get("wing_left") || null,
@@ -365,7 +373,7 @@ export class MechaSharkRig {
 
     // Per-layer localized elastic poke springs (for pinpoint touch jiggle)
     this.pokeSprings = {};
-    for (const id of ["torso_base", "legs_base", "arm_left", "arm_right", "neck_collar"]) {
+    for (const id of ["torso_base", "legs_base", "pelvis_base", "leg_left", "leg_right", "arm_left", "arm_right", "neck_collar"]) {
       this.pokeSprings[id] = {
         sx: new Spring(125, 7.2, 0.85),
         sy: new Spring(125, 7.2, 0.85),
@@ -963,8 +971,8 @@ export class MechaSharkRig {
       this._impulseThigh(ix * 0.36, iy * (pullingDown ? 0.42 : 0.30));
       this.springs.absSoftX.impulse(ix * 0.20);
       this.springs.absSoftY.impulse(iy * (pullingDown ? 0.22 : 0.32));
-      // Sync pinpoint bounce to torso_base too when hit landed on legs_base groin edge
-      if (layerId === "legs_base" && this.pokeSprings.torso_base) {
+      // Sync pinpoint bounce to torso_base too when hit landed on pelvis/legs groin edge
+      if ((layerId === "legs_base" || layerId === "pelvis_base") && this.pokeSprings.torso_base) {
         const tps = this.pokeSprings.torso_base;
         const tbb = this.engine.layerMap.get("torso_base")?.def?.bbox || [370, 259, 1382, 1580];
         const pad = 16;
@@ -2305,8 +2313,98 @@ export class MechaSharkRig {
       this._prevTorsoY = crouchPx;
     }
 
+    const severedMap = dmgFaults?.severedParts || null;
+    const legLSev = Boolean(severedMap?.leg_left);
+    const legRSev = Boolean(severedMap?.leg_right);
+
+    // Independent L/R leg severance balance & gravity floor-slump physics:
+    //   - 0 legs severed: normal grounded stance (smooth recovery on Repair)
+    //   - 1 leg severed: gentle limp tilt (~4.8 deg) toward missing leg + slight weight shift onto intact leg
+    //   - 2 legs severed: gravity drop (~620px) with damped bounce to rest solidly at floor level
+    const targetSlumpY = legLSev && legRSev ? 620.0 : (legLSev || legRSev) ? 30.0 : 0.0;
+    const targetSlumpX = legLSev && legRSev ? 0.0 : legLSev ? -18.0 : legRSev ? 18.0 : 0.0;
+    const targetSlumpRot = legLSev && legRSev ? 0.048 : legLSev ? 0.084 : legRSev ? -0.084 : 0.0;
+    if (legLSev && legRSev) {
+      if (this._slumpY < targetSlumpY) {
+        this._slumpVy += 2650.0 * safeDt;
+        this._slumpY += this._slumpVy * safeDt;
+        if (this._slumpY >= targetSlumpY) {
+          this._slumpY = targetSlumpY;
+          if (this._slumpVy > 220) {
+            this._slumpVy = -this._slumpVy * 0.22;
+            this.springs.recoil.impulse(1.8);
+            this.destruction?.dangling?.impulseAll(2.2);
+          } else {
+            this._slumpVy = 0;
+          }
+        }
+      } else {
+        this._slumpY = lerp(this._slumpY, targetSlumpY, 1 - Math.exp(-12.0 * safeDt));
+        this._slumpVy *= Math.exp(-14.0 * safeDt);
+      }
+    } else {
+      const kSlump = 1 - Math.exp(-8.5 * safeDt);
+      this._slumpY = lerp(this._slumpY, targetSlumpY, kSlump);
+      this._slumpVy = 0;
+    }
+    const kSlumpPose = 1 - Math.exp(-7.5 * safeDt);
+    this._slumpX = lerp(this._slumpX, targetSlumpX, kSlumpPose);
+    this._slumpRot = lerp(this._slumpRot, targetSlumpRot, kSlumpPose);
+    if (Math.abs(this._slumpY) < 0.05 && targetSlumpY === 0) this._slumpY = 0;
+    if (Math.abs(this._slumpX) < 0.05 && targetSlumpX === 0) this._slumpX = 0;
+    if (Math.abs(this._slumpRot) < 0.0004 && targetSlumpRot === 0) this._slumpRot = 0;
+
+    const pelvisLayer = L.pelvis;
+    const legLLayer = L.legL;
+    const legRLayer = L.legR;
     const legsLayer = L.legs;
-    if (legsLayer) {
+    const sockets = this.rigConfig.sockets;
+
+    if (pelvisLayer) {
+      // Split lower-body hierarchy (Mecha-Shark): pelvis_base is root, leg_left/leg_right track hip sockets
+      const px = hipSwayPx + this._slumpX;
+      const py = crouchPx + this._slumpY;
+      const pr = this._slumpRot;
+      const pp = pelvisLayer.pose;
+      pp.tx = px; pp.ty = py; pp.rot = pr;
+      pp.deformParams[0] = 0; pp.deformParams[1] = 0; pp.deformParams[2] = 0; pp.deformParams[3] = 2.0;
+      pp.softJiggle[0] = pelvisSX; pp.softJiggle[1] = pelvisSY; pp.softJiggle[2] = 0; pp.softJiggle[3] = 0;
+      this._writePokeImpulse(pp.softImpulse, "pelvis_base", physStr);
+
+      const pivX = pelvisLayer.pivotPx[0];
+      const pivY = pelvisLayer.pivotPx[1];
+      const cosR = Math.cos(pr);
+      const sinR = Math.sin(pr);
+      const hipSocketDisp = (hx, hy) => {
+        const dx = hx - pivX;
+        const dy = hy - pivY;
+        return [
+          px + (dx * cosR - dy * sinR - dx),
+          py + (dx * sinR + dy * cosR - dy),
+        ];
+      };
+
+      if (legLLayer) {
+        const p = legLLayer.pose;
+        p.opacity = legLSev ? 0.0 : 1.0;
+        const hl = sockets?.hipLeft || [1140, 1472];
+        const [hlDx, hlDy] = hipSocketDisp(hl[0], hl[1]);
+        p.tx = 0; p.ty = 0; p.rot = 0;
+        p.deformParams[0] = hlDx; p.deformParams[1] = hlDy; p.deformParams[2] = this.legExtendPx; p.deformParams[3] = 1.0;
+        p.softJiggle[0] = 0; p.softJiggle[1] = 0; p.softJiggle[2] = thighLSX; p.softJiggle[3] = thighLSY;
+        this._writePokeImpulse(p.softImpulse, "leg_left", physStr);
+      }
+      if (legRLayer) {
+        const p = legRLayer.pose;
+        p.opacity = legRSev ? 0.0 : 1.0;
+        const hr = sockets?.hipRight || [612, 1472];
+        const [hrDx, hrDy] = hipSocketDisp(hr[0], hr[1]);
+        p.tx = 0; p.ty = 0; p.rot = 0;
+        p.deformParams[0] = hrDx; p.deformParams[1] = hrDy; p.deformParams[2] = this.legExtendPx; p.deformParams[3] = 1.0;
+        p.softJiggle[0] = 0; p.softJiggle[1] = 0; p.softJiggle[2] = thighRSX; p.softJiggle[3] = thighRSY;
+        this._writePokeImpulse(p.softImpulse, "leg_right", physStr);
+      }
+    } else if (legsLayer) {
       const p = legsLayer.pose;
       p.tx = 0; p.ty = 0; p.rot = 0;
       p.deformParams[0] = hipSwayPx; p.deformParams[1] = crouchPx; p.deformParams[2] = this.legExtendPx; p.deformParams[3] = 0;
@@ -2316,20 +2414,23 @@ export class MechaSharkRig {
     }
 
     // Tail: root-led hybrid armored arc for base wag & music bob + 3-segment FK touch follow-through
-    const severedMap = dmgFaults?.severedParts || null;
     const tailLayer = L.tail;
     if (tailLayer) {
       const p = tailLayer.pose;
       p.opacity = severedMap?.tail_back ? 0.0 : 1.0;
-      p.tx = hipSwayPx; p.ty = crouchPx; p.rot = tailA0 * 0.85;
+      p.tx = pelvisLayer ? 0 : hipSwayPx;
+      p.ty = pelvisLayer ? 0 : crouchPx;
+      p.rot = tailA0 * 0.85;
       p.deformParams[0] = tailA0; p.deformParams[1] = tailA1; p.deformParams[2] = tailA2; p.deformParams[3] = 0;
     }
 
-    // Torso: welded to legs_base pelvis + chestPuff + independent L/R chest, abs, and groin soft-muscle jiggle
+    // Torso: welded to pelvis_base (or legs_base) + chestPuff + independent L/R chest, abs, and groin soft-muscle jiggle
     const torsoLayer = L.torso;
     if (torsoLayer) {
       const p = torsoLayer.pose;
-      p.tx = hipSwayPx; p.ty = crouchPx; p.rot = 0;
+      p.tx = pelvisLayer ? 0 : hipSwayPx;
+      p.ty = pelvisLayer ? 0 : crouchPx;
+      p.rot = 0;
       p.deformParams[0] = breath; p.deformParams[1] = torsoLean; p.deformParams[2] = chestPuff; p.deformParams[3] = 0;
       p.softJiggle[0] = chestLSX; p.softJiggle[1] = chestLSY; p.softJiggle[2] = absSX; p.softJiggle[3] = absSY;
       p.softJiggleAux[0] = chestRSX; p.softJiggleAux[1] = chestRSY; p.softJiggleAux[2] = 0; p.softJiggleAux[3] = 0;
@@ -2338,7 +2439,6 @@ export class MechaSharkRig {
     }
 
     // Arms: track exact deformed shoulder socket points on torso_base + proud `done` shoulder lift
-    const sockets = this.rigConfig.sockets;
     const shLPt = sockets?.shoulderLeft;
     const shRPt = sockets?.shoulderRight;
     const nkPt = sockets?.neck;
@@ -2779,6 +2879,8 @@ export class MechaSharkRig {
         this.destruction.faults.selfAidAction !== "none" ||
         this.destruction.debris?.hasActiveDebris() ||
         this.destruction.ordnance?.hasActiveOrdnance() ||
+        this.destruction.dangling?.hasActive() ||
+        Math.abs(this._slumpVy) > 5.0 ||
         this.destruction.faults.opticGlitchTimer > 0 ||
         this.destruction.getHitstopActive())
     ) {
