@@ -336,6 +336,23 @@ float muscleToneWeight(vec3 c) {
   return notBright * notSteel;
 }
 
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float valueNoise2(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i);
+  float b = hash21(i + vec2(1.0, 0.0));
+  float c = hash21(i + vec2(0.0, 1.0));
+  float d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
 // Anti-aliased procedural hexagonal tactical-suit micro-mesh in undeformed canvas pixel space
 float hexWeavePattern(vec2 p, float cellPx, float pxFootprint) {
   float aaFade = smoothstep(cellPx * 0.58, cellPx * 0.22, pxFootprint);
@@ -539,10 +556,12 @@ void main() {
 
       vec3 innerRgb = vec3(0.0);
       float innerAlpha = 1.0;
+      float effHeat = heat;
       if (uHasInternalTex == 1) {
-        // 2.5D embedded endoskeleton parallax: internal machinery follows 50% of exterior soft-muscle flex
-        // (stays anchored solidly inside the torso without feeling hollow or overly rubbery).
+        // 2.5D embedded endoskeleton parallax: internal machinery & ALL its damage shading lock 100%
+        // to the exact same 50%-damped intUv / intPos frame (zero sliding or floating marks!).
         vec2 intUv = clamp(vTexCoord + vSoftDisp * 0.50 * uTexelSize, vec2(0.002), vec2(0.998));
+        vec2 intPos = vLocalPos + vSoftDisp * 0.50;
         vec4 iTex = texture(uInternalTex, intUv);
         innerAlpha = iTex.a;
         innerRgb = iTex.rgb;
@@ -551,60 +570,58 @@ void main() {
         float intDmgLoc = smoothstep(0.63, 0.96, intDmgSample.r);
         float intCrackLoc = intDmgSample.g;
         float intScorchLoc = intDmgSample.b;
+        effHeat = mix(heat, intDmgSample.a, innerHole);
 
         if ((intDmgLoc > 0.01 || intCrackLoc > 0.04) && innerAlpha > 0.85) {
           float iBaseLum = dot(innerRgb, vec3(0.299, 0.587, 0.114));
           float iNotInk = smoothstep(0.06, 0.19, iBaseLum);
           if (iNotInk > 0.01) {
-            // 1) Visible 3D crumpled/dented steel relief (outline-safe UV buckle <= 5.2px + strong bevel lighting)
-            vec2 idStep = uTexelSize * 6.5;
+            // 1) Crisp 3D concave dent shading + clean single-sample micro-buckle (<= 2.2px, ZERO double-vision ghosting!)
+            vec2 idStep = uTexelSize * 6.0;
             float rL = texture(uDamageTex, intUv - vec2(idStep.x, 0.0)).r;
             float rR = texture(uDamageTex, intUv + vec2(idStep.x, 0.0)).r;
             float rU = texture(uDamageTex, intUv - vec2(0.0, idStep.y)).r;
             float rD = texture(uDamageTex, intUv + vec2(0.0, idStep.y)).r;
             vec2 iGrad = vec2(rR - rL, rD - rU);
             float iDentW = iNotInk * clamp(intDmgLoc * 1.15, 0.0, 1.0);
-            vec2 iBuckleUv = clamp(iGrad * 11.0 * iDentW, vec2(-5.2), vec2(5.2)) * uTexelSize;
-            vec4 bInner = texture(uInternalTex, clamp(intUv + iBuckleUv, vec2(0.002), vec2(0.998)));
-            if (bInner.a > 0.85) {
-              float bLum = dot(bInner.rgb, vec3(0.299, 0.587, 0.114));
-              innerRgb = mix(innerRgb, bInner.rgb, iDentW * smoothstep(0.06, 0.18, bLum) * 0.86);
+            if (iDentW > 0.08) {
+              vec2 iBuckleUv = clamp(iGrad * 4.8 * iDentW, vec2(-2.2), vec2(2.2)) * uTexelSize;
+              vec4 bInner = texture(uInternalTex, clamp(intUv + iBuckleUv, vec2(0.002), vec2(0.998)));
+              if (bInner.a > 0.88) {
+                float bLum = dot(bInner.rgb, vec3(0.299, 0.587, 0.114));
+                if (bLum > 0.14) {
+                  innerRgb = bInner.rgb;
+                }
+              }
             }
-            float iSlope = clamp(dot(iGrad, vec2(0.7071, 0.7071)) * 6.2, -0.62, 0.62) * iDentW;
-            // High-contrast metallic dent wall: shadowed upper-left recess + crisp bare-steel catchlight opposite lip
+            float iSlope = clamp(dot(iGrad, vec2(0.7071, 0.7071)) * 5.8, -0.56, 0.56) * iDentW;
             innerRgb = clamp(
-              innerRgb * (1.0 + iSlope * 0.78) + max(0.0, iSlope) * vec3(0.18, 0.20, 0.24),
+              innerRgb * (1.0 + iSlope * 0.72) + max(0.0, iSlope) * vec3(0.14, 0.16, 0.20),
               0.0,
               1.0
             );
 
-            // 2) Crisp dark metallic gouges & casing fracture scars with non-stacking bare-steel edge glint
-            // (distinct from intact metal at desktop scale while never turning white or hiding lineart!)
-            float scarGate = smoothstep(0.04, 0.24, intDmgLoc);
-            float scarCore = smoothstep(0.32, 0.72, intCrackLoc) * scarGate * iNotInk;
-            float scarRim = smoothstep(0.12, 0.36, intCrackLoc) * (1.0 - smoothstep(0.36, 0.64, intCrackLoc)) * scarGate * iNotInk;
-            vec3 bareSteel = clamp(innerRgb * 1.24 + vec3(0.07, 0.09, 0.11), 0.0, 0.82);
-            innerRgb = mix(innerRgb, bareSteel, scarRim * 0.44);
-            innerRgb = mix(innerRgb, innerRgb * vec3(0.28, 0.30, 0.34), clamp(scarCore * 0.76, 0.0, 0.74));
+            // 2) Sharp dark recessed impact cracks & metallic gouges (crisp & opaque, never milky/white)
+            float scarGate = smoothstep(0.03, 0.20, intDmgLoc);
+            float scarCore = smoothstep(0.28, 0.68, intCrackLoc) * scarGate * iNotInk;
+            float scarRim = smoothstep(0.12, 0.34, intCrackLoc) * (1.0 - smoothstep(0.34, 0.58, intCrackLoc)) * scarGate * iNotInk;
+            vec3 bareSteel = clamp(innerRgb * 1.20 + vec3(0.05, 0.06, 0.08), 0.0, 0.80);
+            innerRgb = mix(innerRgb, bareSteel, scarRim * 0.28);
+            innerRgb = mix(innerRgb, innerRgb * vec3(0.22, 0.24, 0.28), clamp(scarCore * 0.82, 0.0, 0.80));
 
-            // 3) Organic heat-tempering discoloration (burnt bronze -> cobalt heat-blue ring) + textured oil patina
-            vec2 np = vLocalPos * 0.042;
-            float patinaNoise = sin(np.x * 2.3 + cos(np.y * 1.9) * 2.1) * 0.5 + 0.5;
-            float temperBand = smoothstep(0.08, 0.45, intDmgLoc) * (0.65 + 0.35 * patinaNoise) * iNotInk;
-            vec3 temperCol = mix(vec3(0.86, 0.66, 0.46), vec3(0.56, 0.68, 0.90), smoothstep(0.38, 0.86, intDmgLoc));
-            innerRgb = mix(innerRgb, innerRgb * temperCol, clamp(temperBand * 0.46, 0.0, 0.44));
+            // 3) Organic non-periodic 2-octave value-noise heat-tempering & oil/oxide weathering (locked to intPos!)
+            float n1 = valueNoise2(intPos * 0.022);
+            float n2 = valueNoise2(intPos * 0.064 + vec2(11.7, -5.3));
+            float organicPatina = n1 * 0.65 + n2 * 0.35;
 
-            // 4) Localized crushed-casing micro-pits on heavily beaten spots (intDmg > 0.52) with sheared rim
-            float pitNoise = sin(vLocalPos.x * 0.13 + sin(vLocalPos.y * 0.11) * 2.4) *
-                             cos(vLocalPos.y * 0.14 - cos(vLocalPos.x * 0.09) * 2.1);
-            float pitMask = smoothstep(0.46, 0.66, pitNoise * 0.5 + 0.5) * smoothstep(0.48, 0.88, intDmgLoc) * iNotInk;
-            float pitLip = smoothstep(0.34, 0.48, pitNoise * 0.5 + 0.5) * (1.0 - smoothstep(0.48, 0.62, pitNoise * 0.5 + 0.5)) * smoothstep(0.42, 0.82, intDmgLoc) * iNotInk;
-            innerRgb = mix(innerRgb, clamp(innerRgb * 1.30 + vec3(0.08, 0.10, 0.12), 0.0, 0.85), pitLip * 0.52);
-            innerRgb = mix(innerRgb, vec3(0.07, 0.08, 0.10), pitMask * 0.72);
+            // Burnt-bronze -> tempered steel-blue oxidation halo around damaged steel
+            float temperBand = smoothstep(0.06, 0.44, intDmgLoc) * (0.55 + 0.45 * organicPatina) * iNotInk;
+            vec3 temperCol = mix(vec3(0.84, 0.62, 0.42), vec3(0.56, 0.68, 0.88), smoothstep(0.42, 0.88, intDmgLoc));
+            innerRgb = mix(innerRgb, innerRgb * temperCol, clamp(temperBand * 0.48, 0.0, 0.46));
 
-            // 5) Controlled crevice grime with hard luminance floor (clearly weathered, NEVER pitch-black!)
-            float grimeAmt = clamp(intDmgLoc * 0.28 + intScorchLoc * 0.10, 0.0, 0.34) * (0.72 + 0.28 * patinaNoise);
-            innerRgb = mix(innerRgb, innerRgb * vec3(0.58, 0.57, 0.60), grimeAmt);
+            // Controlled organic carbon/oil grime (clearly battered & weathered, never pitch-black or striped)
+            float grimeAmt = clamp(intDmgLoc * 0.30 + intScorchLoc * 0.12, 0.0, 0.38) * (0.62 + 0.38 * organicPatina);
+            innerRgb = mix(innerRgb, innerRgb * vec3(0.50, 0.49, 0.52), grimeAmt);
           }
         }
       } else if (uHasInternalTex == 0) {
@@ -651,6 +668,7 @@ void main() {
         rgb = mix(rgb, innerRgb, innerHole);
         rgb = mix(rgb, bevelCol, outerLip * 0.72);
       }
+      heat = effHeat;
     }
     if (heat > 0.08) {
       float hVis = smoothstep(0.08, 0.92, heat);
