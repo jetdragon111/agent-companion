@@ -2320,8 +2320,8 @@ export class MechaSharkRig {
     // Independent L/R leg severance balance & gravity floor-slump physics:
     //   - 0 legs severed: normal grounded stance (smooth recovery on Repair)
     //   - 1 leg severed: gentle limp tilt (~4.8 deg) toward missing leg + slight weight shift onto intact leg
-    //   - 2 legs severed: gravity drop (~620px) with damped bounce to rest solidly at floor level
-    const targetSlumpY = legLSev && legRSev ? 620.0 : (legLSev || legRSev) ? 30.0 : 0.0;
+    //   - 2 legs severed: gravity drop (~545px) with damped bounce to rest solidly at floor level
+    const targetSlumpY = legLSev && legRSev ? 545.0 : (legLSev || legRSev) ? 30.0 : 0.0;
     const targetSlumpX = legLSev && legRSev ? 0.0 : legLSev ? -18.0 : legRSev ? 18.0 : 0.0;
     const targetSlumpRot = legLSev && legRSev ? 0.048 : legLSev ? 0.084 : legRSev ? -0.084 : 0.0;
     if (legLSev && legRSev) {
@@ -2413,15 +2413,20 @@ export class MechaSharkRig {
       this._writePokeImpulse(p.softImpulse, "legs_base", physStr);
     }
 
-    // Tail: root-led hybrid armored arc for base wag & music bob + 3-segment FK touch follow-through
+    // Tail: root-led hybrid armored arc + 3-segment FK follow-through + floor-contact upward curl when legless
+    const floorSlumpRatio = clamp((this._slumpY - 40.0) / 505.0, 0, 1);
     const tailLayer = L.tail;
     if (tailLayer) {
       const p = tailLayer.pose;
       p.opacity = severedMap?.tail_back ? 0.0 : 1.0;
       p.tx = pelvisLayer ? 0 : hipSwayPx;
-      p.ty = pelvisLayer ? 0 : crouchPx;
-      p.rot = tailA0 * 0.85;
-      p.deformParams[0] = tailA0; p.deformParams[1] = tailA1; p.deformParams[2] = tailA2; p.deformParams[3] = 0;
+      p.ty = (pelvisLayer ? 0 : crouchPx) - 44.0 * floorSlumpRatio;
+      // Rotate & curl tail upward along the floor line when both legs are severed so tip never clips below window
+      p.rot = tailA0 * 0.85 - 0.46 * floorSlumpRatio;
+      p.deformParams[0] = clamp(tailA0 - 0.14 * floorSlumpRatio, -0.44, 0.28);
+      p.deformParams[1] = clamp(tailA1 - 0.16 * floorSlumpRatio, -0.44, 0.28);
+      p.deformParams[2] = clamp(tailA2 - 0.14 * floorSlumpRatio, -0.44, 0.28);
+      p.deformParams[3] = 0;
     }
 
     // Torso: welded to pelvis_base (or legs_base) + chestPuff + independent L/R chest, abs, and groin soft-muscle jiggle
@@ -2877,7 +2882,7 @@ export class MechaSharkRig {
         this.destruction.faults.partStatus?.anyFire ||
         this.destruction.faults.partStatus?.anyShorted ||
         this.destruction.faults.selfAidAction !== "none" ||
-        this.destruction.debris?.hasActiveDebris() ||
+        this.destruction.debris?.hasMovingDebris() ||
         this.destruction.ordnance?.hasActiveOrdnance() ||
         this.destruction.dangling?.hasActive() ||
         Math.abs(this._slumpVy) > 5.0 ||

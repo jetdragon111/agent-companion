@@ -1814,14 +1814,21 @@ function runSuite9PhysicalDestruction(manifest) {
     };
   }
 
-  // 1) Real-time arm pursuit & ZERO fake guard intercept on unblocked body hits
+  // 1) Calm stoic aim-dwell guard, real-time arm pursuit & ZERO fake guard intercept on unblocked body hits
   {
     const { eng, rig, dmg, cueLog } = createDestructionHarness();
-    // Hover over head so both arms raise into guard_high
+    // Hovering in transparent margin beside Mecha-Shark or a brief 0.15s pass-through MUST stay calm (no frantic arm flapping!)
+    dmg.updateThreatPointer(cw * 0.12, 760, true);
+    for (let i = 0; i < 30; i++) rig.update(1 / 60, 1 / 60);
+    assert(dmg.threat.armLGuardPose === "normal" && dmg.threat.armRGuardPose === "normal", "[Suite 9] Cursor in outer margin must NOT trigger frantic guard");
     dmg.updateThreatPointer(cw * 0.5, 280, true);
-    for (let i = 0; i < 45; i++) rig.update(1 / 60, 1 / 60);
-    assert(dmg.threat.armLGuardPose === "guard_high", `[Suite 9] Expected guard_high over head, got ${dmg.threat.armLGuardPose}`);
-    assert(dmg.threat.armRGuardPose === "guard_high", `[Suite 9] Expected R guard_high over head, got ${dmg.threat.armRGuardPose}`);
+    for (let i = 0; i < 9; i++) rig.update(1 / 60, 1 / 60); // 0.15s < 0.30s calm aim-dwell
+    assert(dmg.threat.armLGuardPose === "normal", "[Suite 9] Brief 0.15s pass-through over head must stay calm before aim-dwell");
+
+    // Deliberate aim over head (>0.30s dwell) smoothly raises both arms into guard_high
+    for (let i = 0; i < 40; i++) rig.update(1 / 60, 1 / 60);
+    assert(dmg.threat.armLGuardPose === "guard_high", `[Suite 9] Expected guard_high over head after aim-dwell, got ${dmg.threat.armLGuardPose}`);
+    assert(dmg.threat.armRGuardPose === "guard_high", `[Suite 9] Expected R guard_high over head after aim-dwell, got ${dmg.threat.armRGuardPose}`);
 
     // Strike exposed torso_base belly while arms are up at head -> MUST NOT fake-redirect onto arms!
     const torsoHit = { layerId: "torso_base", zone: "abs", x: 876, y: 1180, fracX: 0.5, fracY: 0.70 };
@@ -1981,6 +1988,8 @@ function runSuite9PhysicalDestruction(manifest) {
     }
     assert(maxArmRot <= 0.34, `[Suite 9] Continuous shock spun arm out of anatomical bounds: maxRot=${maxArmRot.toFixed(3)} rad`);
     assert(dmg.status.hasEffect("arm_left", "short_circuit"), "[Suite 9] Shock on arm_left must apply per-part short_circuit to arm_left");
+    const scInst = dmg.status.getEffect("arm_left", "short_circuit");
+    assert(scInst && scInst.nextPulseTimer >= 4.5, `[Suite 9] Calmer randomized short_circuit interval expected >= 4.5s, got ${scInst?.nextPulseTimer}`);
     assert(!dmg.status.hasEffect("arm_right", "short_circuit"), "[Suite 9] Per-part short_circuit on arm_left must NOT leak to arm_right");
     assert(dmg.faults.partStatus.armLShorted && !dmg.faults.partStatus.armRShorted, "[Suite 9] Only arm_left should be shorted");
     assert(getShortSparks() >= 1, "[Suite 9] Per-part short_circuit must emit localized spark VFX");
@@ -2019,23 +2028,39 @@ function runSuite9PhysicalDestruction(manifest) {
       }
     }
 
-    // 5b) Part Severance: sustained laser cutting on arm_left severs limb, spawns tumbling debris, exposes torso socket, & restores cleanly on Repair
+    // 5b) Part Severance: visual-damage-coupled durability + floor-landing/resting debris + Repair
     const { eng, rig, dmg, getSeveranceBursts } = createDestructionHarness();
     dmg.setAutoGuard(false);
     dmg.setTool("laser");
-    for (let step = 0; step < 22; step++) {
-      if (dmg.debris.isSevered("arm_left")) break;
-      const cutHit = { layerId: "arm_left", zone: "arm_left", x: 1320 + (step % 4) * 20, y: 690 + (step % 3) * 18, fracX: 0.4, fracY: 0.3 };
+    // Early small scratches on one spot must NOT sever an intact-looking arm
+    for (let step = 0; step < 10; step++) {
+      dmg.applyDragTool({ layerId: "arm_left", zone: "arm_left", x: 1340 + (step % 2) * 16, y: 740, fracX: 0.4, fracY: 0.3 }, rig);
+      rig.update(1 / 60, 1 / 60);
+    }
+    assert(!dmg.debris.isSevered("arm_left"), "[Suite 9] Intact-looking arm_left must NOT sever prematurely after light scratches");
+    // Sustained broad cutting across arm_left builds visible hull destruction & severs cleanly
+    for (let step = 0; step < 65 && !dmg.debris.isSevered("arm_left"); step++) {
+      const col = step % 5;
+      const row = Math.floor(step / 5) % 8;
+      const cutHit = { layerId: "arm_left", zone: "arm_left", x: 1240 + col * 68, y: 540 + row * 115, fracX: 0.5, fracY: 0.5 };
       dmg.applyDragTool(cutHit, rig);
       rig.update(1 / 60, 1 / 60);
     }
     dmg.endDragTool();
     rig.update(1 / 60, 1 / 60);
-    assert(dmg.debris.isSevered("arm_left") && dmg.faults.armLSevered && dmg.faults.armLDisabled, "[Suite 9] Sustained laser cutting must sever arm_left");
+    assert(dmg.debris.isSevered("arm_left") && dmg.faults.armLSevered && dmg.faults.armLDisabled, "[Suite 9] Sustained broad laser cutting must sever arm_left");
+    assert(dmg.getLayerVisualDamage("arm_left") >= 0.16, `[Suite 9] Severed arm_left must have matching visible hull wear (>=0.16), got ${dmg.getLayerVisualDamage("arm_left").toFixed(3)}`);
     assert(dmg.getSeveredDebris().length >= 1, "[Suite 9] Severed arm_left must spawn tumbling 2D debris");
     assert(eng.layerMap.get("arm_left").pose.opacity === 0, "[Suite 9] Severed arm_left must hide attached rig layer (opacity=0)");
     assert(getSeveranceBursts() >= 1, "[Suite 9] Severance must emit socket spark/shard burst");
     assert(dmg._breachSites.some((b) => b.layerId === "torso_base" && b.kind === "socket"), "[Suite 9] Severed arm_left must expose sparking shoulder socket on torso_base");
+
+    // Verify severed arm lands on window floor, rests visibly for ~4.8s, and then fades out cleanly
+    for (let f = 0; f < 130; f++) rig.update(1 / 60, 1 / 60);
+    const landedDebris = dmg.getSeveredDebris();
+    assert(landedDebris.length >= 1 && landedDebris[0].settled && landedDebris[0].opacity > 0.9, "[Suite 9] Severed debris must land and rest on bottom window floor");
+    for (let f = 0; f < 390; f++) rig.update(1 / 60, 1 / 60);
+    assert(dmg.getSeveredDebris().length === 0, "[Suite 9] Settled floor debris must fade out cleanly after rest duration");
 
     // 1-click Repair restores severed limbs & clears debris cleanly
     dmg.repairAll(false);
@@ -2127,7 +2152,7 @@ function runSuite9PhysicalDestruction(manifest) {
       dmg.threat.armLGuardPose === "normal" && dmg.threat.armLGuardAmt < 0.05,
       `[Suite 9] Drowsy guard must hesitate before raising arms (pose=${dmg.threat.armLGuardPose}, amt=${dmg.threat.armLGuardAmt.toFixed(2)})`
     );
-    for (let f = 0; f < 65; f++) rig.update(1 / 60, 1 / 60); // ~1.48s total -> sluggishly raises guard
+    for (let f = 0; f < 85; f++) rig.update(1 / 60, 1 / 60); // ~1.8s total -> sluggishly raises guard after dwell + drowsy hesitation
     assert(
       dmg.threat.armLGuardPose === "guard_middle",
       `[Suite 9] Drowsy guard should eventually raise guard_middle slowly, got ${dmg.threat.armLGuardPose}`
@@ -2175,10 +2200,12 @@ function runSuite9PhysicalDestruction(manifest) {
     const { eng, rig, dmg } = createDestructionHarness();
     dmg.setAutoGuard(false);
 
-    // 8a) Sever leg_right independently -> hides leg_right, keeps leg_left intact, tilts pelvis gently toward missing leg, spawns dangling hose/wires
+    // 8a) Sever leg_right independently (broad visual wear + structural cut) -> hides leg_right, keeps leg_left intact, tilts pelvis gently, spawns dangling hose/wires
     dmg.setTool("laser");
-    for (let step = 0; step < 26 && !dmg.debris.isSevered("leg_right"); step++) {
-      dmg.applyDragTool({ layerId: "leg_right", zone: "legs", x: 560 + (step % 3) * 18, y: 1520 + (step % 2) * 18, fracX: 0.5, fracY: 0.35 }, rig);
+    for (let step = 0; step < 75 && !dmg.debris.isSevered("leg_right"); step++) {
+      const col = step % 5;
+      const row = Math.floor(step / 5) % 8;
+      dmg.applyDragTool({ layerId: "leg_right", zone: "legs", x: 370 + col * 85, y: 1280 + row * 115, fracX: 0.5, fracY: 0.35 }, rig);
       rig.update(1 / 60, 1 / 60);
     }
     dmg.endDragTool();
@@ -2193,9 +2220,11 @@ function runSuite9PhysicalDestruction(manifest) {
       assert(Number.isFinite(c.a0) && Number.isFinite(c.a1) && Number.isFinite(c.a2) && Math.abs(c.a0) <= 0.80, "[Suite 9] Dangling cable FK angles must stay finite and bounded");
     }
 
-    // 8b) Sever leg_left too -> gravity floor slump drop onto bottom baseline (~620px)
-    for (let step = 0; step < 26 && !dmg.debris.isSevered("leg_left"); step++) {
-      dmg.applyDragTool({ layerId: "leg_left", zone: "legs", x: 1180 + (step % 3) * 18, y: 1520 + (step % 2) * 18, fracX: 0.5, fracY: 0.35 }, rig);
+    // 8b) Sever leg_left too -> gravity floor slump drop (~545px) + upward floor-contact tail curl so tail never clips out of window
+    for (let step = 0; step < 75 && !dmg.debris.isSevered("leg_left"); step++) {
+      const col = step % 5;
+      const row = Math.floor(step / 5) % 8;
+      dmg.applyDragTool({ layerId: "leg_left", zone: "legs", x: 960 + col * 85, y: 1280 + row * 115, fracX: 0.5, fracY: 0.35 }, rig);
       rig.update(1 / 60, 1 / 60);
     }
     dmg.endDragTool();
@@ -2203,7 +2232,9 @@ function runSuite9PhysicalDestruction(manifest) {
     assert(dmg.debris.isSevered("leg_left") && dmg.faults.legLSevered, "[Suite 9] Second leg (leg_left) severance failed");
     assert(eng.layerMap.get("leg_left").pose.opacity === 0, "[Suite 9] Both severed legs must have opacity=0");
     const pelvisTwoLegs = eng.layerMap.get("pelvis_base").pose;
-    assert(pelvisTwoLegs.ty > 560, `[Suite 9] 2-leg severance must slump pelvis to floor height (>560px), got ty=${pelvisTwoLegs.ty.toFixed(1)}`);
+    assert(pelvisTwoLegs.ty > 490, `[Suite 9] 2-leg severance must slump pelvis to floor height (>490px), got ty=${pelvisTwoLegs.ty.toFixed(1)}`);
+    const tailSlumped = eng.layerMap.get("tail_back").pose;
+    assert(tailSlumped.rot < -0.35 && tailSlumped.ty < -30, `[Suite 9] 2-leg slump must curl tail_back upward inside window bounds (rot=${tailSlumped.rot.toFixed(3)}, ty=${tailSlumped.ty.toFixed(1)})`);
 
     // 8c) Jaw gets 1 slender strand; dorsal_fin gets 0 dangling cables
     dmg._severPart("jaw_lower", 1, rig);
@@ -2222,7 +2253,7 @@ function runSuite9PhysicalDestruction(manifest) {
     assert(Math.abs(eng.layerMap.get("pelvis_base").pose.ty) < 12, `[Suite 9] Repair must restore pelvis to standing height, got ty=${eng.layerMap.get("pelvis_base").pose.ty.toFixed(1)}`);
   }
 
-  return { checks: 64 };
+  return { checks: 70 };
 }
 
 function main() {

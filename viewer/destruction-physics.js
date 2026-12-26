@@ -15,108 +15,115 @@ export const SEVERABLE_PARTS = Object.freeze({
   arm_left: Object.freeze({
     partId: "arm_left",
     parentId: "torso_base",
-    socketLocal: Object.freeze([1255, 610]),
-    popVx: 245,
-    popVy: -190,
-    spin: 3.4,
+    socketLocal: Object.freeze([1324, 645]),
+    popVx: 230,
+    popVy: -175,
+    spin: 3.1,
     side: "left",
     zone: "arm_left",
     requireLowActuator: true,
-    integrityScale: 1.0,
+    integrityScale: 2.35,
+    minVisualDamage: 0.16,
     dangling: Object.freeze([
-      Object.freeze({ assetId: "wires_1", offset: Object.freeze([14, 18]), scale: 0.96, z: 34, flipX: false, oilDrip: false }),
-      Object.freeze({ assetId: "hose_1", offset: Object.freeze([-10, 26]), scale: 0.84, z: 34, flipX: false, oilDrip: true }),
+      Object.freeze({ assetId: "wires_1", offset: Object.freeze([10, 14]), scale: 1.04, z: 34, flipX: false, oilDrip: false }),
+      Object.freeze({ assetId: "hose_1", offset: Object.freeze([-14, 24]), scale: 0.90, z: 34, flipX: false, oilDrip: true }),
     ]),
   }),
   arm_right: Object.freeze({
     partId: "arm_right",
     parentId: "torso_base",
-    socketLocal: Object.freeze([497, 610]),
-    popVx: -245,
-    popVy: -190,
-    spin: -3.4,
+    socketLocal: Object.freeze([428, 645]),
+    popVx: -230,
+    popVy: -175,
+    spin: -3.1,
     side: "right",
     zone: "arm_right",
     requireLowActuator: true,
-    integrityScale: 1.0,
+    integrityScale: 2.35,
+    minVisualDamage: 0.16,
     dangling: Object.freeze([
-      Object.freeze({ assetId: "wires_2", offset: Object.freeze([-14, 18]), scale: 0.96, z: 34, flipX: true, oilDrip: false }),
-      Object.freeze({ assetId: "hose_2", offset: Object.freeze([10, 26]), scale: 0.84, z: 34, flipX: true, oilDrip: true }),
+      Object.freeze({ assetId: "wires_2", offset: Object.freeze([-10, 14]), scale: 1.04, z: 34, flipX: true, oilDrip: false }),
+      Object.freeze({ assetId: "hose_2", offset: Object.freeze([14, 24]), scale: 0.90, z: 34, flipX: true, oilDrip: true }),
     ]),
   }),
   leg_left: Object.freeze({
     partId: "leg_left",
     parentId: "pelvis_base",
-    socketLocal: Object.freeze([1136, 1472]),
-    popVx: 215,
+    socketLocal: Object.freeze([1142, 1492]),
+    popVx: 205,
     popVy: -145,
-    spin: 2.9,
+    spin: 2.7,
     side: "left",
     zone: "legs",
     requireLowActuator: false,
-    integrityScale: 1.08,
+    integrityScale: 2.55,
+    minVisualDamage: 0.16,
     dangling: Object.freeze([
-      Object.freeze({ assetId: "hose_1", offset: Object.freeze([-10, 14]), scale: 1.02, z: 22, flipX: false, oilDrip: true }),
-      Object.freeze({ assetId: "wires_2", offset: Object.freeze([18, 6]), scale: 0.82, z: 22, flipX: false, oilDrip: false }),
+      Object.freeze({ assetId: "hose_1", offset: Object.freeze([-8, 12]), scale: 1.04, z: 22, flipX: false, oilDrip: true }),
+      Object.freeze({ assetId: "wires_2", offset: Object.freeze([16, 4]), scale: 0.85, z: 22, flipX: false, oilDrip: false }),
     ]),
   }),
   leg_right: Object.freeze({
     partId: "leg_right",
     parentId: "pelvis_base",
-    socketLocal: Object.freeze([616, 1472]),
-    popVx: -215,
+    socketLocal: Object.freeze([610, 1492]),
+    popVx: -205,
     popVy: -145,
-    spin: -2.9,
+    spin: -2.7,
     side: "right",
     zone: "legs",
     requireLowActuator: false,
-    integrityScale: 1.08,
+    integrityScale: 2.55,
+    minVisualDamage: 0.16,
     dangling: Object.freeze([
-      Object.freeze({ assetId: "hose_2", offset: Object.freeze([10, 14]), scale: 1.02, z: 22, flipX: true, oilDrip: true }),
-      Object.freeze({ assetId: "wires_1", offset: Object.freeze([-18, 6]), scale: 0.82, z: 22, flipX: true, oilDrip: false }),
+      Object.freeze({ assetId: "hose_2", offset: Object.freeze([8, 12]), scale: 1.04, z: 22, flipX: true, oilDrip: true }),
+      Object.freeze({ assetId: "wires_1", offset: Object.freeze([-16, 4]), scale: 0.85, z: 22, flipX: true, oilDrip: false }),
     ]),
   }),
   tail_back: Object.freeze({
     partId: "tail_back",
     parentId: "pelvis_base",
-    socketLocal: Object.freeze([932, 1492]),
-    popVx: 330,
-    popVy: -150,
-    spin: 2.5,
+    socketLocal: Object.freeze([924, 1495]),
+    popVx: 270,
+    popVy: -155,
+    spin: 2.3,
     side: null,
     zone: "tail",
     requireLowActuator: false,
-    integrityScale: 0.88,
+    integrityScale: 2.05,
+    minVisualDamage: 0.14,
     dangling: Object.freeze([
-      Object.freeze({ assetId: "hose_2", offset: Object.freeze([0, 6]), scale: 0.94, z: 12, flipX: false, oilDrip: true }),
+      Object.freeze({ assetId: "hose_2", offset: Object.freeze([0, 8]), scale: 0.96, z: 12, flipX: false, oilDrip: true }),
     ]),
   }),
   dorsal_fin: Object.freeze({
     partId: "dorsal_fin",
     parentId: "head_base",
     socketLocal: Object.freeze([876, 165]),
-    popVx: 140,
-    popVy: -420,
-    spin: 5.4,
+    popVx: 135,
+    popVy: -380,
+    spin: 5.0,
     side: null,
     zone: "fin",
     requireLowActuator: false,
-    integrityScale: 0.65,
+    integrityScale: 1.25,
+    minVisualDamage: 0.10,
     dangling: Object.freeze([]),
   }),
   jaw_lower: Object.freeze({
     partId: "jaw_lower",
     parentId: "head_base",
-    socketLocal: Object.freeze([876, 368]),
+    socketLocal: Object.freeze([876, 374]),
     popVx: 95,
     popVy: 95,
-    spin: 3.9,
+    spin: 3.6,
     side: null,
     zone: "head",
     requireLowActuator: false,
-    integrityScale: 0.78,
+    integrityScale: 1.75,
+    minVisualDamage: 0.14,
     dangling: Object.freeze([
-      Object.freeze({ assetId: "strand_1", offset: Object.freeze([22, 8]), scale: 0.54, z: 75, flipX: false, oilDrip: false }),
+      Object.freeze({ assetId: "strand_1", offset: Object.freeze([22, 10]), scale: 0.56, z: 75, flipX: false, oilDrip: false }),
     ]),
   }),
 });
@@ -150,6 +157,14 @@ export class SeveredDebrisManager {
     return this.debris.length > 0;
   }
 
+  hasMovingDebris() {
+    for (let i = 0; i < this.debris.length; i++) {
+      const d = this.debris[i];
+      if (!d.settled || d.restTimer >= d.restDuration) return true;
+    }
+    return false;
+  }
+
   getRenderList() {
     return this.debris;
   }
@@ -164,8 +179,13 @@ export class SeveredDebrisManager {
     this.severed.add(partId);
 
     const layer = engine?.layerMap?.get(partId);
-    const pivX = layer?.pivotPx ? layer.pivotPx[0] : (engine?.canvasWidth || 1752) * 0.5;
-    const pivY = layer?.pivotPx ? layer.pivotPx[1] : (engine?.canvasHeight || 2336) * 0.4;
+    const bb = layer?.activeBbox || layer?.def?.bbox || null;
+    const pivX = bb ? (bb[0] + bb[2]) * 0.5 : (layer?.pivotPx ? layer.pivotPx[0] : (engine?.canvasWidth || 1752) * 0.5);
+    const pivY = bb ? (bb[1] + bb[3]) * 0.5 : (layer?.pivotPx ? layer.pivotPx[1] : (engine?.canvasHeight || 2336) * 0.4);
+    const bw = bb ? Math.max(40, bb[2] - bb[0]) : 220;
+    const bh = bb ? Math.max(40, bb[3] - bb[1]) : 220;
+    // Resting vertical half-thickness when lying on the window floor so debris rests cleanly at bottom edge
+    const restHalfHeight = clamp(Math.min(bw, bh) * 0.42, 46, 150);
     const worldPivot =
       engine && typeof engine.transformLayerPoint === "function"
         ? engine.transformLayerPoint(partId, pivX, pivY)
@@ -179,51 +199,107 @@ export class SeveredDebrisManager {
       pivotY: pivY,
       x: worldPivot.x,
       y: worldPivot.y,
-      vx: cfg.popVx + dirBias * 125,
+      vx: cfg.popVx + dirBias * 115,
       vy: cfg.popVy + (opts.extraVy || 0),
       rot: initRot,
       vrot: cfg.spin * (dirBias !== 0 && !cfg.side ? Math.sign(dirBias) : 1),
-      gravity: 1920,
+      gravity: 2050,
+      restHalfHeight,
+      settled: false,
+      bounces: 0,
+      restTimer: 0,
+      restDuration: 4.8,
+      fadeDuration: 1.1,
       opacity: 1.0,
       age: 0,
-      maxAge: 2.6,
       sparkAcc: 0.35,
     };
     this.debris.push(item);
     return item;
   }
 
-  update(dt, engine) {
+  update(dt, engine, onSfx = null) {
     if (this.debris.length === 0) return;
     const safeDt = Math.max(0, Math.min(Number(dt) || 0, 0.05));
+    const W = engine?.canvasWidth || 1752;
     const H = engine?.canvasHeight || 2336;
+    const floorY =
+      engine && typeof engine.getVisibleFloorY === "function"
+        ? engine.getVisibleFloorY()
+        : H - 24;
     const vfx = engine?.vfx;
 
     for (let i = this.debris.length - 1; i >= 0; i--) {
       const d = this.debris[i];
       d.age += safeDt;
-      d.vy += d.gravity * safeDt;
-      const drag = Math.exp(-0.42 * safeDt);
-      d.vx *= drag;
-      d.x += d.vx * safeDt;
-      d.y += d.vy * safeDt;
-      d.rot += d.vrot * safeDt;
 
-      // Trailing sparks & smoke wisp as severed mechanical limb tumbles
-      if (vfx && d.age < 1.35) {
-        d.sparkAcc += safeDt * 7.5;
+      if (!d.settled) {
+        d.vy += d.gravity * safeDt;
+        const airDrag = Math.exp(-0.38 * safeDt);
+        d.vx *= airDrag;
+        d.x += d.vx * safeDt;
+        d.y += d.vy * safeDt;
+        d.rot += d.vrot * safeDt;
+
+        // Keep fallen limbs inside horizontal window bounds so they visibly land on the floor
+        const minX = 110;
+        const maxX = W - 110;
+        if (d.x < minX) {
+          d.x = minX;
+          d.vx = Math.abs(d.vx) * 0.42;
+        } else if (d.x > maxX) {
+          d.x = maxX;
+          d.vx = -Math.abs(d.vx) * 0.42;
+        }
+
+        // Floor impact & metallic bounce against the bottom window boundary
+        const maxCenterY = floorY - d.restHalfHeight;
+        if (d.y >= maxCenterY) {
+          d.y = maxCenterY;
+          if (d.vy > 210 && d.bounces < 2) {
+            d.vy = -d.vy * 0.28;
+            d.vx *= 0.52;
+            d.vrot *= 0.45;
+            d.bounces += 1;
+            if (vfx && typeof vfx.spawnBreachLeak === "function") {
+              vfx.spawnBreachLeak(d.x, floorY - 8, "spark", 0.9);
+            }
+            if (typeof onSfx === "function") {
+              onSfx("touch_armor", {});
+            }
+          } else {
+            d.vy = 0;
+            d.vx *= 0.35;
+            d.vrot *= 0.22;
+            d.settled = true;
+          }
+        }
+      } else {
+        // Slide to a stop on the floor, rest for `restDuration` seconds, then fade away cleanly
+        d.vx *= Math.exp(-9.5 * safeDt);
+        d.vrot *= Math.exp(-11.0 * safeDt);
+        d.x = clamp(d.x + d.vx * safeDt, 110, W - 110);
+        d.rot += d.vrot * safeDt;
+        d.y = floorY - d.restHalfHeight;
+        d.restTimer += safeDt;
+        if (d.restTimer > d.restDuration) {
+          const fadeT = (d.restTimer - d.restDuration) / Math.max(0.1, d.fadeDuration);
+          d.opacity = clamp(1.0 - fadeT, 0, 1);
+        }
+      }
+
+      // Trailing sparks & smoke wisps while airborne & briefly after hitting the floor
+      if (vfx && (!d.settled || d.restTimer < 1.6)) {
+        d.sparkAcc += safeDt * (d.settled ? 2.4 : 6.8);
         if (d.sparkAcc >= 1.0) {
           d.sparkAcc -= 1.0;
           if (typeof vfx.spawnBreachLeak === "function") {
-            vfx.spawnBreachLeak(d.x, d.y, d.age < 0.7 ? "spark" : "smoke", 0.85);
+            vfx.spawnBreachLeak(d.x, d.y, !d.settled && d.age < 0.7 ? "spark" : "smoke", d.settled ? 0.55 : 0.85);
           }
         }
       }
 
-      if (d.y > H * 0.94 || d.age > d.maxAge - 0.55) {
-        d.opacity = clamp(d.opacity - safeDt * 2.1, 0, 1);
-      }
-      if (d.opacity <= 0.005 || d.age >= d.maxAge || d.y > H + 760) {
+      if (d.opacity <= 0.005 || d.age > 16.0) {
         this.debris.splice(i, 1);
       }
     }

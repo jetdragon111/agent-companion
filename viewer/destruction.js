@@ -101,16 +101,19 @@ const MASK_SCALE = 4;
 const EXT_BREACH_CAP = 0.62;
 const EXT_BREACH_CAP_BYTE = 158;
 
-// MDS-aligned physical defense timings
-const PREEMPTIVE_HOLD_SEC = 0.48;
+// MDS-aligned physical defense timings (calm stoic posture; deliberate guard without frantic twitching)
+const PREEMPTIVE_HOLD_SEC = 0.65;
+const CALM_AIM_DWELL_SEC = 0.30;
+const ALERT_AIM_DWELL_SEC = 0.06;
+const COMBAT_ALERT_SEC = 5.0;
 const BLIND_REACTION_LATENCY_SEC = 0.36;
 const BLIND_GUARD_HOLD_SEC = 2.65;
 const ONE_EYE_BLIND_SIDE_HESITATION_SEC = 0.42;
 const ONE_EYE_SEEING_SIDE_HESITATION_SEC = 0.10;
 const DROWSY_GUARD_HESITATION_SEC = 0.52;
 const DROWSY_GUARD_SPEED_SCALE = 0.28;
-const POSE_SWITCH_COOLDOWN_SEC = 0.13;
-const BASE_GUARD_TRACK_SPEED_PX = 1750; // Fast enough to follow steady aim, slow enough to beat with quick feints
+const POSE_SWITCH_COOLDOWN_SEC = 0.34;
+const BASE_GUARD_TRACK_SPEED_PX = 1280; // Calm, deliberate hydraulic tracking (no jittery snapping)
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
@@ -291,6 +294,8 @@ export class DestructionController {
       right: this._createArmPursuitState("right"),
     };
     this._preemptiveHoldTimer = 0;
+    this._aimDwellTimer = 0;
+    this._combatAlertTimer = 0;
     this._lastSeenThreatX = 876;
     this._lastSeenThreatY = 700;
     this._blindSideHesitation = { left: 0, right: 0, seeing: 0 };
@@ -650,6 +655,8 @@ export class DestructionController {
     t.blindGuardActive = false;
     t.blindReactionPending = false;
     this._preemptiveHoldTimer = 0;
+    this._aimDwellTimer = 0;
+    this._combatAlertTimer = 0;
     this._blindSideHesitation.left = 0;
     this._blindSideHesitation.right = 0;
     this._blindSideHesitation.seeing = 0;
@@ -700,6 +707,8 @@ export class DestructionController {
       this.threat.active = false;
       this.threat.visionActive = false;
       this._preemptiveHoldTimer = 0;
+      this._aimDwellTimer = 0;
+      this._combatAlertTimer = 0;
       this._stateGuardHesitation = 0;
       this._blindSideHesitation.left = 0;
       this._blindSideHesitation.right = 0;
@@ -891,9 +900,28 @@ export class DestructionController {
       dirty: false,
       hasHeat: false,
       breachCount: 0,
+      breachPx: 0,
+      wearPx: 0,
+      crackPx: 0,
     };
     this._surfaces.set(layerId, surf);
     return surf;
+  }
+
+  /**
+   * Compute normalized visible surface damage (0..1) on a layer directly from its RGBA damage mask
+   * so structural severance matches visual hull destruction instead of snapping intact-looking parts.
+   */
+  getLayerVisualDamage(layerId) {
+    const surf = this._surfaces.get(layerId);
+    if (!surf) return 0;
+    const layer = this.engine?.layerMap?.get(layerId);
+    const bb = layer?.activeBbox || layer?.def?.bbox;
+    const bw = bb ? Math.max(40, bb[2] - bb[0]) : surf.texRect[2];
+    const bh = bb ? Math.max(40, bb[3] - bb[1]) : surf.texRect[3];
+    const refMaskArea = Math.max(60, Math.round((bw * bh * 0.42) / (MASK_SCALE * MASK_SCALE)));
+    const weighted = surf.breachPx * 1.0 + surf.wearPx * 0.85 + surf.crackPx * 0.24;
+    return clamp(weighted / refMaskArea, 0, 1);
   }
 
   _uploadSurface(surf) {
@@ -959,7 +987,12 @@ export class DestructionController {
           const fall = 1.0 - dist / widthPx;
           const add = Math.round(strength * fade * fall * 255);
           const idx = (py * w + px) * 4 + 1;
-          if (data[idx] < add) data[idx] = clampByte(Math.max(data[idx], add));
+          if (data[idx] < add) {
+            const prevG = data[idx];
+            const nextG = clampByte(Math.max(prevG, add));
+            data[idx] = nextG;
+            if (prevG < 115 && nextG >= 115) surf.crackPx++;
+          }
         }
       }
     }
@@ -1065,6 +1098,9 @@ export class DestructionController {
             data[idx] = clampByte(baseR + addBytes);
           }
         }
+        const nextR = data[idx];
+        if (prevR < 115 && nextR >= 115) surf.breachPx++;
+        if (prevR < 175 && nextR >= 175) surf.wearPx++;
 
         if (scorchR > 0.5 && dist < scorchR) {
           const sNoise = 0.82 + (fbm + 0.5) * 0.36;
@@ -1132,6 +1168,9 @@ export class DestructionController {
     }
     surf.data.fill(0);
     surf.hasHeat = false;
+    surf.breachPx = 0;
+    surf.wearPx = 0;
+    surf.crackPx = 0;
     if (bone && this._armStamps[key].length > 0) {
       for (const rec of this._armStamps[key]) {
         const pt = unprojectArmSleeveToPoint(bone, rec.t, rec.s);
@@ -1297,12 +1336,12 @@ export class DestructionController {
     t.side = dxCenter < -0.06 ? -1 : dxCenter > 0.06 ? 1 : 0;
     t.height = t.normY < 0.275 ? "high" : t.normY < 0.435 ? "middle" : "low";
 
-    // Only working optics can see the approaching cursor!
-    const inThreatZone = t.normX >= 0.06 && t.normX <= 0.94 && t.normY >= 0.02 && t.normY <= 0.68;
+    // Only working optics can see the weapon, and ONLY when aimed directly over Mecha-Shark's body
+    // (desktop margins never trigger frantic arm guarding; calm eye-tracking only!)
+    const inThreatZone = t.normX >= 0.22 && t.normX <= 0.78 && t.normY >= 0.06 && t.normY <= 0.60;
     const canSee = this.hasWorkingVision();
     t.visionActive = canSee && inThreatZone;
     if (t.visionActive && this.autoGuard) {
-      this._preemptiveHoldTimer = PREEMPTIVE_HOLD_SEC;
       this._lastSeenThreatX = canvasX;
       this._lastSeenThreatY = canvasY;
     }
@@ -1356,7 +1395,7 @@ export class DestructionController {
   _chooseGuardPoseForY(currentPose, aimY, H) {
     const hiCut = H * 0.278; // ~650px on 2336
     const loCut = H * 0.428; // ~1000px on 2336
-    const hyst = H * 0.020;  // ~46px hysteresis prevents flicker
+    const hyst = H * 0.036;  // Wide ~84px hysteresis (168px band) keeps guard steady while switching cleanly onto chest/abs
     if (currentPose === "guard_high") {
       if (aimY > hiCut + hyst) return aimY > loCut + hyst ? "guard_low" : "guard_middle";
       return "guard_high";
@@ -1445,6 +1484,15 @@ export class DestructionController {
     const target = this._resolveTargetLayer(hit);
     if (!target || this.debris.isSevered(target.layerId)) return null;
 
+    // Entering active combat immediately switches guard from calm rest to crisp combat alertness
+    this._combatAlertTimer = COMBAT_ALERT_SEC;
+    if (this.hasWorkingVision()) {
+      const atkPt = this.engine.transformLayerPoint(target.layerId, target.lx, target.ly);
+      this._lastSeenThreatX = atkPt.x;
+      this._lastSeenThreatY = atkPt.y;
+      this._preemptiveHoldTimer = Math.max(this._preemptiveHoldTimer, PREEMPTIVE_HOLD_SEC);
+    }
+
     // Physical guard detection: ONLY true when the attack ACTUALLY hit a raised guarding arm's pixels!
     let guarded = false;
     let guardSide = null;
@@ -1480,7 +1528,16 @@ export class DestructionController {
       typeof toolDef.buildStamp === "function"
         ? toolDef.buildStamp({ shouldBreach, isInternalHit, guarded, isDragStep })
         : { ...toolDef.stamp };
-    const spec = { ...baseStamp, seed: ++this._stampSeq };
+    // Escalate visible armor breach/cracks as structural integrity nears failure so visual wear matches durability!
+    const partInt = this._severIntegrity[target.layerId];
+    const wearBoost = partInt !== undefined && partInt < 0.45 ? 1.28 : 1.0;
+    const spec = {
+      ...baseStamp,
+      breachRadiusPx: (baseStamp.breachRadiusPx || 0) * wearBoost,
+      crackRadiusPx: (baseStamp.crackRadiusPx || 0) * (wearBoost > 1 ? 1.22 : 1.0),
+      scorchRadiusPx: (baseStamp.scorchRadiusPx || 0) * (wearBoost > 1 ? 1.18 : 1.0),
+      seed: ++this._stampSeq,
+    };
 
     if (!opts.skipPrimaryStamp) {
       this._stampSurface(surf, target.lx, target.ly, spec);
@@ -2039,13 +2096,13 @@ export class DestructionController {
 
     let delta = 0;
     if (isDetonation) {
-      // Sticky bomb detonation heavily fractures joints (1 direct bomb severs fin or already-weakened limb)
-      delta = (partId === "dorsal_fin" ? 1.05 : isInternalHit ? 0.68 : 0.44) * sevMult * 0.5;
+      // Sticky bomb detonation heavily fractures joints (direct bomb severs small fin; large limbs require visible wear too)
+      delta = (partId === "dorsal_fin" ? 1.35 : isInternalHit ? 0.82 : 0.46) * sevMult * 0.5;
     } else if (toolDef.damageType === "shear") {
-      // Continuous laser cutting slices cleanly across peripheral joints (~12-16 drag steps for an arm)
+      // Continuous laser cutting slices steadily through joints as visible cut coverage builds up
       delta = (isDragStep ? 0.055 : 0.085) * sevMult * (isInternalHit ? 1.35 : 0.95);
     } else if (isInternalHit) {
-      delta = (toolDef.damageType === "pierce" ? 0.22 : 0.16) * sevMult;
+      delta = (toolDef.damageType === "pierce" ? 0.24 : 0.17) * sevMult;
     } else if (didBreach) {
       delta = 0.065 * sevMult;
     }
@@ -2054,6 +2111,16 @@ export class DestructionController {
     this._severIntegrity[partId] = clamp((this._severIntegrity[partId] ?? 1.0) - delta / scale, 0, 1);
 
     let ready = this._severIntegrity[partId] <= 0.001;
+
+    // Visual-damage coupling: prevent intact-looking limbs from snapping off prematurely before visible hull destruction!
+    const minVis = cfg.minVisualDamage || 0.12;
+    const visDmg = this.getLayerVisualDamage(partId);
+    const visReq = isDetonation && partId === "dorsal_fin" ? 0 : (isDetonation ? minVis * 0.55 : minVis);
+    if (ready && visDmg < visReq) {
+      this._severIntegrity[partId] = Math.max(this._severIntegrity[partId], 0.08);
+      ready = false;
+    }
+
     // Extra safety gate for armored arms: require actuator critically damaged OR sustained deep cut
     if (cfg.requireLowActuator && !isDetonation && toolDef.damageType !== "shear") {
       const act = cfg.side === "left" ? this.components.arm_l_actuator : this.components.arm_r_actuator;
@@ -2126,11 +2193,12 @@ export class DestructionController {
     const hasBuiltInSocket = partId === "leg_left" || partId === "leg_right" || partId === "arm_left" || partId === "arm_right";
     if (parentSurf) {
       this._stampSurface(parentSurf, sx, sy, {
-        breachRadiusPx: partId === "dorsal_fin" ? 24 : hasBuiltInSocket ? 20 : 44,
-        breachStrength: hasBuiltInSocket ? 0.65 : 1.0,
-        internalRadiusPx: partId === "dorsal_fin" ? 28 : hasBuiltInSocket ? 24 : 48,
-        internalDamageDelta: hasBuiltInSocket ? 0.35 : 0.78,
-        crackRadiusPx: hasBuiltInSocket ? 54 : 72,
+        // Built-in mechanical shoulder/hip sockets stay intact (scorch + cracks + hot rim only; zero hole cutout!)
+        breachRadiusPx: hasBuiltInSocket ? 0 : (partId === "dorsal_fin" ? 24 : 44),
+        breachStrength: hasBuiltInSocket ? 0 : 1.0,
+        internalRadiusPx: hasBuiltInSocket ? 0 : (partId === "dorsal_fin" ? 28 : 48),
+        internalDamageDelta: hasBuiltInSocket ? 0 : 0.78,
+        crackRadiusPx: hasBuiltInSocket ? 52 : 72,
         crackRays: hasBuiltInSocket ? 4 : 5,
         crackStrength: 0.88,
         scorchRadiusPx: 76,
@@ -2356,9 +2424,9 @@ export class DestructionController {
     const effSpeedScale = clamp(speedScale, 0.16, 1.0);
     const effRiseScale = clamp(riseScale, 0.22, 1.0);
 
-    // Smooth engage/disengage ramp (slows visibly when drowsy or optic-degraded)
-    const riseRate = (5.8 - dmgFactor * 2.2) * effRiseScale;
-    const fallRate = stunned ? 9.5 : 3.8;
+    // Smooth engage/disengage ramp (calm, deliberate mechanical raise — never twitchy)
+    const riseRate = (4.6 - dmgFactor * 1.8) * effRiseScale;
+    const fallRate = stunned ? 9.5 : 3.2;
     const targetEng = activeGuard ? 1.0 : 0.0;
     p.engage = clamp(p.engage + (targetEng > p.engage ? riseRate : -fallRate) * safeDt, 0, 1);
 
@@ -2690,10 +2758,13 @@ export class DestructionController {
       else this._toolSfxCooldowns.set(k, rem - safeDt);
     }
 
-    // Step 2D severed limb debris, ballistic attached ordnance & 3-segment FK dangling cables
-    this.debris.update(safeDt, this.engine);
+    // Step 2D severed limb debris (with floor bounce/rest), ballistic ordnance & 3-segment FK dangling cables
+    this.debris.update(safeDt, this.engine, (sfxKey, meta) => {
+      if (this._canPlayToolSfx(sfxKey, 0.16)) this.onSfx(sfxKey, meta);
+    });
     this.ordnance.update(safeDt, this, rig);
     this.dangling.update(safeDt, this.engine);
+    if (this._combatAlertTimer > 0) this._combatAlertTimer = Math.max(0, this._combatAlertTimer - safeDt);
 
     // Step MDS per-part status effects (`short_circuit`, `fire`, `oil_leak`) independently per part!
     const statusFlags = this.status.update(safeDt);
@@ -2727,6 +2798,8 @@ export class DestructionController {
     if (isSleeping) {
       // Sleeping: zero hover guard reaction (first hit lands unguarded and startles awake into idle)
       this._preemptiveHoldTimer = 0;
+      this._aimDwellTimer = 0;
+      this._combatAlertTimer = 0;
       this._stateGuardHesitation = 0;
       this._blindSideHesitation.left = 0;
       this._blindSideHesitation.right = 0;
@@ -2736,19 +2809,26 @@ export class DestructionController {
       t.visionActive = false;
     } else if (this.autoGuard && !this.faults.coreOffline) {
       if (canSee) {
-        // Working optics: preemptively track approaching threat (with brief stance-hold hysteresis)
+        // Working optics: calm aim-dwell ignores casual cursor pass-throughs, then raises deliberate boxing guard!
         this._blindReaction.pending = false;
         this._blindReaction.active = false;
+        const dwellReq = this._combatAlertTimer > 0 ? ALERT_AIM_DWELL_SEC : CALM_AIM_DWELL_SEC;
         if (t.visionActive) {
-          this._preemptiveHoldTimer = PREEMPTIVE_HOLD_SEC;
+          this._aimDwellTimer += safeDt;
           this._lastSeenThreatX = t.x;
           this._lastSeenThreatY = t.y;
-        } else if (this._preemptiveHoldTimer > 0) {
-          // If cursor moved clearly below guardable height (e.g. down to feet), drop guard immediately
-          if (t.active && t.normY > 0.72) {
-            this._preemptiveHoldTimer = 0;
-          } else {
-            this._preemptiveHoldTimer = Math.max(0, this._preemptiveHoldTimer - safeDt);
+          if (this._aimDwellTimer >= dwellReq) {
+            this._preemptiveHoldTimer = PREEMPTIVE_HOLD_SEC;
+          }
+        } else {
+          this._aimDwellTimer = Math.max(0, this._aimDwellTimer - safeDt * 2.8);
+          if (this._preemptiveHoldTimer > 0) {
+            // If cursor moved clearly below guardable height (e.g. down to feet), drop guard promptly
+            if (t.active && t.normY > 0.70) {
+              this._preemptiveHoldTimer = 0;
+            } else {
+              this._preemptiveHoldTimer = Math.max(0, this._preemptiveHoldTimer - safeDt);
+            }
           }
         }
 

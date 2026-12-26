@@ -73,12 +73,13 @@ registerStatusEffect({
   id: "short_circuit",
   name: "Short Circuit",
   onApply(mgr, inst) {
-    const r = mgr._nextRand();
-    inst.nextPulseTimer = inst.immediateStun ? 0 : 1.2 + r * 1.4;
+    const r = mgr._nextRandLive();
+    // Schedule randomized next pulse right away (never 0, which caused an instant back-to-back double stun!)
+    inst.nextPulseTimer = inst.immediateStun ? 6.0 + r * 9.0 : 3.2 + r * 3.8;
     inst.stunTimer = inst.immediateStun ? Math.max(0.42, inst.stunDuration || 0.48) : 0;
     inst.telegraphed = false;
     inst.sparkAcc = 0;
-    inst.expireTimer = 22.0 + r * 8.0; // Persists for a while unless refreshed or repaired
+    inst.expireTimer = 32.0 + mgr._nextRandLive() * 14.0;
     if (inst.stunTimer > 0) {
       mgr._emitShortPulse(inst, true);
     }
@@ -112,9 +113,10 @@ registerStatusEffect({
     }
 
     if (inst.nextPulseTimer <= 0) {
-      const r = mgr._nextRand();
+      const r = mgr._nextRandLive();
       inst.stunTimer = 0.42 + clamp(inst.intensity, 0.3, 1.5) * 0.16;
-      inst.nextPulseTimer = 3.2 + r * 2.8 - clamp(inst.intensity - 0.5, 0, 1) * 0.9;
+      // Randomized 6.0s..15.0s spacing (median ~10s, slightly tighter at extreme damage)
+      inst.nextPulseTimer = 6.0 + r * 9.0 - clamp(inst.intensity - 0.6, 0, 1) * 1.2;
       inst.telegraphed = false;
       mgr._markShortedPart(inst.partId);
       mgr._emitShortPulse(inst, false);
@@ -320,6 +322,10 @@ export class PartStatusManager {
     return deterministicUnit(this._randSeq);
   }
 
+  _nextRandLive() {
+    return Math.random();
+  }
+
   clear() {
     this.effects.clear();
     this.partHeat.clear();
@@ -486,10 +492,10 @@ export class PartStatusManager {
         this._attachArmSleeveCoords(existing);
       }
       if (effectId === "short_circuit") {
-        existing.expireTimer = Math.max(existing.expireTimer || 18, 22.0);
+        existing.expireTimer = Math.max(existing.expireTimer || 24, 32.0);
         if (opts.immediateStun && existing.stunTimer <= 0) {
           existing.stunTimer = Math.max(0.42, opts.stunDuration || 0.48);
-          existing.nextPulseTimer = 3.2 + this._nextRand() * 2.4;
+          existing.nextPulseTimer = 6.0 + this._nextRandLive() * 9.0;
           this._emitShortPulse(existing, true);
         }
       } else if (effectId === "fire") {

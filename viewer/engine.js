@@ -1861,8 +1861,9 @@ export class WebGL2RigEngine {
           relFile.startsWith("data:") ||
           relFile.startsWith("blob:");
         const url = isDirect ? relFile : this.assetsBaseUrl + relFile;
+        const desiredDanglingRect = [0, 0, Number(dSpec.width) || 160, Number(dSpec.height) || 320];
         try {
-          const decoded = await this._loadImageSource(url, null);
+          const decoded = await this._loadImageSource(url, desiredDanglingRect);
           try {
             if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
             const tex = this._createTexture(decoded.source, true);
@@ -2279,6 +2280,9 @@ export class WebGL2RigEngine {
   async _decodeBitmapWithCrop(blob, desiredRect) {
     const opts = { premultiplyAlpha: "none", colorSpaceConversion: "none" };
     const fullBmp = await createImageBitmap(blob, opts);
+    if (!Array.isArray(desiredRect) || desiredRect.length < 4) {
+      return { source: fullBmp, texRect: [0, 0, fullBmp.width, fullBmp.height], close: () => fullBmp.close() };
+    }
     const [rx0, ry0, rw, rh] = desiredRect;
     if (fullBmp.width === rw && fullBmp.height === rh) {
       return { source: fullBmp, texRect: desiredRect, close: () => fullBmp.close() };
@@ -2299,12 +2303,13 @@ export class WebGL2RigEngine {
     }
     return {
       source: fullBmp,
-      texRect: [0, 0, this.canvasWidth, this.canvasHeight],
+      texRect: [0, 0, fullBmp.width, fullBmp.height],
       close: () => fullBmp.close(),
     };
   }
 
   async _loadImageSource(url, desiredRect, prefetchedBlobPromise = null) {
+    const hasRect = Array.isArray(desiredRect) && desiredRect.length >= 4;
     if (url.startsWith("skin://") && this.customImageLoader) {
       const res = await this.customImageLoader(url);
       if (res instanceof Blob && typeof createImageBitmap === "function") {
@@ -2321,10 +2326,10 @@ export class WebGL2RigEngine {
         }
         const img = await this._loadImageElement(blobUrl, false);
         const isPreCropped =
-          img.naturalWidth === desiredRect[2] && img.naturalHeight === desiredRect[3];
+          hasRect && img.naturalWidth === desiredRect[2] && img.naturalHeight === desiredRect[3];
         return {
           source: img,
-          texRect: isPreCropped ? desiredRect : [0, 0, this.canvasWidth, this.canvasHeight],
+          texRect: isPreCropped ? desiredRect : [0, 0, img.naturalWidth || this.canvasWidth, img.naturalHeight || this.canvasHeight],
           close: null,
         };
       } finally {
@@ -2348,10 +2353,10 @@ export class WebGL2RigEngine {
 
     const img = await this._loadImageElement(url, true);
     const isPreCropped =
-      img.naturalWidth === desiredRect[2] && img.naturalHeight === desiredRect[3];
+      hasRect && img.naturalWidth === desiredRect[2] && img.naturalHeight === desiredRect[3];
     return {
       source: img,
-      texRect: isPreCropped ? desiredRect : [0, 0, this.canvasWidth, this.canvasHeight],
+      texRect: isPreCropped ? desiredRect : [0, 0, img.naturalWidth || this.canvasWidth, img.naturalHeight || this.canvasHeight],
       close: null,
     };
   }
@@ -2662,6 +2667,22 @@ export class WebGL2RigEngine {
       x: ((ndcX + 1) * 0.5) * rect.width,
       y: ((1 - ndcY) * 0.5) * rect.height,
     };
+  }
+
+  /**
+   * Return the canonical canvas Y coordinate corresponding to the bottom edge of the visible window
+   * (used so severed debris lands and rests right on the bottom border of the window).
+   */
+  getVisibleFloorY() {
+    const invVP = this._lastInvViewProj;
+    if (invVP && Number.isFinite(invVP[4]) && Math.abs(invVP[4]) > 1e-4) {
+      // Bottom of WebGL clip space is ndcY = -1.0 -> py = invVP[4] * (-1) + invVP[7]
+      const bottomPy = -invVP[4] + invVP[7];
+      if (Number.isFinite(bottomPy) && bottomPy > this.canvasHeight * 0.45 && bottomPy < this.canvasHeight * 1.35) {
+        return bottomPy - 14;
+      }
+    }
+    return this.canvasHeight - 24;
   }
 
   /**
