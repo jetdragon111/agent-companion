@@ -1491,6 +1491,9 @@
         if (secDestr) secDestr.style.display = showDestruction ? "" : "none";
         if (barDestr && !showDestruction) barDestr.style.display = "none";
         else if (barDestr) barDestr.style.display = "";
+        if (showDestruction && localStorage.getItem("mechaShark.destructionEnabled") === "1" && !destruction.enabled) {
+          destruction.setEnabled(true);
+        }
         syncDestructionUi();
       }
       syncCharacterFeatureUi();
@@ -2732,16 +2735,26 @@
       swDestructionMode?.addEventListener("click", () => {
         sfx.unlock();
         destruction.setEnabled(!destruction.enabled);
+        try { localStorage.setItem("mechaShark.destructionEnabled", destruction.enabled ? "1" : "0"); } catch (_) {}
         bumpRenderActivity(true);
       });
       btnFloatExitDestruction?.addEventListener("click", () => {
         destruction.setEnabled(false);
+        try { localStorage.setItem("mechaShark.destructionEnabled", "0"); } catch (_) {}
         bumpRenderActivity();
       });
       swAutoGuard?.addEventListener("click", () => {
         destruction.setAutoGuard(!destruction.autoGuard);
+        try { localStorage.setItem("mechaShark.destructionAutoGuard", destruction.autoGuard ? "1" : "0"); } catch (_) {}
         bumpRenderActivity();
       });
+      if (DESTRUCTION_FEATURE_ENABLED) {
+        const savedAutoGuard = localStorage.getItem("mechaShark.destructionAutoGuard");
+        if (savedAutoGuard === "0") destruction.setAutoGuard(false);
+        if (destruction.isSupported?.() && localStorage.getItem("mechaShark.destructionEnabled") === "1") {
+          destruction.setEnabled(true);
+        }
+      }
       for (const btn of allDtoolBtns) {
         btn.addEventListener("click", () => {
           sfx.unlock();

@@ -1499,6 +1499,10 @@ export class WebGL2RigEngine {
       if (layer?.internalTexture) {
         layer.internalTexture = null;
       }
+      if (layer) {
+        layer.baseInternalSampleMap = null;
+        layer.internalSampleMap = null;
+      }
       if (layer?.poseAssets) {
         for (const pa of layer.poseAssets.values()) {
           if (pa?.internalTexture) this.gl.deleteTexture(pa.internalTexture);
@@ -1568,6 +1572,7 @@ export class WebGL2RigEngine {
       layer.sampleMap = base.sampleMap;
       layer.activeBbox = base.bbox || layer.def.bbox;
       layer.internalTexture = layer.baseInternalTexture || null;
+      layer.internalSampleMap = layer.baseInternalSampleMap || null;
       layer.activePose = "normal";
       layer.zOverride = null;
     } else {
@@ -1582,6 +1587,7 @@ export class WebGL2RigEngine {
       layer.sampleMap = pa.sampleMap;
       layer.activeBbox = pa.bbox || layer.def.bbox;
       layer.internalTexture = pa.internalTexture || null;
+      layer.internalSampleMap = pa.internalSampleMap || null;
       layer.activePose = targetPose;
       layer.zOverride = typeof pa.zOverride === "number" ? pa.zOverride : 120;
     }
@@ -1688,6 +1694,8 @@ export class WebGL2RigEngine {
         layer.baseInternalTexture = null;
       }
       layer.internalTexture = null;
+      layer.baseInternalSampleMap = null;
+      layer.internalSampleMap = null;
       layer.activeInternalFile = null;
       if (layer.poseAssets && layer.poseAssets.size > 0) {
         for (const pa of layer.poseAssets.values()) {
@@ -1716,7 +1724,11 @@ export class WebGL2RigEngine {
           this.gl.deleteTexture(layer.baseInternalTexture);
           layer.baseInternalTexture = null;
         }
-        if (layer.activePose === "normal") layer.internalTexture = null;
+        layer.baseInternalSampleMap = null;
+        if (layer.activePose === "normal") {
+          layer.internalTexture = null;
+          layer.internalSampleMap = null;
+        }
         layer.activeInternalFile = null;
       } else if (forceReload || !layer.baseInternalTexture || layer.activeInternalFile !== targetFile) {
         const isDirectUrl =
@@ -1733,13 +1745,16 @@ export class WebGL2RigEngine {
           try {
             if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
             const tex = this._createTexture(decoded.source, true);
+            const intSampleMap = this._buildLayerSampleMap(decoded.source, decoded.texRect, false);
             if (layer.baseInternalTexture) {
               this.gl.deleteTexture(layer.baseInternalTexture);
             }
             layer.baseInternalTexture = tex;
+            layer.baseInternalSampleMap = intSampleMap;
             layer.activeInternalFile = targetFile;
             if (layer.activePose === "normal") {
               layer.internalTexture = tex;
+              layer.internalSampleMap = intSampleMap;
             }
           } finally {
             if (decoded.close) decoded.close();
@@ -1792,6 +1807,7 @@ export class WebGL2RigEngine {
               );
               const oldPa = layer.poseAssets.get(poseName);
               let poseInternalTex = null;
+              let poseInternalSampleMap = null;
               if (typeof poseSpec.internalFile === "string" && poseSpec.internalFile.length > 0) {
                 const piRel = poseSpec.internalFile;
                 const piDirect =
@@ -1807,6 +1823,7 @@ export class WebGL2RigEngine {
                   try {
                     if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
                     poseInternalTex = this._createTexture(piDecoded.source, true);
+                    poseInternalSampleMap = this._buildLayerSampleMap(piDecoded.source, piDecoded.texRect, false);
                   } finally {
                     if (piDecoded.close) piDecoded.close();
                   }
@@ -1825,10 +1842,12 @@ export class WebGL2RigEngine {
                 bbox: poseDefProxy.bbox,
                 zOverride: typeof poseSpec.zOverride === "number" ? poseSpec.zOverride : 120,
                 internalTexture: poseInternalTex,
+                internalSampleMap: poseInternalSampleMap,
               };
               layer.poseAssets.set(poseName, newPa);
               if (layer.activePose === poseName && poseInternalTex) {
                 layer.internalTexture = poseInternalTex;
+                layer.internalSampleMap = poseInternalSampleMap;
               }
               if (oldPa) {
                 if (oldPa.internalTexture) this.gl.deleteTexture(oldPa.internalTexture);
@@ -2010,6 +2029,8 @@ export class WebGL2RigEngine {
         texture: asset.texture,
         internalTexture: null,
         baseInternalTexture: null,
+        internalSampleMap: null,
+        baseInternalSampleMap: null,
         activeInternalFile: null,
         rimMaskTex: asset.rimMaskTex || null,
         hasMipmap: Boolean(asset.hasMipmap),

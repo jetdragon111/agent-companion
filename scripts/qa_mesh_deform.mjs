@@ -17,7 +17,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { MechaSharkRig, evalTorsoDeform } from "../viewer/rig.js";
-import { DestructionController, registerDestructionTool } from "../viewer/destruction.js";
+import { DestructionController, registerDestructionTool, projectPointToArmSleeve, unprojectArmSleeveToPoint } from "../viewer/destruction.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.dirname(__dirname);
@@ -1814,21 +1814,31 @@ function runSuite9PhysicalDestruction(manifest) {
     };
   }
 
-  // 1) Calm stoic aim-dwell guard, real-time arm pursuit & ZERO fake guard intercept on unblocked body hits
+  // 1) Calm outside body, snappy guard raise on body hover, prompt lower on exit & ZERO fake guard intercept
   {
     const { eng, rig, dmg, cueLog } = createDestructionHarness();
-    // Hovering in transparent margin beside Mecha-Shark or a brief 0.15s pass-through MUST stay calm (no frantic arm flapping!)
+    // Hovering in transparent margin beside Mecha-Shark or a very brief 0.05s flick MUST stay calm
     dmg.updateThreatPointer(cw * 0.12, 760, true);
-    for (let i = 0; i < 30; i++) rig.update(1 / 60, 1 / 60);
+    for (let i = 0; i < 20; i++) rig.update(1 / 60, 1 / 60);
     assert(dmg.threat.armLGuardPose === "normal" && dmg.threat.armRGuardPose === "normal", "[Suite 9] Cursor in outer margin must NOT trigger frantic guard");
     dmg.updateThreatPointer(cw * 0.5, 280, true);
-    for (let i = 0; i < 9; i++) rig.update(1 / 60, 1 / 60); // 0.15s < 0.30s calm aim-dwell
-    assert(dmg.threat.armLGuardPose === "normal", "[Suite 9] Brief 0.15s pass-through over head must stay calm before aim-dwell");
+    for (let i = 0; i < 3; i++) rig.update(1 / 60, 1 / 60); // 0.05s < 0.09s calm aim-dwell
+    assert(dmg.threat.armLGuardPose === "normal", "[Suite 9] Very brief 0.05s flick over head must stay calm before aim-dwell");
 
-    // Deliberate aim over head (>0.30s dwell) smoothly raises both arms into guard_high
-    for (let i = 0; i < 40; i++) rig.update(1 / 60, 1 / 60);
-    assert(dmg.threat.armLGuardPose === "guard_high", `[Suite 9] Expected guard_high over head after aim-dwell, got ${dmg.threat.armLGuardPose}`);
-    assert(dmg.threat.armRGuardPose === "guard_high", `[Suite 9] Expected R guard_high over head after aim-dwell, got ${dmg.threat.armRGuardPose}`);
+    // Deliberate aim over head raises guard snappily (~0.25s)
+    for (let i = 0; i < 16; i++) rig.update(1 / 60, 1 / 60);
+    assert(dmg.threat.armLGuardPose === "guard_high", `[Suite 9] Expected snappy guard_high over head, got ${dmg.threat.armLGuardPose}`);
+    assert(dmg.threat.armRGuardPose === "guard_high", `[Suite 9] Expected snappy R guard_high over head, got ${dmg.threat.armRGuardPose}`);
+
+    // Moving mouse back outside body lowers guard promptly (~0.35s)
+    dmg.updateThreatPointer(cw * 0.08, 280, true);
+    for (let i = 0; i < 24; i++) rig.update(1 / 60, 1 / 60);
+    assert(dmg.threat.armLGuardPose === "normal" && dmg.threat.armLGuardAmt < 0.35, `[Suite 9] Guard must lower promptly after cursor leaves body (pose=${dmg.threat.armLGuardPose}, amt=${dmg.threat.armLGuardAmt.toFixed(2)})`);
+
+    // Re-raise guard_high over head for subsequent belly unguarded check
+    dmg.updateThreatPointer(cw * 0.5, 280, true);
+    for (let i = 0; i < 24; i++) rig.update(1 / 60, 1 / 60);
+    assert(dmg.threat.armLGuardPose === "guard_high", `[Suite 9] Expected guard_high re-raised over head, got ${dmg.threat.armLGuardPose}`);
 
     // Strike exposed torso_base belly while arms are up at head -> MUST NOT fake-redirect onto arms!
     const torsoHit = { layerId: "torso_base", zone: "abs", x: 876, y: 1180, fracX: 0.5, fracY: 0.70 };
@@ -2251,9 +2261,45 @@ function runSuite9PhysicalDestruction(manifest) {
     assert(dmg.getDanglingCables().length === 0, "[Suite 9] Repair must clear all dangling cables");
     assert(eng.layerMap.get("leg_left").pose.opacity === 1 && eng.layerMap.get("leg_right").pose.opacity === 1, "[Suite 9] Repair must restore both legs");
     assert(Math.abs(eng.layerMap.get("pelvis_base").pose.ty) < 12, `[Suite 9] Repair must restore pelvis to standing height, got ty=${eng.layerMap.get("pelvis_base").pose.ty.toFixed(1)}`);
+
+    // 8e) Arm-sleeve forearm-to-idle calibration: guard_middle forearm scar MUST stay on normal forearm (never jump onto tricep!)
+    const bonesL = manifest.rigConfig.destruction.armBones.left;
+    for (const [fx, fy] of [[1300, 1020], [1340, 910]]) {
+      const uv = projectPointToArmSleeve(bonesL.guard_middle, fx, fy);
+      assert(uv && uv.t > 0.48, `[Suite 9] guard_middle forearm (${fx},${fy}) misclassified onto upper arm (t=${uv?.t?.toFixed(3)})`);
+      const idlePt = unprojectArmSleeveToPoint(bonesL.normal, uv.t, uv.s);
+      assert(idlePt && idlePt.y > 960, `[Suite 9] guard_middle forearm (${fx},${fy}) mapped above elbow in normal pose (y=${idlePt?.y?.toFixed(1)})`);
+    }
+
+    // 8f) Floating armor island pruning: small disconnected exterior shard in transparent margin gets cleanly erased
+    const pelvisL = eng.layerMap.get("pelvis_base");
+    const smW = 40, smH = 40;
+    const extData = new Uint8Array(smW * smH);
+    const intData = new Uint8Array(smW * smH);
+    for (let y = 10; y <= 30; y++) {
+      for (let x = 10; x <= 30; x++) {
+        extData[y * smW + x] = 255;
+        intData[y * smW + x] = 255;
+      }
+    }
+    for (let y = 15; y <= 20; y++) {
+      for (let x = 2; x <= 6; x++) {
+        extData[y * smW + x] = 255;
+      }
+    }
+    pelvisL.texRect = [0, 0, smW * 4, smH * 4];
+    pelvisL.sampleMap = { offsetX: 0, offsetY: 0, width: smW, height: smH, scale: 4, channels: 1, data: extData };
+    pelvisL.internalSampleMap = { offsetX: 0, offsetY: 0, width: smW, height: smH, scale: 4, channels: 1, data: intData };
+    pelvisL.internalTexture = {};
+    const pSurf = dmg._ensureSurface("pelvis_base");
+    const pruned = dmg._pruneFloatingArmorIslands(pSurf);
+    assert(pruned >= 1, `[Suite 9] Expected floating outer armor shard to be pruned, got pruned=${pruned}`);
+    const shardIdx = (Math.round((17 / smH) * pSurf.h) * pSurf.w + Math.round((4 / smW) * pSurf.w)) * 4;
+    const bodyIdx = (Math.round((20 / smH) * pSurf.h) * pSurf.w + Math.round((20 / smW) * pSurf.w)) * 4;
+    assert(pSurf.data[shardIdx] >= 158 && pSurf.data[bodyIdx] === 0, `[Suite 9] Island pruning must erase shard (${pSurf.data[shardIdx]}) while keeping main body intact (${pSurf.data[bodyIdx]})`);
   }
 
-  return { checks: 70 };
+  return { checks: 74 };
 }
 
 function main() {

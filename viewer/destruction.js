@@ -101,10 +101,10 @@ const MASK_SCALE = 4;
 const EXT_BREACH_CAP = 0.62;
 const EXT_BREACH_CAP_BYTE = 158;
 
-// MDS-aligned physical defense timings (calm stoic posture; deliberate guard without frantic twitching)
-const PREEMPTIVE_HOLD_SEC = 0.65;
-const CALM_AIM_DWELL_SEC = 0.30;
-const ALERT_AIM_DWELL_SEC = 0.06;
+// MDS-aligned physical defense timings (calm over margins, snappy raise on body hover, prompt lower on exit)
+const PREEMPTIVE_HOLD_SEC = 0.14;
+const CALM_AIM_DWELL_SEC = 0.09;
+const ALERT_AIM_DWELL_SEC = 0.02;
 const COMBAT_ALERT_SEC = 5.0;
 const BLIND_REACTION_LATENCY_SEC = 0.36;
 const BLIND_GUARD_HOLD_SEC = 2.65;
@@ -112,8 +112,8 @@ const ONE_EYE_BLIND_SIDE_HESITATION_SEC = 0.42;
 const ONE_EYE_SEEING_SIDE_HESITATION_SEC = 0.10;
 const DROWSY_GUARD_HESITATION_SEC = 0.52;
 const DROWSY_GUARD_SPEED_SCALE = 0.28;
-const POSE_SWITCH_COOLDOWN_SEC = 0.34;
-const BASE_GUARD_TRACK_SPEED_PX = 1280; // Calm, deliberate hydraulic tracking (no jittery snapping)
+const POSE_SWITCH_COOLDOWN_SEC = 0.24;
+const BASE_GUARD_TRACK_SPEED_PX = 1850; // Crisp hydraulic tracking without jittery pose oscillation
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
@@ -172,18 +172,24 @@ function distToRect(x, y, rect) {
 /**
  * Project a layer-local point (lx, ly) onto a 2-segment anatomical arm bone
  * (`shoulder -> elbow -> wrist`) into normalized sleeve coordinates `(t, s)`:
- *   t in [0, 1] along arm length (0 = shoulder, 0.48 = elbow, 1 = wrist/hand)
- *   s in [-1.5, 1.5] across arm width (- = inner, + = outer armor side)
+ *   t in [0, 0.48] along upper arm (shoulder -> elbow), [0.48, 1.32] along forearm & fist
+ *   s in [-1.5, 1.5] across arm width (+ = outer metallic armor side, - = inner bicep/palm side)
+ *
+ * When `bone.forearmFront === true` (guard poses where the raised forearm occludes the upper arm),
+ * any point inside the foreground forearm capsule ALWAYS maps to the forearm segment so forearm
+ * battle scars never jump back onto the tricep/upper arm when lowering to idle!
  */
 export function projectPointToArmSleeve(bone, lx, ly) {
   if (!bone || !bone.shoulder || !bone.elbow || !bone.wrist) return null;
-  const hw = Math.max(24, Number(bone.halfWidth) || 140);
+  const uhw = Math.max(24, Number(bone.upperHalfWidth ?? bone.halfWidth) || 135);
+  const fhw = Math.max(24, Number(bone.forearmHalfWidth ?? bone.halfWidth) || 125);
+  const sideSign = bone.sideSign || 1;
   const segs = [
-    { a: bone.shoulder, b: bone.elbow, t0: 0.0, t1: 0.48 },
-    { a: bone.elbow, b: bone.wrist, t0: 0.48, t1: 1.0 },
+    { a: bone.shoulder, b: bone.elbow, t0: 0.0, t1: 0.48, hw: uhw, maxU: 1.0 },
+    { a: bone.elbow, b: bone.wrist, t0: 0.48, t1: 1.0, hw: fhw, maxU: 1.32 },
   ];
 
-  let best = null;
+  const evals = [null, null];
   for (let i = 0; i < 2; i++) {
     const seg = segs[i];
     const ax = seg.a[0], ay = seg.a[1];
@@ -191,27 +197,32 @@ export function projectPointToArmSleeve(bone, lx, ly) {
     const vx = bx - ax, vy = by - ay;
     const len2 = Math.max(1, vx * vx + vy * vy);
     const len = Math.sqrt(len2);
-    const u = clamp(((lx - ax) * vx + (ly - ay) * vy) / len2, 0, 1);
+    const rawU = ((lx - ax) * vx + (ly - ay) * vy) / len2;
+    const u = clamp(rawU, 0, seg.maxU);
     const px = ax + vx * u;
     const py = ay + vy * u;
     const dx = lx - px;
     const dy = ly - py;
     const dist = Math.hypot(dx, dy);
-    const sideSign = bone.sideSign || 1;
-    const nx = (-vy / len) * sideSign;
-    const ny = (vx / len) * sideSign;
-    const signedS = (dx * nx + dy * ny) / hw;
-    const score = i === 1 && bone.forearmFront ? dist * 0.82 : dist;
-    if (!best || score < best.score) {
-      best = {
-        t: seg.t0 + (seg.t1 - seg.t0) * u,
-        s: clamp(signedS, -1.5, 1.5),
-        dist,
-        score,
-      };
-    }
+    // Consistent outer-armor normal across all 4 poses: (+s = outer armor, -s = inner bicep/palm)
+    const nx = (vy / len) * sideSign;
+    const ny = (-vx / len) * sideSign;
+    const signedS = (dx * nx + dy * ny) / seg.hw;
+    evals[i] = {
+      t: seg.t0 + (seg.t1 - seg.t0) * u,
+      s: clamp(signedS, -1.5, 1.5),
+      dist,
+      rawU,
+      hw: seg.hw,
+    };
   }
-  return best;
+
+  const upper = evals[0];
+  const fore = evals[1];
+  if (bone.forearmFront && fore.rawU >= -0.10 && fore.rawU <= 1.38 && fore.dist <= fore.hw * 1.08) {
+    return fore;
+  }
+  return fore.dist < upper.dist ? fore : upper;
 }
 
 /**
@@ -220,24 +231,27 @@ export function projectPointToArmSleeve(bone, lx, ly) {
  */
 export function unprojectArmSleeveToPoint(bone, t, s) {
   if (!bone || !bone.shoulder || !bone.elbow || !bone.wrist) return null;
-  const hw = Math.max(24, Number(bone.halfWidth) || 140);
+  const uhw = Math.max(24, Number(bone.upperHalfWidth ?? bone.halfWidth) || 135);
+  const fhw = Math.max(24, Number(bone.forearmHalfWidth ?? bone.halfWidth) || 125);
   const sideSign = bone.sideSign || 1;
-  const ct = clamp(t, 0, 1);
-  let a, b, u;
+  const ct = clamp(t, 0, 1.32);
+  let a, b, u, hw;
   if (ct <= 0.48) {
     a = bone.shoulder;
     b = bone.elbow;
     u = ct / 0.48;
+    hw = uhw;
   } else {
     a = bone.elbow;
     b = bone.wrist;
     u = (ct - 0.48) / 0.52;
+    hw = fhw;
   }
   const vx = b[0] - a[0];
   const vy = b[1] - a[1];
   const len = Math.max(1, Math.hypot(vx, vy));
-  const nx = (-vy / len) * sideSign;
-  const ny = (vx / len) * sideSign;
+  const nx = (vy / len) * sideSign;
+  const ny = (-vx / len) * sideSign;
   return {
     x: a[0] + vx * u + nx * s * hw,
     y: a[1] + vy * u + ny * s * hw,
@@ -1127,7 +1141,222 @@ export class DestructionController {
       this._paintSpiderwebCracks(surf, mx, my, crackR, spec.crackRays, seed, spec.crackStrength ?? 0.9);
     }
 
+    if (breachR > 0.5 && !spec.skipIslandPrune) {
+      this._pruneFloatingArmorIslands(surf);
+    }
+
     surf.dirty = true;
+  }
+
+  /**
+   * Detect & break off small disconnected armor shards left floating in empty transparent space
+   * (e.g. outer shoulder/hip rims or tail/brow pieces severed from the main body) plus tiny
+   * isolated paint specks inside craters, emitting metal shrapnel particles from broken shards.
+   */
+  _pruneFloatingArmorIslands(surf) {
+    const layer = this.engine?.layerMap?.get(surf.layerId);
+    const extMap = layer?.sampleMap;
+    if (!layer || !extMap || !surf?.data) return 0;
+
+    const { data, w, h, texRect } = surf;
+    const total = w * h;
+    if (total <= 0 || total > 300000) return 0;
+
+    const isCutoutMode =
+      !layer.internalTexture &&
+      (layer.id === "brow_l" || layer.id === "brow_r" || Boolean(layer.def?.breachCutout));
+    const intMap = layer.internalSampleMap || null;
+
+    if (!surf._visBuf || surf._visBuf.length !== total) {
+      surf._visBuf = new Uint8Array(total);
+      surf._intBuf = new Uint8Array(total);
+      surf._seenBuf = new Uint8Array(total);
+      surf._queueBuf = new Int32Array(total);
+    }
+    const visBuf = surf._visBuf;
+    const intBuf = surf._intBuf;
+    const seenBuf = surf._seenBuf;
+    const queue = surf._queueBuf;
+
+    const [rx, ry, rw, rh] = texRect;
+    const invW = rw / Math.max(1, w);
+    const invH = rh / Math.max(1, h);
+
+    const sampleAlpha = (sm, lx, ly) => {
+      if (!sm) return 0;
+      const sx = Math.round((lx - (sm.offsetX || 0)) / sm.scale);
+      const sy = Math.round((ly - (sm.offsetY || 0)) / sm.scale);
+      if (sx < 0 || sx >= sm.width || sy < 0 || sy >= sm.height) return 0;
+      return sm.channels === 1 ? sm.data[sy * sm.width + sx] : sm.data[(sy * sm.width + sx) * 2];
+    };
+
+    const canCutTransparent = Boolean(intMap) || isCutoutMode;
+    let prunedCount = 0;
+
+    // Pass 1: Disconnected visible shards floating in transparent void (where internal texture is empty)
+    if (canCutTransparent) {
+      for (let my = 0; my < h; my++) {
+        const ly = ry + (my + 0.5) * invH;
+        const row = my * w;
+        for (let mx = 0; mx < w; mx++) {
+          const lx = rx + (mx + 0.5) * invW;
+          const idx = row + mx;
+          const extOpaque = sampleAlpha(extMap, lx, ly) >= 34;
+          const intOpaque = !isCutoutMode && intMap ? sampleAlpha(intMap, lx, ly) >= 28 : false;
+          intBuf[idx] = intOpaque ? 1 : 0;
+          visBuf[idx] = extOpaque && (data[idx * 4] < 120 || intOpaque) ? 1 : 0;
+        }
+      }
+
+      seenBuf.fill(0);
+      const comps = [];
+      let largestSize = 0;
+      let largestIdx = -1;
+
+      for (let i = 0; i < total; i++) {
+        if (!visBuf[i] || seenBuf[i]) continue;
+        let head = 0;
+        let tail = 0;
+        queue[tail++] = i;
+        seenBuf[i] = 1;
+        const cells = [];
+        let sumX = 0;
+        let sumY = 0;
+        let hasSolidInternal = false;
+
+        while (head < tail) {
+          const cur = queue[head++];
+          cells.push(cur);
+          const cx = cur % w;
+          const cy = (cur / w) | 0;
+          sumX += cx;
+          sumY += cy;
+          if (intBuf[cur]) hasSolidInternal = true;
+
+          if (cx > 0 && visBuf[cur - 1] && !seenBuf[cur - 1]) { seenBuf[cur - 1] = 1; queue[tail++] = cur - 1; }
+          if (cx + 1 < w && visBuf[cur + 1] && !seenBuf[cur + 1]) { seenBuf[cur + 1] = 1; queue[tail++] = cur + 1; }
+          if (cy > 0 && visBuf[cur - w] && !seenBuf[cur - w]) { seenBuf[cur - w] = 1; queue[tail++] = cur - w; }
+          if (cy + 1 < h && visBuf[cur + w] && !seenBuf[cur + w]) { seenBuf[cur + w] = 1; queue[tail++] = cur + w; }
+        }
+
+        const cIdx = comps.length;
+        comps.push({ cells, sumX, sumY, hasSolidInternal });
+        if (cells.length > largestSize) {
+          largestSize = cells.length;
+          largestIdx = cIdx;
+        }
+      }
+
+      if (comps.length > 1) {
+        const maxShardCells = Math.max(260, Math.round(largestSize * 0.16));
+        const vfx = this.engine?.vfx;
+        for (let ci = 0; ci < comps.length; ci++) {
+          if (ci === largestIdx) continue;
+          const comp = comps[ci];
+          if (comp.cells.length > maxShardCells || comp.hasSolidInternal) continue;
+          prunedCount++;
+
+          // Fill shard + 2-cell halo (strictly where internal is transparent) so linear-filter bevel rings vanish 100%
+          for (let k = 0; k < comp.cells.length; k++) {
+            const cur = comp.cells[k];
+            const cx = cur % w;
+            const cy = (cur / w) | 0;
+            const y0 = Math.max(0, cy - 2);
+            const y1 = Math.min(h - 1, cy + 2);
+            const x0 = Math.max(0, cx - 2);
+            const x1 = Math.min(w - 1, cx + 2);
+            for (let ny = y0; ny <= y1; ny++) {
+              const nrow = ny * w;
+              for (let nx = x0; nx <= x1; nx++) {
+                const nIdx = nrow + nx;
+                if (intBuf[nIdx]) continue;
+                const dIdx = nIdx * 4;
+                const prevR = data[dIdx];
+                if (prevR < EXT_BREACH_CAP_BYTE) {
+                  data[dIdx] = EXT_BREACH_CAP_BYTE;
+                  if (prevR < 115) surf.breachPx++;
+                }
+                if (nx === cx && ny === cy) {
+                  data[dIdx + 1] = 0;
+                  data[dIdx + 2] = 0;
+                  data[dIdx + 3] = 0;
+                }
+              }
+            }
+          }
+
+          if (vfx && comp.cells.length >= 6 && typeof vfx.spawnDamageImpact === "function") {
+            const lx = rx + (comp.sumX / comp.cells.length + 0.5) * invW;
+            const ly = ry + (comp.sumY / comp.cells.length + 0.5) * invH;
+            const wp = this.engine.transformLayerPoint(surf.layerId, lx, ly);
+            vfx.spawnDamageImpact(wp.x, wp.y, {
+              tool: "hammer",
+              guarded: false,
+              didBreach: true,
+              isInternalHit: false,
+              dirX: wp.x >= (this.engine.canvasWidth || 1752) * 0.5 ? 1 : -1,
+            });
+          }
+        }
+      }
+    }
+
+    // Pass 2: Prune tiny isolated unbreached exterior paint specks (< 85 mask cells) stranded inside craters
+    for (let my = 0; my < h; my++) {
+      const ly = ry + (my + 0.5) * invH;
+      const row = my * w;
+      for (let mx = 0; mx < w; mx++) {
+        const lx = rx + (mx + 0.5) * invW;
+        const idx = row + mx;
+        visBuf[idx] = sampleAlpha(extMap, lx, ly) >= 34 && data[idx * 4] < 115 ? 1 : 0;
+      }
+    }
+    seenBuf.fill(0);
+    const extComps = [];
+    let extLargest = 0;
+    let extLargestIdx = -1;
+    for (let i = 0; i < total; i++) {
+      if (!visBuf[i] || seenBuf[i]) continue;
+      let head = 0;
+      let tail = 0;
+      queue[tail++] = i;
+      seenBuf[i] = 1;
+      const cells = [];
+      while (head < tail) {
+        const cur = queue[head++];
+        cells.push(cur);
+        const cx = cur % w;
+        const cy = (cur / w) | 0;
+        if (cx > 0 && visBuf[cur - 1] && !seenBuf[cur - 1]) { seenBuf[cur - 1] = 1; queue[tail++] = cur - 1; }
+        if (cx + 1 < w && visBuf[cur + 1] && !seenBuf[cur + 1]) { seenBuf[cur + 1] = 1; queue[tail++] = cur + 1; }
+        if (cy > 0 && visBuf[cur - w] && !seenBuf[cur - w]) { seenBuf[cur - w] = 1; queue[tail++] = cur - w; }
+        if (cy + 1 < h && visBuf[cur + w] && !seenBuf[cur + w]) { seenBuf[cur + w] = 1; queue[tail++] = cur + w; }
+      }
+      const cIdx = extComps.length;
+      extComps.push(cells);
+      if (cells.length > extLargest) {
+        extLargest = cells.length;
+        extLargestIdx = cIdx;
+      }
+    }
+    if (extComps.length > 1) {
+      for (let ci = 0; ci < extComps.length; ci++) {
+        if (ci === extLargestIdx) continue;
+        const cells = extComps[ci];
+        if (cells.length >= 85) continue;
+        prunedCount++;
+        for (let k = 0; k < cells.length; k++) {
+          const dIdx = cells[k] * 4;
+          const prevR = data[dIdx];
+          if (prevR < EXT_BREACH_CAP_BYTE) {
+            data[dIdx] = EXT_BREACH_CAP_BYTE;
+            if (prevR < 115) surf.breachPx++;
+          }
+        }
+      }
+    }
+
+    return prunedCount;
   }
 
   /**
@@ -1172,9 +1401,15 @@ export class DestructionController {
     surf.wearPx = 0;
     surf.crackPx = 0;
     if (bone && this._armStamps[key].length > 0) {
-      for (const rec of this._armStamps[key]) {
+      for (let i = 0; i < this._armStamps[key].length; i++) {
+        const rec = this._armStamps[key][i];
         const pt = unprojectArmSleeveToPoint(bone, rec.t, rec.s);
-        if (pt) this._stampSurface(surf, pt.x, pt.y, rec.spec);
+        if (pt) {
+          this._stampSurface(surf, pt.x, pt.y, {
+            ...rec.spec,
+            skipIslandPrune: i < this._armStamps[key].length - 1,
+          });
+        }
       }
     }
     surf.dirty = true;
@@ -2424,24 +2659,31 @@ export class DestructionController {
     const effSpeedScale = clamp(speedScale, 0.16, 1.0);
     const effRiseScale = clamp(riseScale, 0.22, 1.0);
 
-    // Smooth engage/disengage ramp (calm, deliberate mechanical raise — never twitchy)
-    const riseRate = (4.6 - dmgFactor * 1.8) * effRiseScale;
-    const fallRate = stunned ? 9.5 : 3.2;
+    // Snappy hydraulic engage/disengage ramp (calm outside body, fast raise on hover, prompt lower on exit)
+    const riseRate = (9.5 - dmgFactor * 3.0) * effRiseScale;
+    const fallRate = stunned ? 11.0 : 7.5;
     const targetEng = activeGuard ? 1.0 : 0.0;
     p.engage = clamp(p.engage + (targetEng > p.engage ? riseRate : -fallRate) * safeDt, 0, 1);
 
-    // Chase (goalX, goalY) at finite mechanical servo speed (degrades when damaged / drowsy / 1-eye!)
+    // Chase (goalX, goalY) at finite mechanical servo speed (degrades when damaged / drowsy / 1-eye!).
+    // When raising fresh from rest (`normal`), initialize aim directly at the target height so the arm
+    // raises straight into `guard_high` / `guard_middle` / `guard_low` without getting stuck in mid-guard.
     if (activeGuard) {
       const clampedGoalX = clamp(goalX, W * 0.16, W * 0.84);
       const clampedGoalY = clamp(goalY, H * 0.09, H * 0.62);
-      const maxSpeed = BASE_GUARD_TRACK_SPEED_PX * (1.0 - dmgFactor * 0.52) * effSpeedScale;
-      const dx = clampedGoalX - p.aimX;
-      const dy = clampedGoalY - p.aimY;
-      const dist = Math.hypot(dx, dy);
-      if (dist > 0.5) {
-        const step = Math.min(dist, maxSpeed * safeDt);
-        p.aimX += (dx / dist) * step;
-        p.aimY += (dy / dist) * step;
+      if (this._armPoses[side] === "normal" && p.engage < 0.22) {
+        p.aimX = clampedGoalX;
+        p.aimY = clampedGoalY;
+      } else {
+        const maxSpeed = BASE_GUARD_TRACK_SPEED_PX * (1.0 - dmgFactor * 0.52) * effSpeedScale;
+        const dx = clampedGoalX - p.aimX;
+        const dy = clampedGoalY - p.aimY;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 0.5) {
+          const step = Math.min(dist, maxSpeed * safeDt);
+          p.aimX += (dx / dist) * step;
+          p.aimY += (dy / dist) * step;
+        }
       }
     }
 
