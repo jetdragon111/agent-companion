@@ -1195,14 +1195,18 @@ export class DestructionController {
         }
 
         if (internalDelta > 0.01 && internalR > 0.5 && prevR >= EXT_BREACH_CAP_BYTE - 18) {
-          const effIR = internalR * (1.0 + fbm * 0.28);
+          const effIR = internalR * (1.0 + fbm * 0.22);
           const normI = ellipDist / Math.max(0.5, effIR);
           if (normI < 1.0) {
-            // Smooth parabolic concave dent profile (1 - r^2) with zero hard outer step cliff
-            const fall = 1.0 - normI * normI;
-            const addBytes = Math.round(fall * internalDelta * (255 - EXT_BREACH_CAP_BYTE));
-            const baseR = Math.max(prevR, EXT_BREACH_CAP_BYTE);
-            data[idx] = clampByte(baseR + addBytes);
+            // C1-smooth cubic bell ((1 - r^2)^2) + asymptotic accumulation so repeated hits deepen
+            // the 3D concave bowl smoothly without hard puddle edges or flat 255 plateaus
+            const t = 1.0 - normI * normI;
+            const fall = t * t;
+            const range = 255 - EXT_BREACH_CAP_BYTE;
+            const prevNorm = clamp((prevR - EXT_BREACH_CAP_BYTE) / range, 0, 1);
+            const gain = clamp(fall * internalDelta * 0.72, 0, 0.85);
+            const nextNorm = prevNorm + (1.0 - prevNorm) * gain;
+            data[idx] = clampByte(EXT_BREACH_CAP_BYTE + Math.round(nextNorm * range));
           }
         }
         const nextR = data[idx];

@@ -7,6 +7,7 @@ import { WebGL2ParticleVFX } from "./vfx.js";
 
 const VERT_SRC = `#version 300 es
 precision highp float;
+precision highp int;
 
 in vec2  aLocalPos;   // Pixel position in master canvas (0..W, 0..H)
 in vec2  aTexCoord;   // Normalized UV in master canvas (0..1, 0..1)
@@ -29,6 +30,9 @@ uniform vec4 uSoftJiggle;     // (primaryX, primaryY, secondaryX, secondaryY) in
 uniform vec4 uSoftJiggleAux;  // Independent right-side soft-body pair (chestRX, chestRY / thighRX, thighRY) in px
 uniform vec2 uPelvisSoft;     // (pelvisX, pelvisY) in px for torso_base groin musculature
 uniform vec4 uSoftImpulse;    // (pokeDx, pokeDy, pokeFracX, pokeFracY) localized elastic bounce
+uniform int  uUseDamage;      // 1 when destruction damage mask is active on this layer
+uniform sampler2D uDamageTex; // RGBA8: R=breach/internal depth, G=cracks, B=scorch, A=heat
+uniform int  uHasInternalTex; // 1 when pixel-aligned rigid internal machinery texture is present
 
 out vec2 vTexCoord;
 out vec2 vMaskCoord;
@@ -276,6 +280,21 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
 void main() {
   vec2 softDisp;
   vec2 deformed = applyLocalDeform(aLocalPos, aBBoxFrac, aSoftWeight, softDisp);
+  // Rigid endoskeleton lock: where exterior synthetic muscle is breached and exposes internal
+  // steel machinery, smoothly dampen elastic softDisp right on the mesh while keeping structural
+  // breath/lean/recoil 100% intact (eliminates BOTH jelly metal wobble AND hollow-belly parallax).
+  if (uUseDamage == 1 && uHasInternalTex == 1) {
+    vec2 bStep = vec2(0.032, 0.024);
+    float bC = textureLod(uDamageTex, aTexCoord, 0.0).r;
+    float bL = textureLod(uDamageTex, clamp(aTexCoord - vec2(bStep.x, 0.0), vec2(0.002), vec2(0.998)), 0.0).r;
+    float bR = textureLod(uDamageTex, clamp(aTexCoord + vec2(bStep.x, 0.0), vec2(0.002), vec2(0.998)), 0.0).r;
+    float bU = textureLod(uDamageTex, clamp(aTexCoord - vec2(0.0, bStep.y), vec2(0.002), vec2(0.998)), 0.0).r;
+    float bD = textureLod(uDamageTex, clamp(aTexCoord + vec2(0.0, bStep.y), vec2(0.002), vec2(0.998)), 0.0).r;
+    float localBreach = clamp((bC * 0.40 + (bL + bR + bU + bD) * 0.15) / 0.62, 0.0, 1.0);
+    float metalStiff = smoothstep(0.08, 0.56, localBreach) * 0.94;
+    deformed -= softDisp * metalStiff;
+    softDisp *= (1.0 - metalStiff);
+  }
   vec3 worldPos = uWorldMat * vec3(deformed, 1.0);
   vec3 clipPos = uViewProj * worldPos;
   gl_Position = vec4(clipPos.xy, 0.0, 1.0);
@@ -291,6 +310,7 @@ void main() {
 
 const FRAG_SRC = `#version 300 es
 precision highp float;
+precision highp int;
 
 in vec2 vTexCoord;
 in vec2 vMaskCoord;
@@ -558,25 +578,24 @@ void main() {
       float innerAlpha = 1.0;
       float effHeat = heat;
       if (uHasInternalTex == 1) {
-        // 2.5D embedded endoskeleton parallax: internal machinery & its damage shading lock 100%
-        // to the exact same 50%-damped intUv frame (zero sliding or floating marks!).
-        vec2 intUv = clamp(vTexCoord + vSoftDisp * 0.50 * uTexelSize, vec2(0.002), vec2(0.998));
+        // Zero-parallax lock: VERT_SRC already stiffens elastic softDisp on breached regions while
+        // preserving structural breath/lean/recoil, so intUv == vTexCoord eliminates hollow gaps AND wobble.
+        vec2 intUv = vTexCoord;
         vec4 iTex = texture(uInternalTex, intUv);
         innerAlpha = iTex.a;
         innerRgb = iTex.rgb;
 
         vec4 intDmgSample = texture(uDamageTex, intUv);
         float intDmgRaw = clamp((intDmgSample.r - 0.62) / 0.38, 0.0, 1.0);
-        float intDmgLoc = smoothstep(0.03, 0.92, intDmgRaw);
+        float intCrackLoc = intDmgSample.g;
         effHeat = mix(heat, intDmgSample.a, innerHole);
 
-        if (intDmgLoc > 0.01 && innerAlpha > 0.85) {
+        if ((intDmgRaw > 0.008 || intCrackLoc > 0.04) && innerAlpha > 0.85) {
           float iBaseLum = dot(innerRgb, vec3(0.299, 0.587, 0.114));
-          // Strictly protect black ink outlines & deep crevices from ever crushing to pure black
+          // Protect dark ink outlines & pipe seams from crushing or wobbling
           float iNotInk = smoothstep(0.08, 0.22, iBaseLum);
           if (iNotInk > 0.01) {
-            vec3 iOrigRgb = innerRgb;
-            // Internal-only height gradient (strips exterior breach 0..0.62 before differencing)
+            // Internal-only concave depth gradient (strips exterior breach 0..0.62 before differencing)
             vec2 idStep = uTexelSize * 8.0;
             float dL = clamp((texture(uDamageTex, intUv - vec2(idStep.x, 0.0)).r - 0.62) / 0.38, 0.0, 1.0);
             float dR = clamp((texture(uDamageTex, intUv + vec2(idStep.x, 0.0)).r - 0.62) / 0.38, 0.0, 1.0);
@@ -584,29 +603,41 @@ void main() {
             float dD = clamp((texture(uDamageTex, intUv + vec2(0.0, idStep.y)).r - 0.62) / 0.38, 0.0, 1.0);
             vec2 iGrad = vec2(dR - dL, dD - dU);
 
-            // Top-left key light matching exterior armor bevel:
-            // +concaveSlope = top-left inner wall (cast shadow), -concaveSlope = bottom-right inner wall (catch-light)
+            // 1) Ink-safe micro-buckle (<= 1.2px) on smooth metallic faces only (never bends dark outlines/pipes)
+            float buckleW = iNotInk * smoothstep(0.04, 0.40, intDmgRaw);
+            if (buckleW > 0.05) {
+              vec2 iBuckleUv = clamp(iGrad * 3.2 * buckleW, vec2(-1.2), vec2(1.2)) * uTexelSize;
+              vec4 bInner = texture(uInternalTex, clamp(intUv + iBuckleUv, vec2(0.002), vec2(0.998)));
+              if (bInner.a > 0.92) {
+                float bLum = dot(bInner.rgb, vec3(0.299, 0.587, 0.114));
+                float safeBoth = smoothstep(0.14, 0.26, min(iBaseLum, bLum));
+                innerRgb = mix(innerRgb, bInner.rgb, safeBoth * 0.72);
+              }
+            }
+
+            // 2) True 3D neutral-metal concave dent shading (top-left cast shadow wall vs bottom-right specular crease)
+            // Smooth C1 bell depth with unlocked dynamic range (down to 0.28x on steep shadowed wall, NO flat puddle!)
             float concaveSlope = dot(iGrad, vec2(0.7071, 0.7071));
+            float bowlAO = pow(intDmgRaw, 1.15) * 0.52;
+            float wallShadow = clamp(concaveSlope * 1.85, 0.0, 0.52);
+            float wallLight = clamp(-concaveSlope * 2.15, 0.0, 0.55) * smoothstep(0.02, 0.22, intDmgRaw);
 
-            // Clean soft-cel recessed shadow (ZERO UV warp, ZERO blotchy noise, ZERO 1/4-res blurry crack smears)
-            float lumCarry = smoothstep(0.10, 0.42, iBaseLum);
-            float baseRecess = smoothstep(0.06, 0.58, intDmgLoc) * 0.54 + smoothstep(0.45, 0.95, intDmgLoc) * 0.20;
-            float castShade = smoothstep(0.04, 0.44, concaveSlope) * 0.46;
-            float shadeAmt = clamp((baseRecess + castShade) * iNotInk * (0.45 + 0.55 * lumCarry), 0.0, 0.70);
+            float darkFactor = clamp(1.0 - (bowlAO + wallShadow) * iNotInk, 0.28, 1.0);
+            innerRgb *= darkFactor * vec3(0.97, 0.98, 1.01);
+            innerRgb = clamp(
+              innerRgb * (1.0 + wallLight * 0.38 * iNotInk) + vec3(0.18, 0.19, 0.21) * wallLight * iNotInk,
+              0.0,
+              1.0
+            );
 
-            // Cool steel-blue cel shadow tint (preserves crisp anime metal readability instead of muddy grey/black)
-            vec3 coolShadowTint = mix(vec3(1.0), vec3(0.56, 0.62, 0.76), shadeAmt);
-            innerRgb *= coolShadowTint;
-
-            // Subtle crisp metallic catch-light rim on the bottom-right slope facing top-left light
-            float catchRim = smoothstep(0.05, 0.40, -concaveSlope)
-              * smoothstep(0.04, 0.35, intDmgLoc)
-              * (1.0 - smoothstep(0.55, 0.92, intDmgLoc))
-              * iNotInk;
-            innerRgb = clamp(innerRgb + vec3(0.11, 0.13, 0.16) * catchRim, 0.0, 1.0);
-
-            // Guaranteed cool ambient floor so struck internals NEVER crush to pitch black
-            innerRgb = max(innerRgb, iOrigRgb * vec3(0.58, 0.63, 0.74));
+            // 3) Crisp exterior-style metallic spiderweb cracks & scratches (bright bare-steel edge + thin dark core)
+            float crackGate = smoothstep(0.03, 0.18, intDmgRaw) * iNotInk;
+            if (intCrackLoc > 0.04 && crackGate > 0.01) {
+              float cEdge = smoothstep(0.12, 0.44, intCrackLoc) * (1.0 - smoothstep(0.44, 0.80, intCrackLoc)) * crackGate;
+              float cCore = smoothstep(0.38, 0.80, intCrackLoc) * crackGate;
+              innerRgb = mix(innerRgb, clamp(innerRgb * 1.28 + vec3(0.09, 0.10, 0.11), 0.0, 0.94), cEdge * 0.55);
+              innerRgb = mix(innerRgb, vec3(0.05, 0.06, 0.07), cCore * 0.80);
+            }
           }
         }
       } else if (uHasInternalTex == 0) {
@@ -627,7 +658,7 @@ void main() {
 
       // Overhang drop shadow inside breach + crisp sheared metallic thickness bevel on the lip
       float shadowLip = clamp((1.0 - bTL) * 0.78 + (1.0 - jaggedBreach) * 0.44, 0.0, 0.82);
-      innerRgb *= mix(vec3(1.0), vec3(0.64, 0.68, 0.76), shadowLip * 0.78);
+      innerRgb *= mix(vec3(1.0), vec3(0.58, 0.60, 0.64), shadowLip * 0.78);
       float bevelLight = clamp(0.42 + (bBR - bTL) * 0.85, 0.16, 0.96);
       vec3 bevelCol = mix(vec3(0.20, 0.23, 0.28), vec3(0.72, 0.78, 0.85), bevelLight);
 
