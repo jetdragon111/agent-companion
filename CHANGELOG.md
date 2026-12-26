@@ -2,6 +2,12 @@
 
 All notable changes to Agent Companion are documented in this file.
 
+## v2.0.1
+
+- Brought all severed hip dangling wires and hoses (`leg_left`, `leg_right`) in front of `pelvis_base` (`z = 19`) and widened their horizontal spacing and fan angles across the hip sockets so bundles no longer hide behind the pelvis or clump together.
+- Removed the 6-bomb silent eviction cap in `OrdnanceManager` (`viewer/destruction-physics.js`) so planting 7+ sticky bombs simultaneously no longer deletes earlier planted bombs (replaced with a generous 48-charge safety ceiling).
+- Added a Destruction Mode overview and preview image (`assets/preview/destruction_mode.webp`) to `README.md` and `README.ko.md`.
+
 ## v2.0.0
 
 ### Opt-In 2.5D Mechanical Destruction Mode (Mecha-Shark, Full Edition)

@@ -1,6 +1,6 @@
 [package]
 name = "agent-companion"
-version = "2.0.0"
+version = "2.0.1"
 description = "Agent Companion WebGL2 2.5D Desktop Companion"
 authors = ["Agent Companion Contributors"]
 edition = "2021"
