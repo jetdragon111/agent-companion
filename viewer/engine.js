@@ -438,6 +438,42 @@ void main() {
     float breach = clamp(rawBreach / 0.62, 0.0, 1.0);
     float intDmg = smoothstep(0.64, 0.98, rawBreach);
 
+    // Phase D4: Physical Dent / Surface Buckling Pass on battered interior exterior armor
+    // Strictly guarded away from silhouette edges & dark ink lines so outline sharpness stays 100% intact.
+    float dentField = clamp(crack * 0.72 + scorch * 0.45 + breach * 0.35, 0.0, 1.0);
+    if (dentField > 0.14 && breach < 0.56) {
+      vec2 dStep = uTexelSize * 6.0;
+      float aL = textureLod(uTex, vTexCoord - vec2(dStep.x, 0.0), 0.0).a;
+      float aR = textureLod(uTex, vTexCoord + vec2(dStep.x, 0.0), 0.0).a;
+      float aU = textureLod(uTex, vTexCoord - vec2(0.0, dStep.y), 0.0).a;
+      float aD = textureLod(uTex, vTexCoord + vec2(0.0, dStep.y), 0.0).a;
+      float interiorSafe = smoothstep(0.88, 0.98, min(min(aL, aR), min(aU, aD)));
+      float notInk = smoothstep(0.08, 0.22, fragLum);
+      float dentWeight = interiorSafe * notInk * (1.0 - smoothstep(0.28, 0.56, breach));
+      if (dentWeight > 0.01) {
+        vec4 dL = texture(uDamageTex, vTexCoord - vec2(dStep.x, 0.0));
+        vec4 dR = texture(uDamageTex, vTexCoord + vec2(dStep.x, 0.0));
+        vec4 dU = texture(uDamageTex, vTexCoord - vec2(0.0, dStep.y));
+        vec4 dD = texture(uDamageTex, vTexCoord + vec2(0.0, dStep.y));
+        float fL = dL.g * 0.72 + dL.b * 0.45 + clamp(dL.r / 0.62, 0.0, 1.0) * 0.35;
+        float fR = dR.g * 0.72 + dR.b * 0.45 + clamp(dR.r / 0.62, 0.0, 1.0) * 0.35;
+        float fU = dU.g * 0.72 + dU.b * 0.45 + clamp(dU.r / 0.62, 0.0, 1.0) * 0.35;
+        float fD = dD.g * 0.72 + dD.b * 0.45 + clamp(dD.r / 0.62, 0.0, 1.0) * 0.35;
+        vec2 dentGrad = vec2(fR - fL, fD - fU);
+        // Subtle inward concave UV buckle (max <= 3.0 canonical px) preserving crisp ink & silhouettes
+        vec2 buckleUv = clamp(dentGrad * 3.0 * dentWeight, vec2(-3.0), vec2(3.0)) * uTexelSize;
+        vec4 buckledTex = texture(uTex, vTexCoord + buckleUv);
+        if (buckledTex.a > 0.92) {
+          float bLum = dot(buckledTex.rgb, vec3(0.299, 0.587, 0.114));
+          float keepInk = smoothstep(0.08, 0.20, bLum);
+          rgb = mix(rgb, buckledTex.rgb * uTint * uIntensity, dentWeight * keepInk * 0.65);
+        }
+        // Directional metallic concave shading (recessed upper-left shadow + lower-right specular crease)
+        float slope = clamp(dot(dentGrad, vec2(0.7071, 0.7071)) * 1.45, -0.45, 0.45) * dentWeight;
+        rgb = clamp(rgb * (1.0 + slope * 0.34) + max(0.0, slope) * vec3(0.07, 0.08, 0.10), 0.0, 1.0);
+      }
+    }
+
     if (scorch > 0.01) {
       rgb = mix(rgb, rgb * vec3(0.20, 0.19, 0.21), clamp(scorch * 0.78, 0.0, 0.78));
     }
@@ -1613,7 +1649,30 @@ export class WebGL2RigEngine {
                 texRect
               );
               const oldPa = layer.poseAssets.get(poseName);
-              layer.poseAssets.set(poseName, {
+              let poseInternalTex = null;
+              if (typeof poseSpec.internalFile === "string" && poseSpec.internalFile.length > 0) {
+                const piRel = poseSpec.internalFile;
+                const piDirect =
+                  piRel.startsWith("/") ||
+                  piRel.startsWith("http://") ||
+                  piRel.startsWith("https://") ||
+                  piRel.startsWith("skin://") ||
+                  piRel.startsWith("data:") ||
+                  piRel.startsWith("blob:");
+                const piUrl = piDirect ? piRel : this.assetsBaseUrl + piRel;
+                try {
+                  const piDecoded = await this._loadImageSource(piUrl, texRect);
+                  try {
+                    if (reqId !== this._internalReqId || !this.destruction?.enabled) return;
+                    poseInternalTex = this._createTexture(piDecoded.source, true);
+                  } finally {
+                    if (piDecoded.close) piDecoded.close();
+                  }
+                } catch (piErr) {
+                  console.warn("[Engine] Optional guard pose internal '%s:%s' failed to load:", layer.id, poseName, piErr);
+                }
+              }
+              const newPa = {
                 file: relFile,
                 texture,
                 rimMaskTex,
@@ -1623,8 +1682,12 @@ export class WebGL2RigEngine {
                 texRect,
                 bbox: poseDefProxy.bbox,
                 zOverride: typeof poseSpec.zOverride === "number" ? poseSpec.zOverride : 120,
-                internalTexture: null,
-              });
+                internalTexture: poseInternalTex,
+              };
+              layer.poseAssets.set(poseName, newPa);
+              if (layer.activePose === poseName && poseInternalTex) {
+                layer.internalTexture = poseInternalTex;
+              }
               if (oldPa) {
                 if (oldPa.internalTexture) this.gl.deleteTexture(oldPa.internalTexture);
                 this._disposeAsset(oldPa);
@@ -2523,28 +2586,27 @@ export class WebGL2RigEngine {
   }
 
   /**
-   * Pixel-accurate hit-test against character layers (front-to-back) & manifest body zones.
-   * Returns null if clicking transparent empty space.
+   * Pixel-accurate hit-test against character layers in canonical canvas pixel space.
+   * Used both by pointer clicks (`hitTestPoint`) and 2D ballistic ordnance arrival checks.
    */
-  hitTestPoint(clientX, clientY) {
+  hitTestCanvasPoint(canvasX, canvasY) {
     if (!this.manifest || this.layers.length === 0) return null;
-    const pt = this.screenToCanvas(clientX, clientY);
-    if (pt.x < 0 || pt.x > this.canvasWidth || pt.y < 0 || pt.y > this.canvasHeight + this.legExtendPx) {
+    if (canvasX < 0 || canvasX > this.canvasWidth || canvasY < 0 || canvasY > this.canvasHeight + this.legExtendPx) {
       return null;
     }
 
-    // 1. Find topmost opaque character layer under pointer (evaluating inverse world matrix)
+    // 1. Find topmost opaque character layer under point (evaluating inverse world matrix)
     let hitLayer = null;
-    let localX = pt.x;
-    let localY = pt.y;
+    let localX = canvasX;
+    let localY = canvasY;
 
     const hitOrder = this._renderLayers.length === this.layers.length ? this._renderLayers : this.layers;
     for (let i = hitOrder.length - 1; i >= 0; i--) {
       const layer = hitOrder[i];
       if (layer.pose.opacity <= 0.02 || !layer.sampleMap) continue;
       const m = this._getInvWorldMat(layer);
-      const lx = m[0] * pt.x + m[3] * pt.y + m[6];
-      const ly = this._unwarpLocalY(layer, lx, m[1] * pt.x + m[4] * pt.y + m[7]);
+      const lx = m[0] * canvasX + m[3] * canvasY + m[6];
+      const ly = this._unwarpLocalY(layer, lx, m[1] * canvasX + m[4] * canvasY + m[7]);
       const sm = layer.sampleMap;
       const sx = Math.round((lx - (sm.offsetX || 0)) / sm.scale);
       const sy = Math.round((ly - (sm.offsetY || 0)) / sm.scale);
@@ -2649,6 +2711,16 @@ export class WebGL2RigEngine {
       fracX,
       fracY,
     };
+  }
+
+  /**
+   * Pixel-accurate hit-test against character layers (front-to-back) & manifest body zones.
+   * Returns null if clicking transparent empty space.
+   */
+  hitTestPoint(clientX, clientY) {
+    if (!this.manifest || this.layers.length === 0) return null;
+    const pt = this.screenToCanvas(clientX, clientY);
+    return this.hitTestCanvasPoint(pt.x, pt.y);
   }
 
   setCameraPreset(presetName, immediate = false) {
@@ -3068,9 +3140,95 @@ export class WebGL2RigEngine {
       }
     }
 
+    // Phase D4: Render tumbling severed limb debris using existing GPU layer meshes/textures (0 extra VRAM)
+    const debrisList = this.destruction?.getSeveredDebris?.();
+    if (debrisList && debrisList.length > 0) {
+      if (blendMode !== 0) {
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        blendMode = 0;
+      }
+      if (lastUseMask !== 0) {
+        gl.uniform1i(u.useMask, 0);
+        lastUseMask = 0;
+      }
+      if (lastIsBloom !== 0) {
+        gl.uniform1i(u.isBloom, 0);
+        lastIsBloom = 0;
+      }
+      if (lastBlush !== 0) {
+        gl.uniform1f(u.blush, 0.0);
+        lastBlush = 0;
+      }
+      if (lastSuitPattern !== 0.0) {
+        gl.uniform1f(u.suitPattern, 0.0);
+        lastSuitPattern = 0.0;
+      }
+      if (lastHipFeather !== 0.0) {
+        gl.uniform1f(u.hipSeamFeather, 0.0);
+        lastHipFeather = 0.0;
+      }
+      if (lastRimInt !== 0.0) {
+        gl.uniform1f(u.rimIntensity, 0.0);
+        lastRimInt = 0.0;
+      }
+      for (let i = 0; i < debrisList.length; i++) {
+        const d = debrisList[i];
+        if (d.opacity <= 0.004) continue;
+        const layer = this.layerMap.get(d.partId);
+        if (!layer || !layer.mesh) continue;
+
+        const dMat = mat3LocalPivotInto(
+          d.pivotX,
+          d.pivotY,
+          d.x - d.pivotX,
+          d.y - d.pivotY,
+          d.rot,
+          1.0,
+          1.0,
+          this._tmpLocalMat
+        );
+        gl.bindVertexArray(layer.mesh.vao);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, layer.texture);
+        gl.uniform2f(u.texelSize, layer.invTexW, layer.invTexH);
+        gl.uniformMatrix3fv(u.worldMat, false, dMat);
+        gl.uniform2f(u.pivotPx, d.pivotX, d.pivotY);
+        gl.uniform1i(u.deformMode, 0);
+        gl.uniform3f(u.tint, 1.0, 1.0, 1.0);
+        gl.uniform1f(u.intensity, 1.0);
+        gl.uniform1f(u.opacity, d.opacity);
+
+        gl.activeTexture(gl.TEXTURE3);
+        const dmgTex = this.destruction.getLayerDamageTexture(layer.id);
+        if (dmgTex) {
+          gl.bindTexture(gl.TEXTURE_2D, dmgTex);
+          if (lastUseDamage !== 1) {
+            gl.uniform1i(u.useDamage, 1);
+            lastUseDamage = 1;
+          }
+          if (layer.internalTexture) {
+            gl.activeTexture(gl.TEXTURE4);
+            gl.bindTexture(gl.TEXTURE_2D, layer.internalTexture);
+            if (lastHasInternal !== 1) {
+              gl.uniform1i(u.hasInternalTex, 1);
+              lastHasInternal = 1;
+            }
+          } else if (lastHasInternal !== 0) {
+            gl.uniform1i(u.hasInternalTex, 0);
+            lastHasInternal = 0;
+          }
+        } else if (lastUseDamage !== 0) {
+          gl.uniform1i(u.useDamage, 0);
+          lastUseDamage = 0;
+        }
+        gl.drawElements(gl.TRIANGLES, layer.mesh.count, gl.UNSIGNED_SHORT, 0);
+      }
+    }
+
     gl.bindVertexArray(null);
 
-    // 2D WebGL2 Particle VFX pass (smoke, sparks, done sparkles, working data ticks)
-    this.vfx.render(viewProj);
+    // 2D WebGL2 Particle VFX + Active Ballistic/Attached Ordnance pass
+    const ordnanceVisuals = this.destruction?.getOrdnanceVisuals?.() || null;
+    this.vfx.render(viewProj, ordnanceVisuals);
   }
 }

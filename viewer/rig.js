@@ -1481,7 +1481,10 @@ export class MechaSharkRig {
     const rawSafeDt = Math.max(0, Math.min(Number(dt) || 0, 0.08));
     const dmgCtrl = this.destruction && this.destruction.enabled ? this.destruction : null;
     if (dmgCtrl) {
-      dmgCtrl.update(rawSafeDt);
+      dmgCtrl.update(rawSafeDt, this);
+    }
+    if (this.destruction && this.destruction.errorStressCracks && typeof this.destruction.updateAgentStress === "function") {
+      this.destruction.updateAgentStress(rawSafeDt, this);
     }
     const safeDt = dmgCtrl && dmgCtrl.getHitstopActive() ? rawSafeDt * 0.12 : rawSafeDt;
     const realDt = Math.max(rawSafeDt, Math.min(Number(wallDt) || rawSafeDt, 3600));
@@ -2316,9 +2319,11 @@ export class MechaSharkRig {
     }
 
     // Tail: root-led hybrid armored arc for base wag & music bob + 3-segment FK touch follow-through
+    const severedMap = dmgFaults?.severedParts || null;
     const tailLayer = L.tail;
     if (tailLayer) {
       const p = tailLayer.pose;
+      p.opacity = severedMap?.tail_back ? 0.0 : 1.0;
       p.tx = hipSwayPx; p.ty = crouchPx; p.rot = tailA0 * 0.85;
       p.deformParams[0] = tailA0; p.deformParams[1] = tailA1; p.deformParams[2] = tailA2; p.deformParams[3] = 0;
     }
@@ -2350,15 +2355,38 @@ export class MechaSharkRig {
       shRX = defOut[0]; shRY = defOut[1];
     }
 
+    const selfAidAction = dmgFaults?.selfAidAction || "none";
+    const selfAidSide = dmgFaults?.selfAidSide || null;
+    const selfAidPhase = dmgFaults?.selfAidPhase || 0;
+    const selfAidRotFor = (side) => {
+      if (selfAidSide !== side || selfAidAction === "none") return 0;
+      if (selfAidAction === "brush_off") return Math.sin(selfAidPhase) * 0.095;
+      if (selfAidAction === "pat_fire") return Math.sin(selfAidPhase) * 0.070;
+      if (selfAidAction === "plug_leak") return Math.sin(selfAidPhase) * 0.015;
+      return 0;
+    };
+    const selfAidTyFor = (side) => {
+      if (selfAidSide !== side || selfAidAction === "none") return 0;
+      if (selfAidAction === "pat_fire") return Math.abs(Math.sin(selfAidPhase)) * 7.5;
+      if (selfAidAction === "brush_off") return Math.cos(selfAidPhase) * 5.0;
+      return 0;
+    };
+
     const armLLayer = L.armL;
     if (armLLayer) {
       const p = armLLayer.pose;
-      const canSteerL = Boolean(dmgThreat && !dmgFaults?.armLDisabled && !coreOffline && !armLShorted);
+      p.opacity = severedMap?.arm_left ? 0.0 : 1.0;
+      const canSteerL = Boolean(dmgThreat && !dmgFaults?.armLDisabled && !dmgFaults?.armLSevered && !coreOffline && !armLShorted);
       // Clean distortion-free rigid guard rotation anchored to collarbone seam (0px collarbone gap, 0% warp)
       const armLDroopY = dmgFaults?.armLDisabled || coreOffline ? 12.0 : 0.0;
       p.tx = shLX + (canSteerL ? dmgThreat.armLTx : 0);
-      p.ty = shLY + this._smoothArmLiftY + armLDroopY + (canSteerL ? dmgThreat.armLTy : 0);
-      p.rot = clamp((armLHasGuardSprite ? clamp(armLRot * 0.45, -0.05, 0.05) : armLRot) + (canSteerL ? dmgThreat.armLRot : 0), -0.32, 0.32);
+      p.ty = shLY + this._smoothArmLiftY + armLDroopY + (canSteerL ? dmgThreat.armLTy + selfAidTyFor("left") : 0);
+      p.rot = clamp(
+        (armLHasGuardSprite ? clamp(armLRot * 0.45, -0.05, 0.05) : armLRot) +
+          (canSteerL ? dmgThreat.armLRot + selfAidRotFor("left") : 0),
+        -0.32,
+        0.32
+      );
       p.deformParams[0] = clamp(sp.armL.v * 0.055 * physStr * this.motionScale.armLag * (armLHasGuardSprite ? 0.16 : 1.0), -0.16, 0.16);
       p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
       p.softJiggle[0] = armLSX; p.softJiggle[1] = armLSY; p.softJiggle[2] = 0; p.softJiggle[3] = 0;
@@ -2367,11 +2395,17 @@ export class MechaSharkRig {
     const armRLayer = L.armR;
     if (armRLayer) {
       const p = armRLayer.pose;
-      const canSteerR = Boolean(dmgThreat && !dmgFaults?.armRDisabled && !coreOffline && !armRShorted);
+      p.opacity = severedMap?.arm_right ? 0.0 : 1.0;
+      const canSteerR = Boolean(dmgThreat && !dmgFaults?.armRDisabled && !dmgFaults?.armRSevered && !coreOffline && !armRShorted);
       const armRDroopY = dmgFaults?.armRDisabled || coreOffline ? 12.0 : 0.0;
       p.tx = shRX + (canSteerR ? dmgThreat.armRTx : 0);
-      p.ty = shRY + this._smoothArmLiftY + armRDroopY + (canSteerR ? dmgThreat.armRTy : 0);
-      p.rot = clamp((armRHasGuardSprite ? clamp(armRRot * 0.45, -0.05, 0.05) : armRRot) + (canSteerR ? dmgThreat.armRRot : 0), -0.32, 0.32);
+      p.ty = shRY + this._smoothArmLiftY + armRDroopY + (canSteerR ? dmgThreat.armRTy + selfAidTyFor("right") : 0);
+      p.rot = clamp(
+        (armRHasGuardSprite ? clamp(armRRot * 0.45, -0.05, 0.05) : armRRot) +
+          (canSteerR ? dmgThreat.armRRot + selfAidRotFor("right") : 0),
+        -0.32,
+        0.32
+      );
       p.deformParams[0] = clamp(sp.armR.v * 0.055 * physStr * this.motionScale.armLag * (armRHasGuardSprite ? 0.16 : 1.0), -0.16, 0.16);
       p.deformParams[1] = 0; p.deformParams[2] = 0; p.deformParams[3] = 0;
       p.softJiggle[0] = armRSX; p.softJiggle[1] = armRSY; p.softJiggle[2] = 0; p.softJiggle[3] = 0;
@@ -2442,6 +2476,7 @@ export class MechaSharkRig {
     const finLayer = L.fin;
     if (finLayer) {
       const p = finLayer.pose;
+      p.opacity = severedMap?.dorsal_fin ? 0.0 : 1.0;
       p.tx = -parallaxX * 0.34;
       p.ty = -parallaxY * 0.22 + this._smoothFinLiftY;
       p.rot = clamp(finLag, -0.13, 0.13);
@@ -2468,6 +2503,7 @@ export class MechaSharkRig {
     const jawLayer = L.jaw;
     if (jawLayer) {
       const p = jawLayer.pose;
+      p.opacity = severedMap?.jaw_lower ? 0.0 : 1.0;
       p.tx = parallaxX * 0.04; p.ty = parallaxY * 0.04; p.rot = 0;
       p.deformParams[0] = jawOpen; p.deformParams[1] = jawDropPx; p.deformParams[2] = mouthWidth; p.deformParams[3] = cornerLift;
     }
@@ -2743,6 +2779,9 @@ export class MechaSharkRig {
         this.destruction.faults.shortCircuitStunTimer > 0 ||
         this.destruction.faults.partStatus?.anyFire ||
         this.destruction.faults.partStatus?.anyShorted ||
+        this.destruction.faults.selfAidAction !== "none" ||
+        this.destruction.debris?.hasActiveDebris() ||
+        this.destruction.ordnance?.hasActiveOrdnance() ||
         this.destruction.faults.opticGlitchTimer > 0 ||
         this.destruction.getHitstopActive())
     ) {

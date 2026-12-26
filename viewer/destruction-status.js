@@ -261,6 +261,7 @@ registerStatusEffect({
         for (let i = 0; i < neighbors.length; i++) {
           const nid = neighbors[i];
           if (mgr.hasEffect(nid, "fire")) continue;
+          if (mgr.ctrl.debris?.isSevered(nid)) continue;
           // Conduct faster into oil-soaked neighbors, gentler into dry intact armor
           const hasOil = mgr.hasEffect(nid, "oil_leak");
           const mult = hasOil ? 3.2 : 0.72 + mgr._nextRand() * 0.48;
@@ -376,6 +377,43 @@ export class PartStatusManager {
       if (inst.effectId === effectId) out.push(inst.partId);
     }
     return out;
+  }
+
+  /**
+   * Remove all active status effects & residual heat belonging to a severed part.
+   */
+  removePartEffects(partId) {
+    if (!partId) return;
+    for (const [key, inst] of this.effects) {
+      if (inst.partId === partId) {
+        this.effects.delete(key);
+      }
+    }
+    this.partHeat.delete(partId);
+  }
+
+  /**
+   * Autonomous self-aid (`pat_fire`) suppression: pats down active flames on `partId`,
+   * rapidly reducing burn duration and cooling heat until extinguished.
+   */
+  suppressFire(partId, drainSec = 3.2) {
+    const inst = this.getEffect(partId, "fire");
+    if (!inst) return false;
+    const isFuelFed =
+      partId === "torso_base" &&
+      this.ctrl.components.fuel_tank.leaking &&
+      this.ctrl.components.fuel_tank.fuel > 0.01;
+    const effDrain = isFuelFed ? drainSec * 0.45 : drainSec;
+    inst.burnRemaining = Math.max(0, (inst.burnRemaining || 0) - effDrain);
+    inst.intensity = clamp(inst.intensity - (isFuelFed ? 0.14 : 0.24), 0.22, 1.5);
+    const curHeat = this.partHeat.get(partId) || 0;
+    this.partHeat.set(partId, Math.max(0, curHeat - 28));
+    if (!isFuelFed && inst.burnRemaining <= 0.05) {
+      this.effects.delete(this._key(partId, "fire"));
+      this.partHeat.set(partId, 12);
+      return true; // Extinguished!
+    }
+    return false;
   }
 
   _defaultPartLocalAnchor(partId) {

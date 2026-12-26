@@ -83,7 +83,7 @@
 
 ## Getting Started
 
-1. Download **`Agent-Companion-windows-x64.zip`** from [Releases](../../releases/latest).
+1. Download **`Agent-Companion-windows-x64.zip`** (lightweight companion-only Lite edition) or **`Agent-Companion-Destruction-windows-x64.zip`** (Full edition adding an opt-in 2.5D Mechanical Destruction Mode for Mecha-Shark) from [Releases](../../releases/latest).
 2. Extract the zip and run **`Agent-Companion.exe`**.
 3. Passive log watching works automatically for Antigravity and Codex. For instant turn/approval notifications, press <kbd>H</kbd> (or click the gear icon) > **System & Integration**, and optionally enable **Antigravity Global Hook** and/or **Codex Global Hook** (no Python required).
 
@@ -161,9 +161,12 @@ Windows 10/11, Visual Studio C++ Build Tools, Rust (stable MSVC), Node.js 20+.
 Close any running `Agent-Companion.exe` (or `agent-companion.exe`) instance before rebuilding so Windows does not lock the binary during linking.
 
 ```powershell
-# Tauri v2 (WebView2 + NSIS/MSI installers)
+# Tauri v2 Full edition (WebView2 + NSIS/MSI installers, includes opt-in Destruction Mode)
 npm install
 npm run build
+
+# Tauri v2 Lite edition (companion-only, strips Destruction Mode modules and assets)
+npm run build:lite
 ```
 
 Browser-only dev server (Python 3):

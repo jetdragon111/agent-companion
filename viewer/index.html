@@ -84,6 +84,19 @@
           <polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2"></polygon>
         </svg>
       </button>
+      <button class="dtool-btn" data-dtool="flamethrower" title="Flamethrower (Drag)" aria-label="Flamethrower" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 22c4.2 0 7-2.9 7-7 0-3.2-2-6.1-4.8-8.7-.3 2-1.3 3.2-2.7 3.7.4-2.8-.6-5.7-3-8C8 5.2 5 8.8 5 14.5 5 19 8.1 22 12 22z"></path>
+        </svg>
+      </button>
+      <button class="dtool-btn" data-dtool="sticky_bomb" title="Sticky Bomb" aria-label="Sticky Bomb" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="14" r="7"></circle>
+          <path d="M14.5 7.5 17 5"></path>
+          <path d="M17 5c1.5-1.5 3.5-1 4 .5"></path>
+          <circle cx="11" cy="14" r="2" fill="currentColor"></circle>
+        </svg>
+      </button>
     </div>
     <span class="dbar-sep" aria-hidden="true"></span>
     <button class="dbar-action" id="btnFloatRepair" title="Repair All (R)">
@@ -318,6 +331,10 @@
               <span data-i18n="lblDestructionMode">Enable Destruction</span>
               <span class="switch-pill" aria-hidden="true"></span>
             </button>
+            <button class="switch-row" id="swErrorStressCracks" role="switch" aria-checked="false" title="Show cosmetic armor stress cracks during prolonged agent errors or overheat (auto-repaired on Done)">
+              <span data-i18n="lblErrorStressCracks">Error / Overheat Cracks</span>
+              <span class="switch-pill" aria-hidden="true"></span>
+            </button>
             <div class="destruction-controls-wrap dimmed" id="destructionControlsWrap">
               <div class="destruction-hud-tools" id="destructionHudTools" role="group" aria-label="Destruction Tool">
                 <button class="seg-btn active" data-dtool="hammer" title="Impact Hammer" aria-pressed="true">
@@ -331,6 +348,12 @@
                 </button>
                 <button class="seg-btn" data-dtool="shock" title="Arc Taser" aria-pressed="false">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2"></polygon></svg>
+                </button>
+                <button class="seg-btn" data-dtool="flamethrower" title="Flamethrower (Drag)" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22c4.2 0 7-2.9 7-7 0-3.2-2-6.1-4.8-8.7-.3 2-1.3 3.2-2.7 3.7.4-2.8-.6-5.7-3-8C8 5.2 5 8.8 5 14.5 5 19 8.1 22 12 22z"></path></svg>
+                </button>
+                <button class="seg-btn" data-dtool="sticky_bomb" title="Sticky Bomb" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="14" r="7"></circle><path d="M14.5 7.5 17 5"></path><path d="M17 5c1.5-1.5 3.5-1 4 .5"></path><circle cx="11" cy="14" r="2" fill="currentColor"></circle></svg>
                 </button>
               </div>
               <button class="switch-row" id="swAutoGuard" role="switch" aria-checked="true" title="Automatically raise intact left/right arm to guard incoming weapon strikes">
@@ -496,6 +519,8 @@
         enabled: false,
         tool: "hammer",
         autoGuard: false,
+        errorStressCracks: false,
+        isSupported() { return false; },
         threat: {
           active: false,
           visionActive: false,
@@ -509,10 +534,18 @@
           shortCircuitStunTimer: 0,
           opticGlitchTimer: 0,
           partStatus: null,
+          severedParts: null,
+          selfAidAction: "none",
+          selfAidSide: null,
+          selfAidPhase: 0,
         },
+        debris: { hasActiveDebris: () => false },
+        ordnance: { hasActiveOrdnance: () => false },
         setEnabled() {},
         setTool() {},
         setAutoGuard() {},
+        setErrorStressCracks() {},
+        updateAgentStress() {},
         repairAll() {},
         updateThreatPointer() {},
         applyImpact() { return null; },
@@ -521,6 +554,8 @@
         onCharacterLoaded() {},
         getHitstopActive() { return false; },
         getLayerDamageTexture() { return null; },
+        getSeveredDebris() { return null; },
+        getOrdnanceVisuals() { return null; },
         getSnapshot() { return { enabled: false, supported: false }; },
       };
     }
@@ -829,6 +864,8 @@
           btnHeat2: "Heat T2",
           secDestruction: "Destruction Mode",
           lblDestructionMode: "Enable Destruction",
+          lblErrorStressCracks: "Error / Overheat Cracks",
+          tipErrorStressCracks: "Show cosmetic armor stress cracks during prolonged agent errors or overheat (auto-repaired on Done)",
           lblAutoGuard: "Auto Guard",
           btnRepairAll: "Repair All",
           btnRepairShort: "Repair",
@@ -836,6 +873,8 @@
           toolLaser: "Laser Cutter (Drag)",
           toolRailgun: "Railgun Shot",
           toolShock: "Arc Taser",
+          toolFlamethrower: "Flamethrower (Drag)",
+          toolStickyBomb: "Sticky Bomb",
           tipExitDestruction: "Exit Destruction Mode",
           tipDragDestructionBar: "Drag to move (double-click to dock beside settings)",
           dmgBubbles: {
@@ -851,6 +890,11 @@
             fuel_rupture: "Fuel tank ruptured!",
             part_fire: "Warning: localized thermal fire ignited!",
             short_circuit: "Localized short circuit detected!",
+            limb_severed: "Critical structural failure — part severed!",
+            bomb_attached: "Warning: explosive charge attached!",
+            bomb_brushed_off: "Explosive charge removed.",
+            self_aid_pat: "Suppressing localized fire...",
+            self_aid_plug: "Sealing fuel tank leak...",
             core_offline: "Power core offline — total system shutdown.",
             repaired: "Hull integrity restored.",
           },
@@ -967,6 +1011,8 @@
           btnHeat2: "과열 2단계",
           secDestruction: "파괴 모드",
           lblDestructionMode: "파괴 모드 켜기",
+          lblErrorStressCracks: "오류 · 과열 균열",
+          tipErrorStressCracks: "장시간 에이전트 오류 또는 과열 시 외장갑에 장식용 스트레스 균열을 표시합니다 (완료 시 자동 복구)",
           lblAutoGuard: "자동 방어 (가드)",
           btnRepairAll: "전체 수리",
           btnRepairShort: "수리",
@@ -974,6 +1020,8 @@
           toolLaser: "레이저 커터 (드래그)",
           toolRailgun: "관통 레일건",
           toolShock: "전기 쇼크",
+          toolFlamethrower: "화염방사기 (드래그)",
+          toolStickyBomb: "점착 폭탄",
           tipExitDestruction: "파괴 모드 종료",
           tipDragDestructionBar: "드래그하여 위치 이동 (더블클릭 시 설정 옆으로 복귀)",
           dmgBubbles: {
@@ -989,6 +1037,11 @@
             fuel_rupture: "연료 탱크 파열!",
             part_fire: "경고: 부위 화재 발생!",
             short_circuit: "국부 합선 발생!",
+            limb_severed: "치명적 구조 파손 — 파츠 절단!",
+            bomb_attached: "경고: 점착 폭탄 부착 감지!",
+            bomb_brushed_off: "부착 폭탄을 떼어냈습니다.",
+            self_aid_pat: "부위 화재 진압 시도 중...",
+            self_aid_plug: "연료 탱크 누출 압박 지혈 중...",
             core_offline: "동력 코어 정지 — 전체 시스템 차단.",
             repaired: "외장 및 구동계 수리 완료.",
           },
@@ -1420,6 +1473,13 @@
         const showSuit = engine.features?.suitFinish !== false;
         if (suitSmoothGroupEl) suitSmoothGroupEl.style.display = showSuit ? "" : "none";
         if (suitPatternGroupEl) suitPatternGroupEl.style.display = showSuit ? "" : "none";
+        const showDestruction = DESTRUCTION_FEATURE_ENABLED && Boolean(destruction.isSupported?.());
+        const secDestr = document.getElementById("secDestruction");
+        const barDestr = document.getElementById("destructionBar");
+        if (secDestr) secDestr.style.display = showDestruction ? "" : "none";
+        if (barDestr && !showDestruction) barDestr.style.display = "none";
+        else if (barDestr) barDestr.style.display = "";
+        syncDestructionUi();
       }
       syncCharacterFeatureUi();
 
@@ -1909,6 +1969,8 @@
           laser: dict.toolLaser,
           railgun: dict.toolRailgun,
           shock: dict.toolShock,
+          flamethrower: dict.toolFlamethrower,
+          sticky_bomb: dict.toolStickyBomb,
         };
         document.querySelectorAll("[data-dtool]").forEach((b) => {
           const tip = toolTipMap[b.dataset.dtool];
@@ -1921,6 +1983,8 @@
         if (btnExitD && dict.tipExitDestruction) btnExitD.title = dict.tipExitDestruction;
         const dbarGripEl = document.getElementById("dbarGrip");
         if (dbarGripEl && dict.tipDragDestructionBar) dbarGripEl.title = dict.tipDragDestructionBar;
+        const swStressEl = document.getElementById("swErrorStressCracks");
+        if (swStressEl && dict.tipErrorStressCracks) swStressEl.title = dict.tipErrorStressCracks;
         syncStateBadgeUi(rig.stateName, currentStatusDetail);
         syncUpdateUi();
         if (persistLocal) {
@@ -2533,7 +2597,14 @@
 
       // Destruction Mode Controls (default OFF; zero overhead when off)
       const swDestructionMode = document.getElementById("swDestructionMode");
+      const swErrorStressCracks = document.getElementById("swErrorStressCracks");
       const swAutoGuard = document.getElementById("swAutoGuard");
+      const STRESS_CRACKS_KEY = "mechaShark.errorStressCracks";
+      try {
+        if (localStorage.getItem(STRESS_CRACKS_KEY) === "1") {
+          destruction.setErrorStressCracks(true);
+        }
+      } catch (_) {}
       const destructionStatusLabel = document.getElementById("destructionStatusLabel");
       const destructionControlsWrap = document.getElementById("destructionControlsWrap");
       const btnRepairAll = document.getElementById("btnRepairAll");
@@ -2566,7 +2637,7 @@
         }
         destructionBarRoot.classList.add("custom-pos");
         const rect = destructionBarRoot.getBoundingClientRect();
-        const w = rect.width > 0 ? rect.width : 230;
+        const w = rect.width > 0 ? rect.width : 288;
         const h = rect.height > 0 ? rect.height : 34;
         const maxX = Math.max(8, window.innerWidth - w - 8);
         const maxY = Math.max(8, window.innerHeight - h - 8);
@@ -2637,6 +2708,9 @@
         const on = destruction.enabled;
         document.body.classList.toggle("destruction-mode", on);
         if (swDestructionMode) swDestructionMode.setAttribute("aria-checked", on ? "true" : "false");
+        if (swErrorStressCracks) {
+          swErrorStressCracks.setAttribute("aria-checked", destruction.errorStressCracks ? "true" : "false");
+        }
         if (swAutoGuard) swAutoGuard.setAttribute("aria-checked", destruction.autoGuard ? "true" : "false");
         if (destructionStatusLabel) destructionStatusLabel.textContent = on ? "ON" : "OFF";
         if (destructionControlsWrap) destructionControlsWrap.classList.toggle("dimmed", !on);
@@ -2655,6 +2729,15 @@
       swDestructionMode?.addEventListener("click", () => {
         sfx.unlock();
         destruction.setEnabled(!destruction.enabled);
+        bumpRenderActivity(true);
+      });
+      swErrorStressCracks?.addEventListener("click", () => {
+        sfx.unlock();
+        const next = !destruction.errorStressCracks;
+        destruction.setErrorStressCracks(next);
+        try {
+          localStorage.setItem(STRESS_CRACKS_KEY, next ? "1" : "0");
+        } catch (_) {}
         bumpRenderActivity(true);
       });
       btnFloatExitDestruction?.addEventListener("click", () => {
@@ -3809,6 +3892,7 @@
         setDestructionMode: (on) => destruction.setEnabled(Boolean(on)),
         setDestructionTool: (tool) => destruction.setTool(tool),
         setAutoGuard: (on) => destruction.setAutoGuard(Boolean(on)),
+        setErrorStressCracks: (on) => destruction.setErrorStressCracks(Boolean(on)),
         repairAll: () => destruction.repairAll(true),
         getDestructionState: () => destruction.getSnapshot(),
       };

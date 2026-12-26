@@ -32,6 +32,12 @@ import {
   listStatusEffects,
   PART_ADJACENCY,
 } from "./destruction-status.js";
+import {
+  SEVERABLE_PARTS,
+  SEVERABLE_PART_IDS,
+  SeveredDebrisManager,
+  OrdnanceManager,
+} from "./destruction-physics.js";
 
 export {
   DESTRUCTION_TOOLS,
@@ -47,6 +53,10 @@ export {
   getStatusEffect,
   listStatusEffects,
   PART_ADJACENCY,
+  SEVERABLE_PARTS,
+  SEVERABLE_PART_IDS,
+  SeveredDebrisManager,
+  OrdnanceManager,
 };
 
 const DESTRUCTIBLE_LAYERS = new Set([
@@ -233,6 +243,11 @@ export class DestructionController {
     this.enabled = false;
     this.tool = "hammer";
     this.autoGuard = true;
+    this.errorStressCracks = false;
+    this._cosmeticStressActive = false;
+    this._cosmeticStressCount = 0;
+    this._stressTimer = 0;
+    this._lastStressState = "idle";
 
     // Lazy per-layer damage maps: layerId -> { tex, data, w, h, texRect, dirty, hasHeat, breachCount }
     this._surfaces = new Map();
@@ -258,6 +273,11 @@ export class DestructionController {
     this.components = this._createFreshComponents();
     // Per-part MDS-style status effect engine (`short_circuit`, `fire`, `oil_leak`)
     this.status = new PartStatusManager(this);
+    // Phase D4: 2D severed limb debris + ballistic attached ordnance (sticky bombs)
+    this.debris = new SeveredDebrisManager();
+    this.ordnance = new OrdnanceManager();
+    this._severIntegrity = this._createFreshSeverIntegrity();
+    this.selfAid = this._createFreshSelfAid();
     // Cascading mechanical faults read by rig.js & index.html
     this.faults = this._createFreshFaults();
 
@@ -363,6 +383,30 @@ export class DestructionController {
     };
   }
 
+  _createFreshSeverIntegrity() {
+    return {
+      arm_left: 1.0,
+      arm_right: 1.0,
+      tail_back: 1.0,
+      dorsal_fin: 1.0,
+      jaw_lower: 1.0,
+    };
+  }
+
+  _createFreshSelfAid() {
+    return {
+      action: "none", // "none" | "brush_off" | "pat_fire" | "plug_leak"
+      armSide: null,  // "left" | "right" | null
+      targetPartId: null,
+      targetX: 876,
+      targetY: 820,
+      phase: 0,
+      patAcc: 0,
+      plugActive: false,
+      bubbleSentFor: null,
+    };
+  }
+
   _createFreshFaults() {
     return {
       opticL: 1.0,
@@ -380,6 +424,8 @@ export class DestructionController {
       browRDamage: 0,
       armLDisabled: false,
       armRDisabled: false,
+      armLSevered: false,
+      armRSevered: false,
       armLDamageFactor: 0, // 0..1 degrades servo speed & adds tremor before full disable
       armRDamageFactor: 0,
       overheatBoost: 0,
@@ -389,6 +435,16 @@ export class DestructionController {
       shortCircuitStunTimer: 0,
       shockTimer: 0,
       partStatus: this.status ? this.status.flags : null,
+      severedParts: {
+        arm_left: false,
+        arm_right: false,
+        tail_back: false,
+        dorsal_fin: false,
+        jaw_lower: false,
+      },
+      selfAidAction: "none",
+      selfAidSide: null,
+      selfAidPhase: 0,
       totalHits: 0,
       totalBreaches: 0,
       internalHits: 0,
@@ -511,11 +567,19 @@ export class DestructionController {
     };
   }
 
+  isSupported() {
+    return Boolean(this.engine?.manifest?.rigConfig?.destruction);
+  }
+
   onCharacterLoaded() {
     this.disposeSurfaces();
     this.zones = this._createFreshZones();
     this.components = this._createFreshComponents();
     this.status.clear();
+    this.debris.clear();
+    this.ordnance.clear();
+    this._severIntegrity = this._createFreshSeverIntegrity();
+    this.selfAid = this._createFreshSelfAid();
     this.faults = this._createFreshFaults();
     this._breachSites.length = 0;
     this._armStamps.left.length = 0;
@@ -526,6 +590,15 @@ export class DestructionController {
     this._hitstopTimer = 0;
     this._hitstopCooldown = 0;
     this._toolSfxCooldowns.clear();
+    this._cosmeticStressActive = false;
+    this._cosmeticStressCount = 0;
+    this._stressTimer = 0;
+    if (!this.isSupported() && this.enabled) {
+      this.enabled = false;
+      if (this.engine && typeof this.engine.disposeInternalTextures === "function") {
+        this.engine.disposeInternalTextures();
+      }
+    }
     this._initCharacterConfig();
     this._resetThreat();
     this.onStateChange(this.getSnapshot());
@@ -574,7 +647,7 @@ export class DestructionController {
   }
 
   setEnabled(on) {
-    const next = Boolean(on);
+    const next = Boolean(on) && this.isSupported();
     if (next === this.enabled) return;
     this.enabled = next;
     if (next) {
@@ -590,6 +663,126 @@ export class DestructionController {
       }
     }
     this.onStateChange(this.getSnapshot());
+  }
+
+  setErrorStressCracks(on) {
+    const next = Boolean(on);
+    if (next === this.errorStressCracks) return;
+    this.errorStressCracks = next;
+    if (!next && this._cosmeticStressActive) {
+      this._clearCosmeticStressCracks(false);
+    }
+    this.onStateChange(this.getSnapshot());
+  }
+
+  _clearCosmeticStressCracks(withShimmer = false) {
+    const hadCosmetic = this._cosmeticStressActive || this._cosmeticStressCount > 0;
+    this._cosmeticStressActive = false;
+    this._cosmeticStressCount = 0;
+    this._stressTimer = 0;
+    if (!hadCosmetic) return;
+    // Only dispose surfaces if no manual interactive player damage is active
+    if (!this.enabled || (this.faults.totalHits === 0 && !this.debris.hasAnySevered())) {
+      this.disposeSurfaces();
+      if (withShimmer && this.engine?.vfx?.burstRepairShimmer) {
+        this.engine.vfx.burstRepairShimmer();
+      }
+    }
+    this.onStateChange(this.getSnapshot());
+  }
+
+  _stampCosmeticStressCrack(stageIdx) {
+    // Calibrated cosmetic stress fissure anchors across Mecha-Shark's upper armor plates
+    // (purely cosmetic cracks + fleeting thermal glow; zero breaches, zero component damage)
+    const anchors = [
+      { layerId: "torso_base", lx: 876, ly: 660, r: 108, rays: 6 },
+      { layerId: "neck_collar", lx: 790, ly: 430, r: 84, rays: 5 },
+      { layerId: "head_base", lx: 942, ly: 292, r: 62, rays: 4 },
+      { layerId: "torso_base", lx: 740, ly: 760, r: 112, rays: 6 },
+      { layerId: "arm_left", lx: 1320, ly: 590, r: 90, rays: 5 },
+      { layerId: "arm_right", lx: 432, ly: 590, r: 90, rays: 5 },
+    ];
+    const a = anchors[stageIdx % anchors.length];
+    if (this.debris.isSevered(a.layerId)) return;
+    const surf = this._ensureSurface(a.layerId);
+    if (!surf) return;
+    this._stampSurface(surf, a.lx, a.ly, {
+      breachRadiusPx: 0,
+      breachStrength: 0,
+      crackRadiusPx: a.r,
+      crackRays: a.rays,
+      crackStrength: 0.92,
+      scorchRadiusPx: a.r * 0.55,
+      scorchStrength: 0.36,
+      heatRadiusPx: a.r * 0.42,
+      heatStrength: 0.72,
+      heatRing: false,
+      seed: 700 + stageIdx * 37,
+    });
+    this._cosmeticStressActive = true;
+    const worldPt = this.engine?.transformLayerPoint?.(a.layerId, a.lx, a.ly);
+    if (worldPt && this.engine?.vfx?.spawnBreachLeak) {
+      this.engine.vfx.spawnBreachLeak(worldPt.x, worldPt.y, "spark", 0.75);
+    }
+  }
+
+  /**
+   * Phase D5: Optional agent `error` / overheat cosmetic stress-crack driver (Mecha-Shark only).
+   * Runs even while full Destruction Mode is OFF (allocating zero internal/guard textures),
+   * and auto-repairs cleanly when the agent reaches `done`.
+   */
+  updateAgentStress(dt, rig) {
+    if (!this.errorStressCracks || !this.isSupported() || !rig) return;
+    const safeDt = Math.max(0, Math.min(Number(dt) || 0, 0.05));
+    const state = rig.stateName || "idle";
+    const overheat = rig.overheatTier || 0;
+
+    // Auto-repair cosmetic stress cracks cleanly on `done`
+    if (state === "done" && (this._cosmeticStressActive || this._cosmeticStressCount > 0)) {
+      this._clearCosmeticStressCracks(true);
+      this._lastStressState = state;
+      return;
+    }
+
+    const isError = state === "error";
+    const isHighOverheat = overheat >= 2 && (state === "thinking" || state === "working");
+    const MAX_COSMETIC_STRESS_STAGES = 6;
+
+    if ((isError || isHighOverheat) && this._cosmeticStressCount < MAX_COSMETIC_STRESS_STAGES) {
+      const rate = isError ? 1.0 : 0.55;
+      this._stressTimer += safeDt * rate;
+      const threshold = this._cosmeticStressCount === 0 ? 1.8 : 3.5;
+      if (this._stressTimer >= threshold) {
+        this._stressTimer = 0;
+        this._stampCosmeticStressCrack(this._cosmeticStressCount);
+        this._cosmeticStressCount++;
+        this.onStateChange(this.getSnapshot());
+      }
+    } else if (!isError && !isHighOverheat) {
+      this._stressTimer = Math.max(0, this._stressTimer - safeDt * 0.5);
+    }
+
+    // Cool thermal alpha glow on cosmetic stress cracks when main destruction update() isn't running
+    if (!this.enabled && this._cosmeticStressActive && this._surfaces.size > 0) {
+      const coolDrop = Math.max(1, Math.round(safeDt * 125));
+      for (const surf of this._surfaces.values()) {
+        if (!surf.hasHeat || !surf.data) continue;
+        let anyHot = false;
+        const data = surf.data;
+        for (let i = 3; i < data.length; i += 4) {
+          const v = data[i];
+          if (v > 0) {
+            const nv = v > coolDrop ? v - coolDrop : 0;
+            data[i] = nv;
+            if (nv > 0) anyHot = true;
+          }
+        }
+        surf.hasHeat = anyHot;
+        surf.dirty = true;
+      }
+    }
+
+    this._lastStressState = state;
   }
 
   setTool(toolId) {
@@ -613,7 +806,20 @@ export class DestructionController {
   }
 
   hasAnyDamage() {
-    return this._surfaces.size > 0 || this.faults.totalHits > 0;
+    return (
+      this._surfaces.size > 0 ||
+      this.faults.totalHits > 0 ||
+      this.debris.hasAnySevered() ||
+      this.ordnance.hasActiveOrdnance()
+    );
+  }
+
+  getSeveredDebris() {
+    return this.enabled ? this.debris.getRenderList() : null;
+  }
+
+  getOrdnanceVisuals() {
+    return this.enabled ? this.ordnance.getVisuals() : null;
   }
 
   hasWorkingVision() {
@@ -628,8 +834,11 @@ export class DestructionController {
   getSnapshot() {
     return {
       enabled: this.enabled,
+      supported: this.isSupported(),
       tool: this.tool,
       autoGuard: this.autoGuard,
+      errorStressCracks: this.errorStressCracks,
+      cosmeticStressCount: this._cosmeticStressCount,
       hasDamage: this.hasAnyDamage(),
       totalHits: this.faults.totalHits,
       totalBreaches: this.faults.totalBreaches,
@@ -644,6 +853,9 @@ export class DestructionController {
       shortCircuitActive: Boolean(this.status?.flags?.anyShorted),
       fireActive: Boolean(this.status?.flags?.anyFire),
       statusEffects: this.status ? this.status.getSnapshot() : {},
+      severedParts: this.debris ? this.debris.getSnapshot() : [],
+      activeOrdnance: this.ordnance ? this.ordnance.items.length : 0,
+      selfAidAction: this.selfAid?.action || "none",
       zones: { ...this.zones },
       components: {
         optic_l: this.components.optic_l.hp,
@@ -676,7 +888,21 @@ export class DestructionController {
     this.zones = this._createFreshZones();
     this.components = this._createFreshComponents();
     this.status.clear();
+    this.debris.clear();
+    this.ordnance.clear();
+    this._severIntegrity = this._createFreshSeverIntegrity();
+    this.selfAid = this._createFreshSelfAid();
     this.faults = this._createFreshFaults();
+    this._cosmeticStressActive = false;
+    this._cosmeticStressCount = 0;
+    this._stressTimer = 0;
+    // Restore any hidden severed layer opacities immediately
+    if (this.engine?.layerMap) {
+      for (const pid of SEVERABLE_PART_IDS) {
+        const layer = this.engine.layerMap.get(pid);
+        if (layer?.pose) layer.pose.opacity = 1.0;
+      }
+    }
     this._breachSites.length = 0;
     this._armStamps.left.length = 0;
     this._armStamps.right.length = 0;
@@ -701,7 +927,7 @@ export class DestructionController {
    * Look up WebGL damage texture for a given layer (returns null when intact or disabled -> 0 GPU cost).
    */
   getLayerDamageTexture(layerId) {
-    if (!this.enabled) return null;
+    if (!this.enabled && !this._cosmeticStressActive) return null;
     const surf = this._surfaces.get(layerId);
     if (!surf) return null;
     if (surf.dirty) {
@@ -975,6 +1201,9 @@ export class DestructionController {
       if (this.status) {
         this.status.syncArmPose(layerId, bone, unprojectArmSleeveToPoint);
       }
+      if (this.ordnance) {
+        this.ordnance.syncArmPose(layerId, bone, unprojectArmSleeveToPoint);
+      }
     }
 
     const surf = this._surfaces.get(layerId);
@@ -1118,8 +1347,8 @@ export class DestructionController {
     if (!this.autoGuard || this.faults.coreOffline || armShorted || coreTorsoShort) {
       return false;
     }
-    if (side === "left" && this.faults.armLDisabled) return false;
-    if (side === "right" && this.faults.armRDisabled) return false;
+    if (side === "left" && (this.faults.armLDisabled || this.faults.armLSevered)) return false;
+    if (side === "right" && (this.faults.armRDisabled || this.faults.armRSevered)) return false;
     const p = this._armPursuit[side];
     return this._armPoses[side] !== "normal" || (p && p.engage >= 0.38);
   }
@@ -1275,7 +1504,7 @@ export class DestructionController {
     const dmgType = getDamageType(toolDef.damageType);
 
     const target = this._resolveTargetLayer(hit);
-    if (!target) return null;
+    if (!target || this.debris.isSevered(target.layerId)) return null;
 
     // Physical guard detection: ONLY true when the attack ACTUALLY hit a raised guarding arm's pixels!
     let guarded = false;
@@ -1590,9 +1819,24 @@ export class DestructionController {
       this.faults.internalHits++;
     }
 
-    // 7) MDS Per-Part Status Effects (`short_circuit`, `fire`, `oil_leak` — independently tracked per struck part!)
     let newlyIgnitedFire = false;
+    let newlySeveredPart = null;
+    if (SEVERABLE_PARTS[target.layerId]) {
+      newlySeveredPart = this._evaluatePartSeverance(target, toolDef, dmgType, {
+        didBreach,
+        isInternalHit,
+        isDetonation: Boolean(opts.isDetonation),
+        isDragStep,
+        dirX,
+        rig,
+      });
+    }
+
+    // 7) MDS Per-Part Status Effects (`short_circuit`, `fire`, `oil_leak` — independently tracked per struck part!)
     const statusPartId = target.layerId;
+    if (newlySeveredPart) {
+      // Severed limb leaves status effects behind on its socket instead of ghost-burning in midair
+    } else {
     const isElectronicHit =
       toolDef.damageType === "shock" ||
       ((isInternalHit || hitSpecificInternal) &&
@@ -1646,7 +1890,7 @@ export class DestructionController {
         statusPartId === "torso_base" &&
         this.components.fuel_tank.leaking &&
         pointInRectPad(target.lx, target.ly, this._componentRects.fuel_tank, 48);
-      if (toolDef.ignitesOil && (hasOilHere || nearFuelFire) && !this.status.hasEffect(statusPartId, "fire")) {
+      if (!newlyOilLeak && toolDef.ignitesOil && (hasOilHere || nearFuelFire) && !this.status.hasEffect(statusPartId, "fire")) {
         this.status.applyEffect("fire", statusPartId, {
           lx: target.lx,
           ly: target.ly,
@@ -1663,6 +1907,7 @@ export class DestructionController {
         if (ignited) newlyIgnitedFire = true;
       }
     }
+    } // end if (!newlySeveredPart)
 
     // 8) Blindness Delayed Post-Hit Reactive Guard (MDS `reflex-guard.ts` fallback)
     if (this.autoGuard && !this.hasWorkingVision() && !this.faults.coreOffline) {
@@ -1766,6 +2011,9 @@ export class DestructionController {
       if (newlyCoreOffline) {
         this.onBubble("core_offline");
         this._bubbleCooldown = 5.0;
+      } else if (newlySeveredPart) {
+        this.onBubble("limb_severed");
+        this._bubbleCooldown = 4.5;
       } else if (newlyBlind) {
         this.onBubble("optics_blind");
         this._bubbleCooldown = 4.6;
@@ -1812,17 +2060,236 @@ export class DestructionController {
       newlyOilLeak,
       newlyOilRupture,
       newlyIgnitedFire,
+      newlySeveredPart,
       triggeredShortCircuit,
       layerId: target.layerId,
       zone: zoneKey,
     };
   }
 
+  _evaluatePartSeverance(target, toolDef, dmgType, ctx) {
+    const partId = target.layerId;
+    const cfg = SEVERABLE_PARTS[partId];
+    if (!cfg || this.debris.isSevered(partId)) return null;
+
+    const sevMult = dmgType.severMultiplier || 0;
+    if (sevMult <= 0.01) return null;
+
+    const { didBreach, isInternalHit, isDetonation, isDragStep, dirX, rig } = ctx;
+    // Never sever intact exterior steel on casual early hits — require breach, internal exposure, cutting beam, or explosion
+    if (!isInternalHit && !didBreach && !isDetonation && toolDef.damageType !== "shear") {
+      return null;
+    }
+
+    let delta = 0;
+    if (isDetonation) {
+      // Sticky bomb detonation heavily fractures joints (1 direct bomb severs fin or already-weakened limb)
+      delta = (partId === "dorsal_fin" ? 1.05 : isInternalHit ? 0.68 : 0.44) * sevMult * 0.5;
+    } else if (toolDef.damageType === "shear") {
+      // Continuous laser cutting slices cleanly across peripheral joints (~12-16 drag steps for an arm)
+      delta = (isDragStep ? 0.055 : 0.085) * sevMult * (isInternalHit ? 1.35 : 0.95);
+    } else if (isInternalHit) {
+      delta = (toolDef.damageType === "pierce" ? 0.22 : 0.16) * sevMult;
+    } else if (didBreach) {
+      delta = 0.065 * sevMult;
+    }
+
+    const scale = Math.max(0.4, cfg.integrityScale || 1.0);
+    this._severIntegrity[partId] = clamp((this._severIntegrity[partId] ?? 1.0) - delta / scale, 0, 1);
+
+    let ready = this._severIntegrity[partId] <= 0.001;
+    // Extra safety gate for armored arms: require actuator critically damaged OR sustained deep cut
+    if (cfg.requireLowActuator && !isDetonation && toolDef.damageType !== "shear") {
+      const act = cfg.side === "left" ? this.components.arm_l_actuator : this.components.arm_r_actuator;
+      if (act && act.hp > 0.18) {
+        this._severIntegrity[partId] = Math.max(this._severIntegrity[partId], 0.14);
+        ready = false;
+      }
+    }
+    if (partId === "jaw_lower" && !isDetonation && this.components.jaw_servo.hp > 0.22) {
+      this._severIntegrity[partId] = Math.max(this._severIntegrity[partId], 0.15);
+      ready = false;
+    }
+
+    if (!ready) return null;
+    return this._severPart(partId, dirX, rig);
+  }
+
+  _severPart(partId, dirX = 1, rig = null) {
+    const cfg = SEVERABLE_PARTS[partId];
+    if (!cfg || this.debris.isSevered(partId)) return null;
+
+    this.debris.spawnSeveredPart(partId, this.engine, { dirX });
+    this.faults.severedParts[partId] = true;
+
+    if (partId === "arm_left") {
+      this.faults.armLSevered = true;
+      this.faults.armLDisabled = true;
+      this.faults.armLDamageFactor = 1.0;
+      this.components.arm_l_actuator.hp = 0;
+      this.components.arm_l_actuator.broken = true;
+      this.threat.armLGuard = "none";
+      this.threat.armLGuardAmt = 0;
+    } else if (partId === "arm_right") {
+      this.faults.armRSevered = true;
+      this.faults.armRDisabled = true;
+      this.faults.armRDamageFactor = 1.0;
+      this.components.arm_r_actuator.hp = 0;
+      this.components.arm_r_actuator.broken = true;
+      this.threat.armRGuard = "none";
+      this.threat.armRGuardAmt = 0;
+    } else if (partId === "jaw_lower") {
+      this.components.jaw_servo.hp = 0;
+      this.components.jaw_servo.broken = true;
+      this.faults.jawSlack = 1.0;
+    }
+
+    // Clear breach sites, status effects, and attached bombs hosted on the severed limb
+    for (let i = this._breachSites.length - 1; i >= 0; i--) {
+      if (this._breachSites[i].layerId === partId) {
+        this._breachSites.splice(i, 1);
+      }
+    }
+    this.status.removePartEffects(partId);
+    this.ordnance.detachForSeveredPart(partId, dirX);
+
+    // Expose seared sparking joint socket on the parent body part!
+    const [sx, sy] = cfg.socketLocal;
+    const parentSurf = this._ensureSurface(cfg.parentId);
+    if (parentSurf) {
+      this._stampSurface(parentSurf, sx, sy, {
+        breachRadiusPx: partId === "dorsal_fin" ? 24 : 44,
+        breachStrength: 1.0,
+        internalRadiusPx: partId === "dorsal_fin" ? 28 : 48,
+        internalDamageDelta: 0.78,
+        crackRadiusPx: 72,
+        crackRays: 5,
+        crackStrength: 0.92,
+        scorchRadiusPx: 82,
+        scorchStrength: 0.88,
+        heatRadiusPx: 54,
+        heatStrength: 0.95,
+        heatRing: true,
+        jaggedness: 0.52,
+        seed: ++this._stampSeq,
+      });
+    }
+    this._registerBreachSite(cfg.parentId, sx, sy, "socket");
+
+    const sockWorld =
+      this.engine && typeof this.engine.transformLayerPoint === "function"
+        ? this.engine.transformLayerPoint(cfg.parentId, sx, sy)
+        : { x: sx, y: sy };
+    const vfx = this.engine?.vfx;
+    if (vfx) {
+      if (typeof vfx.spawnSeveranceBurst === "function") {
+        vfx.spawnSeveranceBurst(sockWorld.x, sockWorld.y, cfg.side === "left" ? 1 : cfg.side === "right" ? -1 : dirX);
+      } else if (typeof vfx.spawnDamageImpact === "function") {
+        vfx.spawnDamageImpact(sockWorld.x, sockWorld.y, {
+          tool: "railgun",
+          guarded: false,
+          didBreach: true,
+          isInternalHit: true,
+          dirX,
+        });
+      }
+    }
+    this.onSfx("dmg_sever", {});
+    if (rig && typeof rig.handleDamageImpact === "function") {
+      rig.handleDamageImpact({
+        zone: cfg.zone,
+        layerId: cfg.parentId,
+        tool: "railgun",
+        guarded: false,
+        didBreach: true,
+        isInternalHit: true,
+        worldX: sockWorld.x,
+        worldY: sockWorld.y,
+        fracX: 0.5,
+        fracY: 0.5,
+        continuous: false,
+      });
+    }
+    return partId;
+  }
+
+  _detonateStickyBomb(item, rig = null) {
+    if (!item || !this.enabled) return null;
+    const vfx = this.engine?.vfx;
+    if (vfx && typeof vfx.spawnExplosion === "function") {
+      vfx.spawnExplosion(item.x, item.y);
+    } else if (vfx && typeof vfx.spawnDamageImpact === "function") {
+      vfx.spawnDamageImpact(item.x, item.y, { tool: "railgun", didBreach: true, isInternalHit: true });
+    }
+
+    const syntheticHit = {
+      layerId: item.partId,
+      zone: item.zone,
+      x: item.lx,
+      y: item.ly,
+      fracX: item.fracX ?? 0.5,
+      fracY: item.fracY ?? 0.5,
+    };
+    const res = this._applyToolDamageAt(syntheticHit, rig, {
+      tool: "sticky_bomb",
+      isDetonation: true,
+      isDragStep: false,
+    });
+
+    // Radial blast splash onto adjacent non-severed parts (scorch + heat)
+    const neighbors = PART_ADJACENCY[item.partId] || [];
+    for (let i = 0; i < neighbors.length; i++) {
+      const nid = neighbors[i];
+      if (this.debris.isSevered(nid)) continue;
+      const nLayer = this.engine?.layerMap?.get(nid);
+      if (!nLayer) continue;
+      const inv = this.engine._getInvWorldMat ? this.engine._getInvWorldMat(nLayer) : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+      const nlx = inv[0] * item.x + inv[3] * item.y + inv[6];
+      const nly = inv[1] * item.x + inv[4] * item.y + inv[7];
+      const bb = nLayer.activeBbox || nLayer.def?.bbox;
+      if (bb && distToRect(nlx, nly, bb) <= 180) {
+        const nSurf = this._ensureSurface(nid);
+        if (nSurf) {
+          this._stampSurface(nSurf, nlx, nly, {
+            breachRadiusPx: 0,
+            crackRadiusPx: 68,
+            crackRays: 4,
+            crackStrength: 0.62,
+            scorchRadiusPx: 112,
+            scorchStrength: 0.65,
+            heatRadiusPx: 52,
+            heatStrength: 0.68,
+            heatRing: false,
+            seed: ++this._stampSeq,
+          });
+        }
+        this.status.addPartHeat(nid, 28, { lx: nlx, ly: nly });
+      }
+    }
+
+    this.onStateChange(this.getSnapshot());
+    return res;
+  }
+
   /**
-   * Apply a discrete weapon impact (hammer, railgun, shock click, or custom registered impact tool).
+   * Apply a discrete weapon impact (hammer, railgun, shock click, sticky_bomb launch, or custom registered impact tool).
    */
   applyImpact(hit, rig = null, opts = {}) {
     if (!this.enabled || !hit) return null;
+    const toolId = opts.tool || this.tool;
+    const toolDef = getDestructionTool(toolId);
+    if (toolDef && toolDef.isOrdnance && !opts.isDetonation) {
+      const item = this.ordnance.launchStickyBomb(this, hit, rig, opts);
+      if (!item) return null;
+      this.onStateChange(this.getSnapshot());
+      return {
+        launched: true,
+        ordnanceId: item.id,
+        tool: toolDef.id,
+        layerId: item.partId,
+        zone: item.zone,
+      };
+    }
     return this._applyToolDamageAt(hit, rig, { ...opts, isDragStep: false });
   }
 
@@ -1896,7 +2363,9 @@ export class DestructionController {
   _stepArmPursuit(side, safeDt, wantGuard, goalX, goalY, speedScale, W, H) {
     const p = this._armPursuit[side];
     const layerId = side === "left" ? "arm_left" : "arm_right";
-    const disabled = side === "left" ? this.faults.armLDisabled : this.faults.armRDisabled;
+    const disabled = side === "left"
+      ? (this.faults.armLDisabled || this.faults.armLSevered)
+      : (this.faults.armRDisabled || this.faults.armRSevered);
     const dmgFactor = side === "left" ? this.faults.armLDamageFactor : this.faults.armRDamageFactor;
     const ps = this.status?.flags;
     const armShorted = side === "left" ? Boolean(ps?.armLShorted) : Boolean(ps?.armRShorted);
@@ -1998,11 +2467,208 @@ export class DestructionController {
     }
   }
 
+  _pickFreeSelfAidArm(preferredSide = null, excludePartId = null) {
+    const ps = this.status?.flags;
+    const canL =
+      !this.faults.armLDisabled &&
+      !this.faults.armLSevered &&
+      !ps?.armLShorted &&
+      excludePartId !== "arm_left";
+    const canR =
+      !this.faults.armRDisabled &&
+      !this.faults.armRSevered &&
+      !ps?.armRShorted &&
+      excludePartId !== "arm_right";
+    if (preferredSide === "left" && canL) return "left";
+    if (preferredSide === "right" && canR) return "right";
+    if (canL) return "left";
+    if (canR) return "right";
+    return null;
+  }
+
+  /**
+   * Autonomous MDS-style Self-Aid state machine:
+   *   Priority 1: `brush_off` — peel attached sticky bomb off before detonation
+   *   Priority 2: `pat_fire`  — pat down burning reachable part when not guarding a live threat
+   *   Priority 3: `plug_leak` — press intact hand over leaking belly fuel tank to suppress gush
+   */
+  _updateSelfAid(safeDt, W, H, statusFlags) {
+    const sa = this.selfAid;
+    sa.plugActive = false;
+
+    const coreTorsoShort = Boolean(statusFlags?.torsoShorted && this.components.power_core.hp < 0.72);
+    if (!this.autoGuard || this.faults.coreOffline || coreTorsoShort) {
+      sa.action = "none";
+      sa.armSide = null;
+      sa.targetPartId = null;
+      sa.phase = 0;
+      sa.patAcc = 0;
+      this.faults.selfAidAction = "none";
+      this.faults.selfAidSide = null;
+      this.faults.selfAidPhase = 0;
+      return sa;
+    }
+
+    // Priority 1: Attached Sticky Bomb -> urgent `brush_off`!
+    const bomb = this.ordnance.getFirstStuckBomb();
+    if (bomb) {
+      const prefSide =
+        bomb.partId === "arm_left"
+          ? "right"
+          : bomb.partId === "arm_right"
+          ? "left"
+          : bomb.x >= W * 0.5
+          ? "left"
+          : "right";
+      const excludeSelf = bomb.partId === "arm_left" || bomb.partId === "arm_right" ? bomb.partId : null;
+      const armSide = this._pickFreeSelfAidArm(prefSide, excludeSelf);
+      if (armSide) {
+        sa.action = "brush_off";
+        sa.armSide = armSide;
+        sa.targetPartId = bomb.partId;
+        sa.targetX = bomb.x;
+        sa.targetY = bomb.y;
+        sa.phase += safeDt * 18.0;
+        const p = this._armPursuit[armSide];
+        const dmgSlow = armSide === "left" ? this.faults.armLDamageFactor : this.faults.armRDamageFactor;
+        if (p && p.engage >= 0.42) {
+          const brushSpeed = (1.0 - dmgSlow * 0.45) / 0.88;
+          bomb.brushProgress = (bomb.brushProgress || 0) + safeDt * brushSpeed;
+          if (bomb.brushProgress >= 1.0) {
+            const flingDir = armSide === "left" ? 1 : -1;
+            this.ordnance.brushOff(bomb, flingDir);
+            this.onSfx("dmg_guard", {});
+            if (this.engine?.vfx?.spawnPartShortCircuit) {
+              this.engine.vfx.spawnPartShortCircuit(bomb.x, bomb.y, 0.75);
+            }
+            if (this._bubbleCooldown <= 0) {
+              this.onBubble("bomb_brushed_off");
+              this._bubbleCooldown = 3.8;
+            }
+          }
+        }
+        this.faults.selfAidAction = sa.action;
+        this.faults.selfAidSide = sa.armSide;
+        this.faults.selfAidPhase = sa.phase;
+        return sa;
+      }
+    }
+
+    // Priority 2 & 3 run when no live cursor threat is currently demanding preemptive guard
+    const liveThreatUrgent = this.threat.visionActive || this._preemptiveHoldTimer > 0.12;
+
+    // Priority 2: Reachable burning part -> `pat_fire`
+    if (!liveThreatUrgent && statusFlags?.anyFire) {
+      const reachableFireOrder = ["torso_base", "head_base", "neck_collar", "jaw_lower", "arm_left", "arm_right"];
+      let fireInst = null;
+      for (let i = 0; i < reachableFireOrder.length; i++) {
+        const pid = reachableFireOrder[i];
+        if (this.debris.isSevered(pid)) continue;
+        const e = this.status.getEffect(pid, "fire");
+        if (e) {
+          fireInst = e;
+          break;
+        }
+      }
+      if (fireInst) {
+        const pt = this.status.resolveWorldPoint(fireInst);
+        const prefSide =
+          fireInst.partId === "arm_left"
+            ? "right"
+            : fireInst.partId === "arm_right"
+            ? "left"
+            : pt.x >= W * 0.5
+            ? "left"
+            : "right";
+        const excludePart = fireInst.partId === "arm_left" || fireInst.partId === "arm_right" ? fireInst.partId : null;
+        const armSide = this._pickFreeSelfAidArm(prefSide, excludePart);
+        if (armSide) {
+          if (sa.action !== "pat_fire") {
+            sa.patAcc = 0;
+            if (this._bubbleCooldown <= 0 && sa.bubbleSentFor !== "pat_fire") {
+              sa.bubbleSentFor = "pat_fire";
+              this.onBubble("self_aid_pat");
+              this._bubbleCooldown = 4.6;
+            }
+          }
+          sa.action = "pat_fire";
+          sa.armSide = armSide;
+          sa.targetPartId = fireInst.partId;
+          sa.targetX = pt.x;
+          sa.targetY = pt.y;
+          sa.phase += safeDt * 14.5;
+          const p = this._armPursuit[armSide];
+          if (p && p.engage >= 0.48) {
+            sa.patAcc += safeDt;
+            if (sa.patAcc >= 0.34) {
+              sa.patAcc -= 0.34;
+              this.status.suppressFire(fireInst.partId, 3.2);
+              if (this.engine?.vfx?.spawnBreachLeak) {
+                this.engine.vfx.spawnBreachLeak(pt.x, pt.y, "smoke", 0.9);
+              }
+              if (this._canPlayToolSfx("touch_armor", 0.28)) {
+                this.onSfx("touch_armor", {});
+              }
+            }
+          }
+          this.faults.selfAidAction = sa.action;
+          this.faults.selfAidSide = sa.armSide;
+          this.faults.selfAidPhase = sa.phase;
+          return sa;
+        }
+      }
+    }
+
+    // Priority 3: Leaking belly fuel tank -> `plug_leak` (clutch abdomen with intact hand!)
+    const tank = this.components.fuel_tank;
+    if (!liveThreatUrgent && tank.leaking && tank.fuel > 0.01) {
+      const armSide = this._pickFreeSelfAidArm("left");
+      if (armSide) {
+        const rect = this._componentRects.fuel_tank || [660, 990, 1092, 1310];
+        const fx = (rect[0] + rect[2]) * 0.5;
+        const fy = (rect[1] + rect[3]) * 0.5;
+        const pt =
+          this.engine && typeof this.engine.transformLayerPoint === "function"
+            ? this.engine.transformLayerPoint("torso_base", fx, fy)
+            : { x: fx, y: fy };
+        if (sa.action !== "plug_leak" && this._bubbleCooldown <= 0 && sa.bubbleSentFor !== "plug_leak") {
+          sa.bubbleSentFor = "plug_leak";
+          this.onBubble("self_aid_plug");
+          this._bubbleCooldown = 4.8;
+        }
+        sa.action = "plug_leak";
+        sa.armSide = armSide;
+        sa.targetPartId = "torso_base";
+        sa.targetX = pt.x;
+        sa.targetY = pt.y;
+        sa.phase += safeDt * 3.2;
+        const p = this._armPursuit[armSide];
+        sa.plugActive = Boolean(p && p.engage >= 0.58);
+        this.faults.selfAidAction = sa.action;
+        this.faults.selfAidSide = sa.armSide;
+        this.faults.selfAidPhase = sa.phase;
+        return sa;
+      }
+    }
+
+    sa.action = "none";
+    sa.armSide = null;
+    sa.targetPartId = null;
+    sa.phase = 0;
+    sa.patAcc = 0;
+    sa.bubbleSentFor = null;
+    this.faults.selfAidAction = "none";
+    this.faults.selfAidSide = null;
+    this.faults.selfAidPhase = 0;
+    return sa;
+  }
+
   /**
    * Step thermal ember cooling, real-time physical arm pursuit, blindness delayed guard,
+   * autonomous self-aid (`brush_off`, `pat_fire`, `plug_leak`), 2D ordnance & severed debris,
    * periodic MDS short-circuit stuns, fuel-tank oil draining, and breach-anchored VFX emitters.
    */
-  update(dt) {
+  update(dt, rig = null) {
     if (!this.enabled) return;
     const safeDt = Math.max(0, Math.min(Number(dt) || 0, 0.05));
     const W = this.engine?.canvasWidth || 1752;
@@ -2017,6 +2683,10 @@ export class DestructionController {
       if (rem <= safeDt) this._toolSfxCooldowns.delete(k);
       else this._toolSfxCooldowns.set(k, rem - safeDt);
     }
+
+    // Step 2D severed limb debris & ballistic attached ordnance (sticky bombs)
+    this.debris.update(safeDt, this.engine);
+    this.ordnance.update(safeDt, this, rig);
 
     // Step MDS per-part status effects (`short_circuit`, `fire`, `oil_leak`) independently per part!
     const statusFlags = this.status.update(safeDt);
@@ -2129,12 +2799,14 @@ export class DestructionController {
     let wantL = false;
     let wantR = false;
     let goalLX = goalX;
+    let goalLY = goalY;
     let goalRX = goalX;
+    let goalRY = goalY;
     if (guardGoalActive) {
       const gNormX = goalX / W;
       const gNormY = goalY / H;
-      const canL = !this.faults.armLDisabled;
-      const canR = !this.faults.armRDisabled;
+      const canL = !this.faults.armLDisabled && !this.faults.armLSevered;
+      const canR = !this.faults.armRDisabled && !this.faults.armRSevered;
       // Face threats and central torso threats trigger dual-arm convergence; flank threats prioritize the nearer arm
       const dualZone = gNormY < 0.28 || (gNormX >= 0.36 && gNormX <= 0.64);
       wantL = canL && (dualZone || gNormX >= 0.44 || !canR);
@@ -2148,8 +2820,25 @@ export class DestructionController {
       }
     }
 
-    this._stepArmPursuit("left", safeDt, wantL, goalLX, goalY, speedScaleL, W, H);
-    this._stepArmPursuit("right", safeDt, wantR, goalRX, goalY, speedScaleR, W, H);
+    // Autonomous MDS Self-Aid (`brush_off`, `pat_fire`, `plug_leak`) takes control of a free intact arm
+    const sa = this._updateSelfAid(safeDt, W, H, statusFlags);
+    if (sa.action !== "none" && sa.armSide) {
+      const saY = clamp(sa.targetY, H * 0.12, H * 0.58);
+      if (sa.armSide === "left") {
+        wantL = true;
+        goalLX = sa.targetX;
+        goalLY = saY;
+        speedScaleL = Math.max(speedScaleL, sa.action === "brush_off" ? 1.0 : 0.85);
+      } else {
+        wantR = true;
+        goalRX = sa.targetX;
+        goalRY = saY;
+        speedScaleR = Math.max(speedScaleR, sa.action === "brush_off" ? 1.0 : 0.85);
+      }
+    }
+
+    this._stepArmPursuit("left", safeDt, wantL, goalLX, goalLY, speedScaleL, W, H);
+    this._stepArmPursuit("right", safeDt, wantR, goalRX, goalRY, speedScaleR, W, H);
 
     // Subtle combat stance hunch & elevation crouch so guard arms stay anatomically planted
     const anyArmGuardActive =
@@ -2169,10 +2858,11 @@ export class DestructionController {
       : 0.0;
     t.braceCrouchY += (wantCrouchY - t.braceCrouchY) * (1 - Math.exp(-7.0 * safeDt));
 
-    // 2. Fuel tank active draining while leaking
+    // 2. Fuel tank active draining while leaking (suppressed 70% while `plug_leak` hand covers abdomen!)
     const tank = this.components.fuel_tank;
+    const plugScale = this.selfAid.plugActive ? 0.30 : 1.0;
     if (tank.leaking && tank.fuel > 0) {
-      const drainRate = 0.010 + (1.0 - tank.hp) * 0.022;
+      const drainRate = (0.010 + (1.0 - tank.hp) * 0.022) * plugScale;
       tank.fuel = Math.max(0, tank.fuel - drainRate * safeDt);
       this.faults.fuelLevel = tank.fuel;
       if (tank.fuel <= 0.001) {
@@ -2210,14 +2900,17 @@ export class DestructionController {
         const isCore = b.kind === "power_core";
         const isOptic = b.kind === "optic";
         const isHydraulic = b.kind === "hydraulic";
+        const isSocket = b.kind === "socket";
 
-        const sparkRate = isCore ? 1.85 : isOptic ? 0.85 : isFuelTank ? 0.35 : 0.65;
-        const smokeRate = isCore ? 2.15 : isOptic ? 0.70 : 1.0;
-        // High-volume continuous fuel gush from leaking belly fuel tank;
+        const sparkRate = isSocket ? 2.6 : isCore ? 1.85 : isOptic ? 0.85 : isFuelTank ? 0.35 : 0.65;
+        const smokeRate = isSocket ? 1.8 : isCore ? 2.15 : isOptic ? 0.70 : 1.0;
+        // High-volume continuous fuel gush from leaking belly fuel tank (suppressed 70% while plugged!);
         // keep non-fuel hydraulic limb oil leaks untouched at their subtle 0.25/s rate.
         const oilRate =
           isFuelTank && tank.leaking && tank.fuel > 0
-            ? 9.5 + (1.0 - tank.hp) * 14.0
+            ? (9.5 + (1.0 - tank.hp) * 14.0) * plugScale
+            : isSocket
+            ? 0.45
             : isHydraulic
             ? 0.25
             : 0.0;

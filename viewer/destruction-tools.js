@@ -22,6 +22,8 @@ export function registerDamageType(def) {
     shortCircuitWeight: 0.15,
     opticDirectMultiplier: 1.0,
     opticSplashRadiusPx: 26,
+    severMultiplier: 0.0,
+    dentStrength: 0.0,
     ...def,
   });
   _damageTypes.set(frozen.id, frozen);
@@ -50,6 +52,7 @@ export function registerDestructionTool(def) {
     sfxCooldownSec: 0,
     vfxStyle: def.id,
     triggersGuard: true,
+    isOrdnance: false,
     heatAdd: 0,
     ignitesOil: false,
     hitstopSec: Object.freeze({ normal: 0.024, breach: 0.044, guarded: 0.030 }),
@@ -88,6 +91,8 @@ registerDamageType({
   shortCircuitWeight: 0.18,
   opticDirectMultiplier: 1.25,
   opticSplashRadiusPx: 30,
+  severMultiplier: 0.75,
+  dentStrength: 1.0,
 });
 
 registerDamageType({
@@ -100,6 +105,8 @@ registerDamageType({
   shortCircuitWeight: 0.24,
   opticDirectMultiplier: 1.15,
   opticSplashRadiusPx: 20,
+  severMultiplier: 1.55,          // Excels at slicing through peripheral limbs & joints
+  dentStrength: 0.15,
 });
 
 registerDamageType({
@@ -112,6 +119,8 @@ registerDamageType({
   shortCircuitWeight: 0.28,
   opticDirectMultiplier: 1.85,    // Direct sniper shot destroys an eye cleanly
   opticSplashRadiusPx: 28,
+  severMultiplier: 1.15,
+  dentStrength: 0.45,
 });
 
 registerDamageType({
@@ -124,6 +133,36 @@ registerDamageType({
   shortCircuitWeight: 0.92,       // Reliably triggers MDS-style short-circuit stuns
   opticDirectMultiplier: 1.45,
   opticSplashRadiusPx: 34,
+  severMultiplier: 0.0,
+  dentStrength: 0.0,
+});
+
+registerDamageType({
+  id: "thermal",
+  allowDirectIntactBreach: false, // Sweeping flamethrower scorches armor & rapidly ignites parts/fuel
+  breachCrackThreshold: 0.95,
+  breachZoneThreshold: 0.12,
+  dentedShockTransfer: 0.12,
+  bypassExteriorExposure: false,
+  shortCircuitWeight: 0.05,
+  opticDirectMultiplier: 0.55,
+  opticSplashRadiusPx: 26,
+  severMultiplier: 0.0,
+  dentStrength: 0.0,
+});
+
+registerDamageType({
+  id: "explosive",
+  allowDirectIntactBreach: true,  // Concussive sticky bomb detonation shatters armor, ignites & severs damaged limbs
+  breachCrackThreshold: 0.0,
+  breachZoneThreshold: 1.0,
+  dentedShockTransfer: 0.55,
+  bypassExteriorExposure: false,
+  shortCircuitWeight: 0.45,
+  opticDirectMultiplier: 1.55,
+  opticSplashRadiusPx: 54,
+  severMultiplier: 2.25,
+  dentStrength: 0.95,
 });
 
 // ---------------------------------------------------------------------------
@@ -275,6 +314,74 @@ registerDestructionTool({
       heatStrength: 0.38,
       heatRing: false,
       jaggedness: 0.44,
+    };
+  },
+});
+
+registerDestructionTool({
+  id: "flamethrower",
+  mode: "drag",
+  damageType: "thermal",
+  minStepPx: 14,
+  interpStepPx: 22,
+  maxInterpSteps: 6,
+  sfxKey: "dmg_flame",
+  sfxCooldownSec: 0.14,
+  vfxStyle: "flamethrower",
+  triggersGuard: true,
+  heatAdd: 38,
+  ignitesOil: true,
+  hitstopSec: Object.freeze({ normal: 0, breach: 0, guarded: 0 }),
+  zoneDamage: Object.freeze({ normal: 0.016, guarded: 0.008, internal: 0.028 }),
+  internalDamage: Object.freeze({ exposed: 0.020, shielded: 0.003, opticDirect: 0.08 }),
+  buildStamp({ isInternalHit }) {
+    return {
+      breachRadiusPx: 0,
+      breachStrength: 0,
+      internalRadiusPx: isInternalHit ? 38 : 0,
+      internalDamageDelta: isInternalHit ? 0.22 : 0,
+      crackRadiusPx: 26,
+      crackRays: 2,
+      crackStrength: 0.26,
+      scorchRadiusPx: 88,
+      scorchStrength: 0.68,
+      heatRadiusPx: 58,
+      heatStrength: 0.92,
+      heatRing: false,
+      jaggedness: 0.32,
+    };
+  },
+});
+
+registerDestructionTool({
+  id: "sticky_bomb",
+  mode: "impact",
+  damageType: "explosive",
+  isOrdnance: true,
+  sfxKey: "dmg_explosion",
+  sfxCooldownSec: 0,
+  vfxStyle: "sticky_bomb",
+  triggersGuard: true,
+  heatAdd: 46,
+  ignitesOil: true,
+  hitstopSec: Object.freeze({ normal: 0.048, breach: 0.056, guarded: 0.042 }),
+  zoneDamage: Object.freeze({ normal: 0.28, guarded: 0.16, internal: 0.36 }),
+  internalDamage: Object.freeze({ exposed: 0.26, shielded: 0.09, opticDirect: 0.65 }),
+  buildStamp({ isInternalHit, guarded }) {
+    return {
+      breachRadiusPx: guarded ? 64 : 84,
+      breachStrength: 1.0,
+      internalRadiusPx: isInternalHit ? (guarded ? 66 : 86) : 52,
+      internalDamageDelta: isInternalHit ? 0.95 : 0.45,
+      crackRadiusPx: guarded ? 148 : 196,
+      crackRays: 10,
+      crackStrength: 1.0,
+      scorchRadiusPx: guarded ? 140 : 184,
+      scorchStrength: 0.95,
+      heatRadiusPx: 92,
+      heatStrength: 1.0,
+      heatRing: true,
+      jaggedness: 0.54,
     };
   },
 });

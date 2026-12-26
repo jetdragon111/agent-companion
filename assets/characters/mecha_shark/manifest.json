@@ -640,16 +640,19 @@
       "poses": {
         "guard_high": {
           "file": "layers/arm_left_guard_high.png",
+          "internalFile": "layers/arm_left_guard_high_internal.png",
           "bbox": [887, 210, 1476, 1080],
           "zOverride": 120
         },
         "guard_middle": {
           "file": "layers/arm_left_guard_middle.png",
+          "internalFile": "layers/arm_left_guard_middle_internal.png",
           "bbox": [979, 463, 1578, 1215],
           "zOverride": 120
         },
         "guard_low": {
           "file": "layers/arm_left_guard_low.png",
+          "internalFile": "layers/arm_left_guard_low_internal.png",
           "bbox": [1060, 463, 1596, 1463],
           "zOverride": 120
         }
@@ -685,16 +688,19 @@
       "poses": {
         "guard_high": {
           "file": "layers/arm_right_guard_high.png",
+          "internalFile": "layers/arm_right_guard_high_internal.png",
           "bbox": [277, 210, 864, 1080],
           "zOverride": 121
         },
         "guard_middle": {
           "file": "layers/arm_right_guard_middle.png",
+          "internalFile": "layers/arm_right_guard_middle_internal.png",
           "bbox": [174, 461, 764, 1207],
           "zOverride": 121
         },
         "guard_low": {
           "file": "layers/arm_right_guard_low.png",
+          "internalFile": "layers/arm_right_guard_low_internal.png",
           "bbox": [156, 461, 691, 1463],
           "zOverride": 121
         }

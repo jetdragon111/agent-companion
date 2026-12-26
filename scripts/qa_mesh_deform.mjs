@@ -1661,6 +1661,9 @@ function runSuite9PhysicalDestruction(manifest) {
     let hydraulicLeaks = 0;
     let firePlumes = 0;
     let shortSparks = 0;
+    let severanceBursts = 0;
+    let explosions = 0;
+    let repairShimmers = 0;
 
     eng.hasLayerPose = (layerId, poseName) => {
       if (poseName === "normal") return true;
@@ -1686,7 +1689,9 @@ function runSuite9PhysicalDestruction(manifest) {
     eng.vfx.spawnFirePlume = () => { firePlumes++; };
     eng.vfx.spawnPartShortCircuit = () => { shortSparks++; };
     eng.vfx.spawnOilRupture = () => { oilRuptures++; };
-    eng.vfx.burstRepairShimmer = () => {};
+    eng.vfx.spawnSeveranceBurst = () => { severanceBursts++; };
+    eng.vfx.spawnExplosion = () => { explosions++; };
+    eng.vfx.burstRepairShimmer = () => { repairShimmers++; };
 
     const rig = new MechaSharkRig(eng, manifest, { seed: 909 });
     const dmg = new DestructionController(eng, {});
@@ -1704,6 +1709,9 @@ function runSuite9PhysicalDestruction(manifest) {
       getHydraulicLeaks: () => hydraulicLeaks,
       getFirePlumes: () => firePlumes,
       getShortSparks: () => shortSparks,
+      getSeveranceBursts: () => severanceBursts,
+      getExplosions: () => explosions,
+      getRepairShimmers: () => repairShimmers,
     };
   }
 
@@ -1883,7 +1891,142 @@ function runSuite9PhysicalDestruction(manifest) {
     assert(getFirePlumes() >= 2, `[Suite 9] Per-part fire must emit localized flame plumes (got ${getFirePlumes()})`);
   }
 
-  return { checks: 26 };
+  // 5) Phase D4: Guard-pose internals, part severance + tumbling debris + repair, flamethrower + pat_fire, plug_leak, sticky_bomb + brush_off/detonation
+  {
+    // 5a) All 6 guard poses must declare internalFile in manifest.json
+    for (const armId of ["arm_left", "arm_right"]) {
+      const def = manifest.layers.find((l) => l.id === armId);
+      for (const pn of ["guard_high", "guard_middle", "guard_low"]) {
+        assert(
+          def?.poses?.[pn]?.internalFile,
+          `[Suite 9] Missing Phase D4 guard pose internalFile on ${armId}:${pn}`
+        );
+      }
+    }
+
+    // 5b) Part Severance: sustained laser cutting on arm_left severs limb, spawns tumbling debris, exposes torso socket, & restores cleanly on Repair
+    const { eng, rig, dmg, getSeveranceBursts } = createDestructionHarness();
+    dmg.setAutoGuard(false);
+    dmg.setTool("laser");
+    for (let step = 0; step < 22; step++) {
+      if (dmg.debris.isSevered("arm_left")) break;
+      const cutHit = { layerId: "arm_left", zone: "arm_left", x: 1320 + (step % 4) * 20, y: 690 + (step % 3) * 18, fracX: 0.4, fracY: 0.3 };
+      dmg.applyDragTool(cutHit, rig);
+      rig.update(1 / 60, 1 / 60);
+    }
+    dmg.endDragTool();
+    rig.update(1 / 60, 1 / 60);
+    assert(dmg.debris.isSevered("arm_left") && dmg.faults.armLSevered && dmg.faults.armLDisabled, "[Suite 9] Sustained laser cutting must sever arm_left");
+    assert(dmg.getSeveredDebris().length >= 1, "[Suite 9] Severed arm_left must spawn tumbling 2D debris");
+    assert(eng.layerMap.get("arm_left").pose.opacity === 0, "[Suite 9] Severed arm_left must hide attached rig layer (opacity=0)");
+    assert(getSeveranceBursts() >= 1, "[Suite 9] Severance must emit socket spark/shard burst");
+    assert(dmg._breachSites.some((b) => b.layerId === "torso_base" && b.kind === "socket"), "[Suite 9] Severed arm_left must expose sparking shoulder socket on torso_base");
+
+    // 1-click Repair restores severed limbs & clears debris cleanly
+    dmg.repairAll(false);
+    rig.update(1 / 60, 1 / 60);
+    assert(!dmg.debris.hasAnySevered() && dmg.getSeveredDebris().length === 0, "[Suite 9] Repair must clear all severed parts and debris");
+    assert(eng.layerMap.get("arm_left").pose.opacity === 1, "[Suite 9] Repair must restore severed arm_left opacity to 1");
+
+    // 5c) Flamethrower ignites chest fire (zero hitstop) -> autonomous `pat_fire` self-aid extinguishes dry fire
+    dmg.setAutoGuard(true);
+    dmg.setTool("flamethrower");
+    const chestHit = { layerId: "torso_base", zone: "chest", x: 876, y: 740, fracX: 0.5, fracY: 0.36 };
+    for (let s = 0; s < 5; s++) {
+      dmg.applyDragTool({ ...chestHit, x: 840 + s * 22 }, rig);
+      assert(!dmg.getHitstopActive(), "[Suite 9] Flamethrower must NOT trigger hitstop stutter");
+    }
+    dmg.endDragTool();
+    dmg.updateThreatPointer(0, 0, false);
+    assert(dmg.status.hasEffect("torso_base", "fire"), "[Suite 9] Flamethrower sweep must ignite fire on torso_base");
+    let sawPatFire = false;
+    for (let f = 0; f < 220; f++) {
+      rig.update(1 / 60, 1 / 60);
+      if (dmg.selfAid.action === "pat_fire") sawPatFire = true;
+    }
+    assert(sawPatFire, "[Suite 9] Autonomous self-aid must activate pat_fire on burning torso_base");
+    assert(!dmg.status.hasEffect("torso_base", "fire"), "[Suite 9] Autonomous pat_fire should extinguish dry chest fire");
+
+    // 5d) Autonomous `plug_leak` self-aid clutches leaking belly fuel tank when idle (without igniting it)
+    dmg.repairAll(false);
+    const bellyHit = { layerId: "torso_base", zone: "abs", x: 876, y: 1150, fracX: 0.5, fracY: 0.68 };
+    for (let i = 0; i < 10 && !dmg.components.fuel_tank.leaking; i++) {
+      dmg.applyImpact(bellyHit, rig, { tool: "railgun" });
+    }
+    dmg.updateThreatPointer(0, 0, false);
+    let sawPlugLeak = false;
+    for (let f = 0; f < 70; f++) {
+      rig.update(1 / 60, 1 / 60);
+      if (dmg.selfAid.action === "plug_leak" && dmg.selfAid.plugActive) sawPlugLeak = true;
+    }
+    assert(sawPlugLeak, "[Suite 9] Autonomous self-aid must activate plug_leak over leaking belly fuel tank");
+  }
+
+  // 6) Phase D4: 2D Ballistic Sticky Bomb — `brush_off` removal vs detonation + fin severance
+  {
+    const { rig, dmg, getExplosions } = createDestructionHarness();
+    dmg.setAutoGuard(true);
+    dmg.setTool("sticky_bomb");
+    const chestHit = { layerId: "torso_base", zone: "chest", x: 876, y: 740, fracX: 0.5, fracY: 0.36 };
+    const launchRes = dmg.applyImpact(chestHit, rig);
+    assert(launchRes && launchRes.launched && dmg.ordnance.hasActiveOrdnance(), "[Suite 9] Sticky bomb must launch as 2D ballistic projectile");
+    let sawBrushOff = false;
+    for (let f = 0; f < 130; f++) {
+      rig.update(1 / 60, 1 / 60);
+      if (dmg.selfAid.action === "brush_off") sawBrushOff = true;
+    }
+    assert(sawBrushOff, "[Suite 9] Intact arm must initiate brush_off self-aid against attached sticky bomb");
+    assert(getExplosions() === 0 && dmg.ordnance.getStuckCount() === 0, "[Suite 9] Successful brush_off must peel sticky bomb away before detonation");
+
+    // With Auto Guard OFF (uninterrupted fuse): sticky bomb sticks to dorsal_fin, detonates & severs dorsal_fin!
+    dmg.repairAll(false);
+    dmg.setAutoGuard(false);
+    const finHit = { layerId: "dorsal_fin", zone: "dorsal_fin", x: 876, y: 120, fracX: 0.5, fracY: 0.45 };
+    dmg.applyImpact(finHit, rig, { tool: "sticky_bomb", fuseSec: 0.85 });
+    for (let f = 0; f < 90; f++) rig.update(1 / 60, 1 / 60);
+    assert(getExplosions() >= 1, "[Suite 9] Unpeeled sticky bomb must detonate after fuse expires");
+    assert(dmg.debris.isSevered("dorsal_fin"), "[Suite 9] Direct sticky bomb detonation on dorsal_fin must sever dorsal_fin");
+  }
+
+  // 7) Phase D5: Optional Agent `error` / Overheat cosmetic stress cracks (works with Destruction OFF, auto-repaired on `done`) + Mecha-Shark scope gate
+  {
+    const { eng, rig, dmg, getRepairShimmers } = createDestructionHarness();
+    dmg.setEnabled(false);
+    dmg.setErrorStressCracks(true);
+    rig.setState("idle");
+    for (let f = 0; f < 30; f++) rig.update(1 / 60, 1 / 60);
+    assert(dmg._surfaces.size === 0 && !dmg._cosmeticStressActive, "[Suite 9] Idle state must allocate zero cosmetic stress crack surfaces");
+
+    // Prolonged `error` state -> cosmetic stress cracks appear without breaches or component damage
+    rig.setState("error");
+    for (let f = 0; f < 130; f++) rig.update(1 / 60, 1 / 60);
+    assert(dmg._cosmeticStressCount >= 1 && dmg._surfaces.has("torso_base"), "[Suite 9] Prolonged error must stamp cosmetic stress crack on torso_base");
+    assert(dmg.faults.totalHits === 0 && dmg.faults.totalBreaches === 0, "[Suite 9] Cosmetic stress cracks must not record combat hits or armor breaches");
+
+    // Transition to `done` -> auto-repairs cosmetic cracks cleanly back to 0 surfaces + shimmer
+    rig.setState("done");
+    rig.update(1 / 60, 1 / 60);
+    assert(dmg._cosmeticStressCount === 0 && dmg._surfaces.size === 0, "[Suite 9] Reaching done must auto-repair and dispose cosmetic stress cracks");
+    assert(getRepairShimmers() >= 1, "[Suite 9] Cosmetic stress auto-repair on done should trigger repair shimmer");
+
+    // Prolonged Tier 2 overheat during `working` -> cosmetic stress cracks also appear, cleared on toggle OFF
+    rig.setState("working");
+    rig.simulateWorkTime(1900);
+    for (let f = 0; f < 240; f++) rig.update(1 / 60, 1 / 60);
+    assert(dmg._cosmeticStressCount >= 1 && dmg._surfaces.size >= 1, "[Suite 9] Prolonged Tier-2 overheat must stamp cosmetic stress cracks");
+    dmg.setErrorStressCracks(false);
+    assert(dmg._surfaces.size === 0 && !dmg._cosmeticStressActive, "[Suite 9] Disabling errorStressCracks must immediately dispose cosmetic surfaces");
+
+    // Mecha-Shark scope guard: character manifest without rigConfig.destruction must reject setEnabled(true)
+    const savedDestr = eng.manifest.rigConfig.destruction;
+    delete eng.manifest.rigConfig.destruction;
+    dmg.onCharacterLoaded();
+    dmg.setEnabled(true);
+    assert(!dmg.isSupported() && !dmg.enabled, "[Suite 9] Characters without rigConfig.destruction (e.g. Quasar) must keep Destruction Mode disabled");
+    eng.manifest.rigConfig.destruction = savedDestr;
+  }
+
+  return { checks: 48 };
 }
 
 function main() {
@@ -1943,7 +2086,7 @@ function main() {
     );
   }
   console.log(
-    `  9  Destruction    : ${s9.checks} checks (0 fake-guard, collarbone-locked rigid guard, arm+core durability, dead-black eyes, blind guard, shock clamp, brows, fuel leak, per-part status=OK)`
+    `  9  Destruction    : ${s9.checks} checks (0 fake-guard, collarbone-locked rigid guard, guard internals, severance+debris, self-aid pat/plug/brush, flamethrower, sticky bomb, error/overheat stress cracks, per-part status=OK)`
   );
 }
 

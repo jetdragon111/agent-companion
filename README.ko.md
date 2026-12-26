@@ -83,7 +83,7 @@
 
 ## 설치 및 실행
 
-1. [Releases](../../releases/latest)에서 **`Agent-Companion-windows-x64.zip`**을 받습니다.
+1. [Releases](../../releases/latest)에서 **`Agent-Companion-windows-x64.zip`**(가벼운 컴패니언 전용 Lite 에디션) 또는 **`Agent-Companion-Destruction-windows-x64.zip`**(Mecha-Shark 전용 선택형 2.5D 파괴 모드 포함 Full 에디션)을 받습니다.
 2. 압축을 풀고 **`Agent-Companion.exe`**를 실행합니다.
 3. Antigravity와 Codex는 로그 감시로 자동 연동됩니다. 즉시 반응/승인 알림까지 원하면 <kbd>H</kbd> 키(또는 우측 상단 톱니) > **시스템 · 연동**에서 **Antigravity 전역 훅** 및/또는 **Codex 전역 훅**을 선택적으로 켤 수 있습니다(Python 불필요).
 
@@ -161,9 +161,12 @@ Windows 10/11, Visual Studio C++ Build Tools, Rust (stable MSVC), Node.js 20+.
 빌드 전 실행 중인 `Agent-Companion.exe` (또는 `agent-companion.exe`) 프로세스를 먼저 종료해 주세요. 실행 중이면 Windows 파일 잠금 때문에 링크 단계에서 덮어쓰기가 실패할 수 있습니다.
 
 ```powershell
-# Tauri v2 (WebView2 + NSIS/MSI 설치 파일)
+# Tauri v2 Full 에디션 (WebView2 + NSIS/MSI 설치 파일, 선택형 파괴 모드 포함)
 npm install
 npm run build
+
+# Tauri v2 Lite 에디션 (컴패니언 전용, 파괴 모드 모듈 및 에셋 제외)
+npm run build:lite
 ```
 
 브라우저 전용 개발 서버 (Python 3):

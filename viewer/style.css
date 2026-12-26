@@ -1352,7 +1352,7 @@ body.destruction-mode .destruction-bar {
   color: var(--accent-danger);
 }
 
-@media (max-width: 420px) {
+@media (max-width: 460px) {
   .destruction-bar .dbar-action span {
     display: none;
   }
@@ -1364,7 +1364,7 @@ body.destruction-mode .destruction-bar {
 
 .destruction-hud-tools {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 3px;
   padding: 3px;
   border-radius: 10px;

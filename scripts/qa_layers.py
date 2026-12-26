@@ -121,10 +121,13 @@ def verify_character(char_id: str | None) -> bool:
                 loaded_internal[name] = rgba
 
     pose_entries = []
+    pose_internal_entries = []
     for layer_def in layers:
         for pose_name, pose_spec in (layer_def.get("poses") or {}).items():
             if pose_spec and pose_spec.get("file"):
                 pose_entries.append((layer_def["id"], pose_name, pose_spec["file"]))
+            if pose_spec and pose_spec.get("internalFile"):
+                pose_internal_entries.append((layer_def["id"], pose_name, pose_spec["internalFile"]))
     loaded_poses = {}
     if pose_entries:
         print(f"--- Alternate Pose Layers ({len(pose_entries)}) ---")
@@ -132,6 +135,13 @@ def verify_character(char_id: str | None) -> bool:
             rgba = check_rgba_file(f"{layer_id}:{pose_name}", os.path.join(char_dir, rel_file))
             if rgba is not None:
                 loaded_poses[(layer_id, pose_name)] = rgba
+    loaded_pose_internals = {}
+    if pose_internal_entries:
+        print(f"--- Alternate Pose Internal Layers ({len(pose_internal_entries)}) ---")
+        for layer_id, pose_name, rel_file in pose_internal_entries:
+            rgba = check_rgba_file(f"{layer_id}:{pose_name}_i", os.path.join(char_dir, rel_file))
+            if rgba is not None:
+                loaded_pose_internals[(layer_id, pose_name)] = rgba
 
     if not ok:
         return False
@@ -235,6 +245,33 @@ def verify_character(char_id: str | None) -> bool:
         out_guards = os.path.join(QA_DIR, f"qa_guards{suffix}.png")
         guard_sheet.save(out_guards, optimize=True)
         extra_msg += f"\n  - {out_guards}"
+
+    if loaded_pose_internals:
+        pose_names = sorted({pn for (_, pn) in loaded_pose_internals.keys()})
+        guard_int_sheet = Image.new("RGBA", (tw * len(pose_names), th), (255, 255, 255, 255))
+        for idx, pn in enumerate(pose_names):
+            c = Image.new("RGBA", (expected_w, expected_h), (235, 238, 242, 255))
+            top_poses = []
+            for layer_def in layers:
+                name = layer_def["id"]
+                if name in ("eyelid_l", "eyelid_r"):
+                    continue
+                if (name, pn) in loaded_pose_internals:
+                    top_poses.append(loaded_pose_internals[(name, pn)])
+                    continue
+                layer = loaded[name]
+                if layer_def.get("emissive") and tint_rgb != (255, 255, 255):
+                    layer = tint_image(layer, tint_rgb)
+                clip_id = layer_def.get("clipMask")
+                if clip_id and clip_id in loaded:
+                    layer = clip_by_mask(layer, loaded[clip_id])
+                c = Image.alpha_composite(c, layer)
+            for p_im in top_poses:
+                c = Image.alpha_composite(c, p_im)
+            guard_int_sheet.paste(c.resize((tw, th), Image.LANCZOS), (idx * tw, 0))
+        out_guards_int = os.path.join(QA_DIR, f"qa_guards_internal{suffix}.png")
+        guard_int_sheet.save(out_guards_int, optimize=True)
+        extra_msg += f"\n  - {out_guards_int}"
 
     print(f"[QA PASS] Saved previews:\n  - {out_full}\n  - {out_head}{extra_msg}")
     return True

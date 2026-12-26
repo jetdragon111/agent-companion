@@ -255,6 +255,24 @@ export class MechaSharkSFX {
       case "dmg_fire":
         this._playDmgFire(now);
         break;
+      case "dmg_flame":
+        this._playDmgFlame(now);
+        break;
+      case "dmg_sticky_throw":
+        this._playDmgStickyThrow(now);
+        break;
+      case "dmg_sticky_attach":
+        this._playDmgStickyAttach(now);
+        break;
+      case "dmg_sticky_beep":
+        this._playDmgStickyBeep(now, meta);
+        break;
+      case "dmg_explosion":
+        this._playDmgExplosion(now);
+        break;
+      case "dmg_sever":
+        this._playDmgSever(now);
+        break;
       case "dmg_repair":
         this._playDmgRepair(now);
         break;
@@ -477,6 +495,49 @@ export class MechaSharkSFX {
     // Igniting flame whoosh + hot crackle
     this._noise(now, 0.24, "bandpass", 620, 1450, 1.1, 0.22, 0.015);
     this._noise(now + 0.05, 0.14, "highpass", 2400, 3200, 1.8, 0.10, 0.006);
+  }
+
+  _playDmgFlame(now) {
+    // Pressurized flamethrower gas-jet roar + crisp thermal sizzle
+    const j = 0.92 + Math.random() * 0.16;
+    this._noise(now, 0.15, "bandpass", 520 * j, 1080 * j, 0.9, 0.20, 0.014);
+    this._noise(now, 0.12, "highpass", 2200 * j, 3100 * j, 1.5, 0.08, 0.010);
+  }
+
+  _playDmgStickyThrow(now) {
+    // Snappy mechanical throw whoosh
+    this._noise(now, 0.09, "bandpass", 700, 1900, 2.0, 0.14, 0.006);
+    this._tone(now, 0.08, 320, 580, "sine", 0.08, 0.006);
+  }
+
+  _playDmgStickyAttach(now) {
+    // Magnetic clamp clack + short arming chirp
+    this._tone(now, 0.05, 420, 180, "triangle", 0.22, 0.002);
+    this._noise(now, 0.035, "bandpass", 2200, 1100, 2.2, 0.15, 0.002);
+    this._tone(now + 0.045, 0.065, 1180, 1340, "sine", 0.11, 0.004);
+  }
+
+  _playDmgStickyBeep(now, meta = {}) {
+    // Accelerating countdown warning beep
+    const u = Math.max(0, Math.min(1, Number(meta?.urgency) || 0));
+    const freq = 1080 + u * 620;
+    this._tone(now, 0.055, freq, freq * 1.02, "square", 0.055 + u * 0.03, 0.003);
+  }
+
+  _playDmgExplosion(now) {
+    // Deep concussive sticky-bomb blast + shrapnel crackle
+    this._tone(now, 0.34, 128, 34, "triangle", 0.38, 0.002);
+    this._tone(now, 0.24, 210, 48, "sawtooth", 0.18, 0.002);
+    this._noise(now, 0.38, "lowpass", 1850, 240, 0.9, 0.36, 0.003);
+    this._noise(now + 0.04, 0.26, "highpass", 1600, 820, 1.2, 0.16, 0.008);
+  }
+
+  _playDmgSever(now) {
+    // Heavy metallic joint shear + pneumatic hose rupture hiss + spark snap
+    this._noise(now, 0.22, "bandpass", 2400, 580, 1.5, 0.30, 0.002);
+    this._tone(now, 0.18, 680, 150, "sawtooth", 0.22, 0.002);
+    this._tone(now + 0.01, 0.16, 1320, 420, "triangle", 0.14, 0.002);
+    this._noise(now + 0.08, 0.24, "highpass", 2800, 4400, 1.3, 0.14, 0.012);
   }
 
   _playDmgRepair(now) {

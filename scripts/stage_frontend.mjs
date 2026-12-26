@@ -51,6 +51,7 @@ const LITE_EXCLUDED_VIEWER_FILES = new Set([
   "destruction.js",
   "destruction-tools.js",
   "destruction-status.js",
+  "destruction-physics.js",
 ]);
 
 const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -491,12 +492,22 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
     }
   }
   for (const layer of manifest.layers || []) {
-    if (!layer.internalFile) continue;
-    const name = path.basename(layer.internalFile);
-    const key = name.toLowerCase();
-    if (!seenFiles.has(key)) {
-      seenFiles.add(key);
-      stageTargets.push({ name, def: layer, poseSpec: null, isVariant: true, isInternal: true, isPose: false });
+    if (layer.internalFile) {
+      const name = path.basename(layer.internalFile);
+      const key = name.toLowerCase();
+      if (!seenFiles.has(key)) {
+        seenFiles.add(key);
+        stageTargets.push({ name, def: layer, poseSpec: null, isVariant: true, isInternal: true, isPose: false });
+      }
+    }
+    for (const poseSpec of Object.values(layer.poses || {})) {
+      if (!poseSpec?.internalFile) continue;
+      const piName = path.basename(poseSpec.internalFile);
+      const piKey = piName.toLowerCase();
+      if (!seenFiles.has(piKey)) {
+        seenFiles.add(piKey);
+        stageTargets.push({ name: piName, def: layer, poseSpec, isVariant: true, isInternal: true, isPose: true });
+      }
     }
   }
   for (const spec of Object.values(manifest.variants || {})) {
@@ -544,7 +555,11 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
         const dstWebpPath = path.join(layersDst, webpName);
         const pad = computeLayerCropPad(def);
         const exact = isInternal || isPose ? false : shouldKeepExactTransparentRgb(def);
-        const fixedCrop = isVariant && Array.isArray(def?.cropRect) && def.cropRect.length === 4 ? def.cropRect : null;
+        const fixedCrop = isVariant
+          ? (isPose
+              ? (Array.isArray(poseSpec?.cropRect) && poseSpec.cropRect.length === 4 ? poseSpec.cropRect : null)
+              : (Array.isArray(def?.cropRect) && def.cropRect.length === 4 ? def.cropRect : null))
+          : null;
         const targetBbox = isPose ? (poseSpec?.bbox || null) : (def?.bbox || null);
         const cacheKey = computeWebpCacheKey(srcBuf, { bbox: targetBbox }, pad, exact, fixedCrop);
         const cacheWebp = path.join(CACHE_DIR, `${cacheKey}.webp`);
@@ -554,7 +569,7 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
           try {
             const meta = JSON.parse(fs.readFileSync(cacheMeta, "utf-8"));
             fs.copyFileSync(cacheWebp, dstWebpPath);
-            if (isPose && Array.isArray(meta.cropRect) && meta.cropRect.length === 4) {
+            if (isPose && !isVariant && Array.isArray(meta.cropRect) && meta.cropRect.length === 4) {
               poseSpec.cropRect = meta.cropRect;
             } else if (!isVariant && Array.isArray(meta.cropRect) && meta.cropRect.length === 4) {
               def.cropRect = meta.cropRect;
@@ -614,7 +629,7 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
         for (const r of results) {
           const job = pendingJobs[r.idx];
           const { name, def, poseSpec, isVariant, isPose } = job.target;
-          if (isPose && Array.isArray(r.cropRect) && r.cropRect.length === 4) {
+          if (isPose && !isVariant && Array.isArray(r.cropRect) && r.cropRect.length === 4) {
             poseSpec.cropRect = r.cropRect;
           } else if (!isVariant && Array.isArray(r.cropRect) && r.cropRect.length === 4) {
             def.cropRect = r.cropRect;
@@ -653,12 +668,21 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
         }
       }
       for (const poseSpec of Object.values(layer.poses || {})) {
-        if (!poseSpec?.file) continue;
-        const base = path.basename(poseSpec.file).toLowerCase();
-        const mapped = stagedExtByName.get(base);
-        if (mapped) {
-          const dir = path.posix.dirname(poseSpec.file.replace(/\\/g, "/"));
-          poseSpec.file = dir === "." ? mapped : `${dir}/${mapped}`;
+        if (poseSpec?.file) {
+          const base = path.basename(poseSpec.file).toLowerCase();
+          const mapped = stagedExtByName.get(base);
+          if (mapped) {
+            const dir = path.posix.dirname(poseSpec.file.replace(/\\/g, "/"));
+            poseSpec.file = dir === "." ? mapped : `${dir}/${mapped}`;
+          }
+        }
+        if (poseSpec?.internalFile) {
+          const base = path.basename(poseSpec.internalFile).toLowerCase();
+          const mapped = stagedExtByName.get(base);
+          if (mapped) {
+            const dir = path.posix.dirname(poseSpec.internalFile.replace(/\\/g, "/"));
+            poseSpec.internalFile = dir === "." ? mapped : `${dir}/${mapped}`;
+          }
         }
       }
     }
@@ -713,7 +737,9 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
       fullPixels += width * height;
 
       let cropBox = null;
-      if (isVariant && Array.isArray(def.cropRect) && def.cropRect.length === 4) {
+      if (isVariant && isPose && Array.isArray(poseSpec?.cropRect) && poseSpec.cropRect.length === 4) {
+        cropBox = poseSpec.cropRect;
+      } else if (isVariant && !isPose && Array.isArray(def.cropRect) && def.cropRect.length === 4) {
         cropBox = def.cropRect;
       } else {
         let minX = width;
@@ -754,7 +780,7 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
         const croppedRgba = cropRgba(rgba, width, rx0, ry0, rw, rh);
         const outPng = encodeRgbaPng(croppedRgba, rw, rh, useOxipng);
         fs.writeFileSync(dstPath, outPng);
-        if (isPose && poseSpec) {
+        if (isPose && !isVariant && poseSpec) {
           poseSpec.cropRect = [rx0, ry0, rw, rh];
         } else if (!isVariant) {
           def.cropRect = [rx0, ry0, rw, rh];

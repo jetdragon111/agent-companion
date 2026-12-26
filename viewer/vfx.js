@@ -513,6 +513,14 @@ export class WebGL2ParticleVFX {
       return;
     }
 
+    if (tool === "flamethrower") {
+      // Swirling flame tongues + hot embers + light soot smoke at contact point
+      for (let i = 0; i < 3; i++) {
+        this.spawnFirePlume(x + rand(-20, 20), y + rand(-20, 20), guarded ? 0.95 : 1.25);
+      }
+      return;
+    }
+
     if (tool === "laser") {
       // Focused thermal cutting beam from upper off-side emitter to exact contact pixel
       const originX = x + (x >= this.canvasWidth * 0.5 ? 460 : -460);
@@ -548,6 +556,135 @@ export class WebGL2ParticleVFX {
       this._allocSlot(
         mx, my, 0, 0, 0, 0.99, len, 36, 0.08, ang, false, 0, 0.16,
         0.26, 0.88, 1.0, 0.98, 1, !isQuasar, 48.0
+      );
+      return;
+    }
+
+    if (tool === "flamethrower") {
+      // Sweeping pressurized flamethrower cone streaming from off-side nozzle to target
+      const originX = x + (x >= this.canvasWidth * 0.5 ? 430 : -430);
+      const originY = y + 90;
+      const dx = x - originX;
+      const dy = y - originY;
+      for (let i = 0; i < 6; i++) {
+        const u = 0.25 + (i / 6) * 0.78;
+        const px = originX + dx * u + rand(-18, 18);
+        const py = originY + dy * u + rand(-18, 18);
+        const isCore = u < 0.58;
+        const sz = (22 + u * 44) * rand(0.85, 1.2);
+        this._allocSlot(
+          px, py, dx * 0.9 + rand(-40, 40), dy * 0.9 - rand(25, 95),
+          -45, 0.96, sz, sz * 1.15, 0.35, rand(0, Math.PI * 2), false, rand(-1.5, 1.5),
+          rand(0.16, 0.34),
+          1.0, isCore ? rand(0.76, 0.94) : rand(0.30, 0.56), isCore ? rand(0.22, 0.44) : 0.05,
+          0.90, 0, !isQuasar, 24.0
+        );
+      }
+    }
+  }
+
+  /** Dramatic metallic shear burst + oil spray when a peripheral limb/part is severed. */
+  spawnSeveranceBurst(x, y, dirX = 1) {
+    const isQuasar = this.theme === "quasar";
+    // Expanding shear flash ring
+    this._allocSlot(
+      x, y, 0, 0, 0, 0.99, 66, 66, 1.85, 0, false, 0, 0.24,
+      1.0, 0.76, 0.34, 0.96, 7, !isQuasar, 0
+    );
+    // Fountain of hot welding sparks
+    for (let i = 0; i < 26; i++) {
+      const ang = rand(-Math.PI, Math.PI);
+      const spd = rand(220, 680);
+      this._allocSlot(
+        x + rand(-22, 22), y + rand(-22, 22),
+        Math.cos(ang) * spd + dirX * 140, Math.sin(ang) * spd - 90,
+        840, 0.96, rand(18, 36), rand(3.2, 5.5), -0.35, ang, true, 0,
+        rand(0.26, 0.56), 1.0, rand(0.54, 0.88), 0.16, 0.98, 4, !isQuasar, 0
+      );
+    }
+    // Spinning sheared steel joint shards
+    for (let i = 0; i < 12; i++) {
+      const ang = rand(-Math.PI * 0.95, 0.25);
+      const spd = rand(200, 520);
+      const shade = rand(0.42, 0.68);
+      this._allocSlot(
+        x + rand(-24, 24), y + rand(-24, 24),
+        Math.cos(ang) * spd + dirX * 90, Math.sin(ang) * spd - 110,
+        1280, 0.985, rand(12, 26), rand(8, 18), -0.04, rand(0, Math.PI * 2), false, rand(-13, 13),
+        rand(0.55, 1.05), shade * 0.92, shade * 0.97, shade * 1.06, 0.96, 5, false, 0
+      );
+    }
+    // Hydraulic fluid spray from torn joint hoses
+    for (let i = 0; i < 14; i++) {
+      const ang = rand(-Math.PI * 0.85, Math.PI * 0.15);
+      const spd = rand(120, 380);
+      const sz = rand(8, 15);
+      this._allocSlot(
+        x + rand(-18, 18), y + rand(-18, 18),
+        Math.cos(ang) * spd + dirX * 70, Math.sin(ang) * spd - 30,
+        780, 0.99, sz * 0.72, sz * 1.2, -0.03, 0, false, 0,
+        rand(0.65, 1.25), 0.06, 0.07, 0.09, 0.92, 6, false, 0
+      );
+    }
+  }
+
+  /** Concussive sticky-bomb detonation fireball, shockwave ring, shrapnel & soot smoke. */
+  spawnExplosion(x, y) {
+    const isQuasar = this.theme === "quasar";
+    // Dual concussive shockwave rings
+    this._allocSlot(
+      x, y, 0, 0, 0, 0.99, 88, 88, 2.35, 0, false, 0, 0.28,
+      1.0, 0.78, 0.42, 0.96, 7, !isQuasar, 0
+    );
+    this._allocSlot(
+      x, y, 0, 0, 0, 0.99, 54, 54, 2.85, 0, false, 0, 0.20,
+      1.0, 0.96, 0.86, 0.98, 7, !isQuasar, 0
+    );
+    // Fiery expanding blast core
+    for (let i = 0; i < 16; i++) {
+      const ang = rand(-Math.PI, Math.PI);
+      const spd = rand(40, 220);
+      const isHot = i < 6;
+      const sz = rand(52, 98);
+      this._allocSlot(
+        x + rand(-24, 24), y + rand(-24, 24),
+        Math.cos(ang) * spd, Math.sin(ang) * spd - 40,
+        -45, 0.94, sz, sz, 0.55, rand(0, Math.PI * 2), false, rand(-1.8, 1.8),
+        rand(0.28, 0.62),
+        1.0, isHot ? rand(0.76, 0.95) : rand(0.28, 0.52), isHot ? rand(0.24, 0.48) : 0.05,
+        0.95, 0, !isQuasar, 22.0
+      );
+    }
+    // Radial shrapnel sparks & armor shards
+    for (let i = 0; i < 24; i++) {
+      const ang = rand(-Math.PI, Math.PI);
+      const spd = rand(300, 820);
+      this._allocSlot(
+        x + rand(-18, 18), y + rand(-18, 18),
+        Math.cos(ang) * spd, Math.sin(ang) * spd - 60,
+        860, 0.96, rand(20, 40), rand(3.4, 5.8), -0.35, ang, true, 0,
+        rand(0.26, 0.56), 1.0, rand(0.52, 0.86), 0.16, 0.98, 4, !isQuasar, 0
+      );
+    }
+    for (let i = 0; i < 12; i++) {
+      const ang = rand(-Math.PI, Math.PI);
+      const spd = rand(180, 540);
+      const shade = rand(0.38, 0.64);
+      this._allocSlot(
+        x + rand(-26, 26), y + rand(-26, 26),
+        Math.cos(ang) * spd, Math.sin(ang) * spd - 90,
+        1250, 0.985, rand(12, 24), rand(8, 18), -0.05, rand(0, Math.PI * 2), false, rand(-12, 12),
+        rand(0.55, 1.0), shade * 0.92, shade * 0.97, shade * 1.05, 0.96, 5, false, 0
+      );
+    }
+    // Thick rising blast smoke plume
+    for (let i = 0; i < 10; i++) {
+      const sz = rand(64, 118);
+      this._allocSlot(
+        x + rand(-46, 46), y + rand(-36, 36),
+        rand(-65, 65), rand(-145, -62),
+        -24, 0.985, sz, sz, 1.15, rand(0, Math.PI * 2), false, rand(-0.7, 0.7),
+        rand(1.1, 1.85), 0.12, 0.13, 0.15, 0.52, 0, false, 0
       );
     }
   }
@@ -658,6 +795,14 @@ export class WebGL2ParticleVFX {
       dirX = 1,
     } = opts;
     const isQuasar = this.theme === "quasar";
+
+    if (tool === "flamethrower") {
+      // Swirling flame tongues + hot embers + light soot smoke at contact point
+      for (let i = 0; i < 3; i++) {
+        this.spawnFirePlume(x + rand(-20, 20), y + rand(-20, 20), guarded ? 0.95 : 1.25);
+      }
+      return;
+    }
 
     if (tool === "laser") {
       // Bright orange-white welding sparks + thin hot smoke
@@ -1149,9 +1294,10 @@ export class WebGL2ParticleVFX {
     }
   }
 
-  render(viewProj) {
+  render(viewProj, ordnanceVisuals = null) {
     const n = this.particles.length;
-    if (n === 0 || !this.program) return;
+    const oCount = ordnanceVisuals ? ordnanceVisuals.length : 0;
+    if ((n === 0 && oCount === 0) || !this.program) return;
 
     const nonAddBuf = this.instanceData;
     const addBuf = this._addScratch;
@@ -1197,6 +1343,63 @@ export class WebGL2ParticleVFX {
         nonAddBuf[base + 8] = alpha;
         nonAddBuf[base + 9] = p.shape;
         nonAddCount++;
+      }
+    }
+
+    // Append active 2D ballistic / attached sticky-bomb charges (crisp metallic casing + blinking crimson LED)
+    const isQuasar = this.theme === "quasar";
+    for (let i = 0; i < oCount; i++) {
+      const o = ordnanceVisuals[i];
+      // Outer dark gunmetal octagonal charge casing (shape 5)
+      if (nonAddCount < MAX_PARTICLES) {
+        const base = nonAddCount * INSTANCE_FLOATS;
+        nonAddBuf[base + 0] = o.x;
+        nonAddBuf[base + 1] = o.y;
+        nonAddBuf[base + 2] = 34;
+        nonAddBuf[base + 3] = 28;
+        nonAddBuf[base + 4] = o.rot;
+        nonAddBuf[base + 5] = 0.16;
+        nonAddBuf[base + 6] = 0.19;
+        nonAddBuf[base + 7] = 0.24;
+        nonAddBuf[base + 8] = 0.98;
+        nonAddBuf[base + 9] = 5;
+        nonAddCount++;
+      }
+      // Inner metallic clamp ring (shape 7)
+      if (nonAddCount < MAX_PARTICLES) {
+        const base = nonAddCount * INSTANCE_FLOATS;
+        nonAddBuf[base + 0] = o.x;
+        nonAddBuf[base + 1] = o.y;
+        nonAddBuf[base + 2] = 22;
+        nonAddBuf[base + 3] = 22;
+        nonAddBuf[base + 4] = o.rot;
+        nonAddBuf[base + 5] = 0.56;
+        nonAddBuf[base + 6] = 0.62;
+        nonAddBuf[base + 7] = 0.70;
+        nonAddBuf[base + 8] = 0.95;
+        nonAddBuf[base + 9] = 7;
+        nonAddCount++;
+      }
+      // Blinking crimson-amber armed LED core (pulsing brighter & faster as detonation nears)
+      if (o.blinkOn) {
+        const ledBuf = !isQuasar ? addBuf : nonAddBuf;
+        const ledCount = !isQuasar ? addCount : nonAddCount;
+        if (ledCount < MAX_PARTICLES) {
+          const base = ledCount * INSTANCE_FLOATS;
+          const ledSize = 18 + o.urgency * 14;
+          ledBuf[base + 0] = o.x;
+          ledBuf[base + 1] = o.y;
+          ledBuf[base + 2] = ledSize;
+          ledBuf[base + 3] = ledSize;
+          ledBuf[base + 4] = 0;
+          ledBuf[base + 5] = 1.0;
+          ledBuf[base + 6] = 0.18 + o.urgency * 0.32;
+          ledBuf[base + 7] = 0.12;
+          ledBuf[base + 8] = 0.98;
+          ledBuf[base + 9] = 0;
+          if (!isQuasar) addCount++;
+          else nonAddCount++;
+        }
       }
     }
 
