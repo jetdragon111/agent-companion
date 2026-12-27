@@ -148,6 +148,187 @@ fn is_desktop_class(class_name: &str) -> bool {
     matches!(class_name, "Progman" | "WorkerW")
 }
 
+/// Pure filter selecting the next Z-order normal application window when forwarding a Back
+/// command while the companion HUD is completely closed.
+pub fn is_forward_back_target_window(
+    is_self_process: bool,
+    visible: bool,
+    minimized: bool,
+    cloaked: bool,
+    style: u32,
+    ex_style: u32,
+    has_owner: bool,
+    class_name: &str,
+    rect: RectI,
+) -> bool {
+    const WS_DISABLED_BIT: u32 = 0x0800_0000;
+    const WS_EX_TOPMOST_BIT: u32 = 0x0000_0008;
+    const WS_EX_TRANSPARENT_BIT: u32 = 0x0000_0020;
+    const WS_EX_TOOLWINDOW_BIT: u32 = 0x0000_0080;
+    const WS_EX_APPWINDOW_BIT: u32 = 0x0004_0000;
+    const WS_EX_LAYERED_BIT: u32 = 0x0008_0000;
+    const WS_EX_NOREDIRECTIONBITMAP_BIT: u32 = 0x0020_0000;
+    const WS_EX_NOACTIVATE_BIT: u32 = 0x0800_0000;
+
+    if is_self_process || !visible || minimized || cloaked {
+        return false;
+    }
+    if (style & WS_DISABLED_BIT) != 0 {
+        return false;
+    }
+    if is_transient_shell_class(class_name) || is_desktop_class(class_name) {
+        return false;
+    }
+    if rect.width() < 40 || rect.height() < 40 {
+        return false;
+    }
+    let tool_or_overlay =
+        (ex_style & (WS_EX_TOOLWINDOW_BIT | WS_EX_TRANSPARENT_BIT | WS_EX_NOACTIVATE_BIT)) != 0;
+    if tool_or_overlay {
+        return false;
+    }
+    // Skip topmost transparent/layered desktop overlays while keeping regular non-topmost
+    // layered or WinUI3 windows (Chrome, Edge, File Explorer, Windows Terminal, VS Code).
+    let topmost_overlay = (ex_style & WS_EX_TOPMOST_BIT) != 0
+        && (ex_style & (WS_EX_LAYERED_BIT | WS_EX_NOREDIRECTIONBITMAP_BIT)) != 0;
+    if topmost_overlay {
+        return false;
+    }
+    if has_owner && (ex_style & WS_EX_APPWINDOW_BIT) == 0 {
+        return false;
+    }
+    true
+}
+
+/// Transfer OS focus to the next eligible Z-order window (e.g. the user's browser) and post
+/// `WM_APPCOMMAND` (`APPCOMMAND_BROWSER_BACKWARD`) when Back is triggered with HUD closed.
+#[cfg(windows)]
+pub fn forward_back_to_next_window(win: &WebviewWindow, source: &str) -> bool {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SetForegroundWindow,
+        GWL_EXSTYLE, GWL_STYLE, GW_OWNER, WM_APPCOMMAND,
+    };
+
+    struct SearchCtx {
+        self_hwnd: isize,
+        self_pid: u32,
+        found: Option<HWND>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut SearchCtx);
+        if hwnd.0 as isize == ctx.self_hwnd {
+            return BOOL(1);
+        }
+        let mut pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let is_self_process = pid == ctx.self_pid;
+        let visible = IsWindowVisible(hwnd).as_bool();
+        let minimized = IsIconic(hwnd).as_bool();
+        if is_self_process || !visible || minimized {
+            return BOOL(1);
+        }
+
+        let mut cloaked_val: u32 = 0;
+        let cloaked = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked_val as *mut u32 as *mut core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        )
+        .is_ok()
+            && cloaked_val != 0;
+
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let has_owner = GetWindow(hwnd, GW_OWNER)
+            .map(|h| !h.0.is_null())
+            .unwrap_or(false);
+
+        let mut cls_buf = [0u16; 128];
+        let cls_len = GetClassNameW(hwnd, &mut cls_buf).max(0) as usize;
+        let class_name = String::from_utf16_lossy(&cls_buf[..cls_len.min(cls_buf.len())]);
+
+        let mut wr = RECT::default();
+        let rect = if GetWindowRect(hwnd, &mut wr).is_ok() {
+            RectI {
+                left: wr.left,
+                top: wr.top,
+                right: wr.right,
+                bottom: wr.bottom,
+            }
+        } else {
+            RectI {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            }
+        };
+
+        if is_forward_back_target_window(
+            is_self_process,
+            visible,
+            minimized,
+            cloaked,
+            style,
+            ex_style,
+            has_owner,
+            &class_name,
+            rect,
+        ) {
+            ctx.found = Some(hwnd);
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    let Ok(raw_self) = win.hwnd() else {
+        return false;
+    };
+    let mut ctx = SearchCtx {
+        self_hwnd: raw_self.0 as isize,
+        self_pid: std::process::id(),
+        found: None,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut SearchCtx as isize));
+    }
+    let Some(target) = ctx.found else {
+        return false;
+    };
+
+    const APPCOMMAND_BROWSER_BACKWARD: u32 = 1;
+    const FAPPCOMMAND_MOUSE: u32 = 0x8000;
+    const FAPPCOMMAND_KEY: u32 = 0x0000;
+    let device = if source == "mouse" {
+        FAPPCOMMAND_MOUSE
+    } else {
+        FAPPCOMMAND_KEY
+    };
+    let appcmd_lparam = LPARAM((((APPCOMMAND_BROWSER_BACKWARD | device) << 16) as u32) as isize);
+
+    unsafe {
+        let _ = SetForegroundWindow(target);
+        PostMessageW(
+            Some(target),
+            WM_APPCOMMAND,
+            WPARAM(target.0 as usize),
+            appcmd_lparam,
+        )
+        .is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+pub fn forward_back_to_next_window(_win: &WebviewWindow, _source: &str) -> bool {
+    false
+}
+
 /// Pure, OS-independent fullscreen classifier covering borderless video/F11/games,
 /// exclusive D3D, presentation mode, multi-monitor isolation, Alt-Tab switcher holds,
 /// transparent overlays (Bongo Cat, etc.), and auto-hide taskbar guards.
@@ -1065,5 +1246,65 @@ mod tests {
             .expect("should exit");
         assert!(!exited.active);
         assert_eq!(exited.hwnd, 0);
+    }
+
+    #[test]
+    fn forward_back_target_filter_picks_browsers_and_skips_overlays_and_shell() {
+        let normal_rect = RectI {
+            left: 100,
+            top: 80,
+            right: 1400,
+            bottom: 920,
+        };
+        let tiny_rect = RectI {
+            left: 0,
+            top: 0,
+            right: 1,
+            bottom: 1,
+        };
+
+        // Regular browser / WinUI3 Explorer / non-topmost layered Electron apps pass
+        assert!(is_forward_back_target_window(
+            false, true, false, false, 0, 0x0000_0100, false, "Chrome_WidgetWin_1", normal_rect
+        ));
+        assert!(is_forward_back_target_window(
+            false, true, false, false, 0, 0x0020_0000, false, "CabinetWClass", normal_rect
+        ));
+        assert!(is_forward_back_target_window(
+            false, true, false, false, 0, 0x0008_0000, false, "Chrome_WidgetWin_1", normal_rect
+        ));
+
+        // Self process, shell, desktop, minimized, cloaked, tiny helper, overlays, owned popups skipped
+        assert!(!is_forward_back_target_window(
+            true, true, false, false, 0, 0, false, "Chrome_WidgetWin_1", normal_rect
+        ));
+        assert!(!is_forward_back_target_window(
+            false, true, false, false, 0, 0, false, "Shell_TrayWnd", normal_rect
+        ));
+        assert!(!is_forward_back_target_window(
+            false, true, false, false, 0, 0, false, "Progman", normal_rect
+        ));
+        assert!(!is_forward_back_target_window(
+            false, true, true, false, 0, 0, false, "Chrome_WidgetWin_1", normal_rect
+        ));
+        assert!(!is_forward_back_target_window(
+            false, true, false, true, 0, 0, false, "Chrome_WidgetWin_1", normal_rect
+        ));
+        assert!(!is_forward_back_target_window(
+            false, true, false, false, 0, 0, false, "Chrome_WidgetWin_0", tiny_rect
+        ));
+        assert!(!is_forward_back_target_window(
+            false, true, false, false, 0, 0x0000_0080, false, "ToolTip", normal_rect
+        ));
+        assert!(!is_forward_back_target_window(
+            false, true, false, false, 0, 0x0020_0008, false, "UnityWndClass", normal_rect
+        ));
+        assert!(!is_forward_back_target_window(
+            false, true, false, false, 0, 0, true, "Chrome_WidgetWin_1", normal_rect
+        ));
+        // Owned window explicitly marked WS_EX_APPWINDOW still qualifies
+        assert!(is_forward_back_target_window(
+            false, true, false, false, 0, 0x0004_0000, true, "Chrome_WidgetWin_1", normal_rect
+        ));
     }
 }

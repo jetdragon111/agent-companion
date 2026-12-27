@@ -3579,49 +3579,107 @@
         { passive: false }
       );
 
-      // Mouse Back button (XBUTTON1 = button 3) & BrowserBack / Alt+Left: step back from subpage or close HUD
+      // Mouse Back button (XBUTTON1 = button 3) & BrowserBack / Alt+Left:
+      // - HUD open: step back from subpage, or close HUD from root
+      // - HUD completely closed (and move locked): hand focus + Back command to the next Z-order window (e.g. browser)
       let lastHudBackAt = 0;
-      function handleHudBackAction() {
-        const now = performance.now();
-        if (now - lastHudBackAt < 60) return false;
-        if (document.body.classList.contains("hud-hidden")) return false;
-        lastHudBackAt = now;
-        if (activeNavPage) {
-          closeNavPage();
-        } else {
-          toggleHudVisibility();
+      let xbutton1DomPressActive = false;
+      let xbutton1ClearTimer = null;
+
+      function clearXbutton1DomPress(delayMs = 0) {
+        if (xbutton1ClearTimer) {
+          clearTimeout(xbutton1ClearTimer);
+          xbutton1ClearTimer = null;
         }
-        return true;
+        if (delayMs > 0) {
+          xbutton1ClearTimer = setTimeout(() => {
+            xbutton1DomPressActive = false;
+            xbutton1ClearTimer = null;
+          }, delayMs);
+        } else {
+          xbutton1DomPressActive = false;
+        }
       }
 
-      for (const evName of ["pointerdown", "mousedown", "auxclick"]) {
-        window.addEventListener(evName, (e) => {
+      function handleBackInput(source = "key") {
+        const now = performance.now();
+        if (now - lastHudBackAt < 100) return false;
+        lastHudBackAt = now;
+        if (!document.body.classList.contains("hud-hidden")) {
+          if (activeNavPage) {
+            closeNavPage();
+          } else {
+            toggleHudVisibility();
+          }
+          return true;
+        }
+        if (isTauri && !moveUnlocked) {
+          tauriInvoke("forward_back_to_next_window", { source }).catch(() => {});
+          return true;
+        }
+        return false;
+      }
+
+      window.addEventListener(
+        "mousedown",
+        (e) => {
+          if (e.button === 3) {
+            e.preventDefault();
+            clearXbutton1DomPress(0);
+            xbutton1DomPressActive = true;
+            handleBackInput("mouse");
+          } else if (e.button === 4) {
+            e.preventDefault();
+          }
+        },
+        { capture: true }
+      );
+      window.addEventListener(
+        "mouseup",
+        (e) => {
+          if (e.button === 3) {
+            e.preventDefault();
+            if (xbutton1DomPressActive) {
+              clearXbutton1DomPress(150);
+            } else {
+              handleBackInput("mouse");
+            }
+          } else if (e.button === 4) {
+            e.preventDefault();
+          }
+        },
+        { capture: true }
+      );
+      window.addEventListener(
+        "auxclick",
+        (e) => {
           if (e.button === 3 || e.button === 4) {
             e.preventDefault();
           }
-        });
-      }
-      window.addEventListener("mouseup", (e) => {
-        if (e.button === 3) {
-          e.preventDefault();
-          handleHudBackAction();
-        }
-      });
+        },
+        { capture: true }
+      );
+      window.addEventListener("blur", () => clearXbutton1DomPress(0));
 
-      // Keyboard shortcuts: H = HUD toggle, 1-9 = states, Esc = lock move or close HUD, BrowserBack/Alt+Left = go back
+      // Keyboard shortcuts: H = HUD toggle, 1-9 = states, Esc = lock move / step back / close HUD, BrowserBack/Alt+Left = go back
       window.addEventListener("keydown", (e) => {
         if (e.key === "BrowserBack" || (e.altKey && e.key === "ArrowLeft")) {
-          if (handleHudBackAction()) {
-            e.preventDefault();
-          }
+          e.preventDefault();
+          if (e.repeat) return;
+          handleBackInput("key");
           return;
         }
         if (e.key === "Escape") {
+          if (e.repeat) return;
           if (moveUnlocked) {
             setMoveUnlocked(false);
             if (isTauri) tauriInvoke("sync_move_unlocked", { unlocked: false }).catch(() => {});
           } else if (!document.body.classList.contains("hud-hidden")) {
-            toggleHudVisibility();
+            if (activeNavPage) {
+              closeNavPage();
+            } else {
+              toggleHudVisibility();
+            }
           }
           return;
         }
@@ -4991,6 +5049,15 @@
           } else if (cmd.type === "notify" && cmd.text) {
             showBubble(cmd.text, { statusStyle: true, accentColor: "var(--accent-active)", durationMs: 4200 });
           }
+        });
+
+        tauriListen("window:nav-back", (ev) => {
+          const src = ev.payload?.source === "mouse" ? "mouse" : "key";
+          if (src === "mouse" && xbutton1DomPressActive) {
+            clearXbutton1DomPress(0);
+            return;
+          }
+          handleBackInput(src);
         });
 
         tauriListen("agy:update", (ev) => {

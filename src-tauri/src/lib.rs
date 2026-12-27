@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use skins::ExternalSkin;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Condvar, Mutex,
+    atomic::{AtomicBool, AtomicIsize, Ordering},
+    Arc, Condvar, Mutex, OnceLock,
 };
 use std::time::Duration;
 use tauri::{
@@ -893,6 +893,98 @@ fn set_click_through(window: WebviewWindow, ignore: bool) -> Result<(), String> 
 }
 
 #[tauri::command]
+fn forward_back_to_next_window(window: WebviewWindow, source: Option<String>) -> bool {
+    fullscreen::forward_back_to_next_window(&window, source.as_deref().unwrap_or("key"))
+}
+
+#[cfg(windows)]
+static MAIN_ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+#[cfg(windows)]
+static MAIN_APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+
+#[cfg(windows)]
+unsafe extern "system" fn main_hwnd_wndproc(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, DefWindowProcW, WM_APPCOMMAND, WM_XBUTTONUP, WNDPROC,
+    };
+
+    const APPCOMMAND_BROWSER_BACKWARD: u16 = 1;
+    const FAPPCOMMAND_MASK: u16 = 0xF000;
+    const FAPPCOMMAND_MOUSE: u16 = 0x8000;
+    const XBUTTON1_ID: u16 = 1;
+
+    if msg == WM_APPCOMMAND {
+        let hi = (((lparam.0 as usize) >> 16) & 0xFFFF) as u16;
+        let cmd = hi & !FAPPCOMMAND_MASK;
+        if cmd == APPCOMMAND_BROWSER_BACKWARD {
+            let source = if (hi & FAPPCOMMAND_MASK) == FAPPCOMMAND_MOUSE {
+                "mouse"
+            } else {
+                "key"
+            };
+            if let Some(app) = MAIN_APP_HANDLE.get() {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.emit("window:nav-back", json!({ "source": source }));
+                }
+            }
+            return LRESULT(1);
+        }
+    } else if msg == WM_XBUTTONUP {
+        let xbtn = ((wparam.0 >> 16) & 0xFFFF) as u16;
+        if xbtn == XBUTTON1_ID {
+            if let Some(app) = MAIN_APP_HANDLE.get() {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.emit("window:nav-back", json!({ "source": "mouse" }));
+                }
+            }
+            return LRESULT(1);
+        }
+    }
+
+    let orig = MAIN_ORIG_WNDPROC.load(Ordering::Acquire);
+    if orig != 0 {
+        let orig_fn: WNDPROC = Some(std::mem::transmute(orig));
+        CallWindowProcW(orig_fn, hwnd, msg, wparam, lparam)
+    } else {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+}
+
+#[cfg(windows)]
+fn install_main_back_wndproc(app: &AppHandle, win: &WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
+
+    let _ = MAIN_APP_HANDLE.set(app.clone());
+    if MAIN_ORIG_WNDPROC.load(Ordering::Acquire) != 0 {
+        return;
+    }
+    let Ok(raw_hwnd) = win.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(raw_hwnd.0 as *mut core::ffi::c_void);
+    let prev = unsafe {
+        SetWindowLongPtrW(
+            hwnd,
+            GWLP_WNDPROC,
+            main_hwnd_wndproc as *const () as isize,
+        )
+    };
+    if prev != 0 {
+        MAIN_ORIG_WNDPROC.store(prev, Ordering::Release);
+    }
+}
+
+#[cfg(not(windows))]
+fn install_main_back_wndproc(_app: &AppHandle, _win: &WebviewWindow) {}
+
+#[tauri::command]
 fn start_window_drag(window: WebviewWindow) -> Result<(), String> {
     window.start_dragging().map_err(|e| e.to_string())
 }
@@ -1750,6 +1842,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             set_click_through,
+            forward_back_to_next_window,
             start_window_drag,
             start_window_resize,
             set_window_size,
@@ -1798,6 +1891,7 @@ pub fn run() {
                 position_bottom_right(&win);
                 let _ = win.set_always_on_top(true);
                 apply_all_desktops_setting(&win, init_all_desktops);
+                install_main_back_wndproc(&app_handle, &win);
             }
 
             // 2. Wire StateHub -> Tauri webview push + live skin reload handler + embedded HTTP/SSE bridge
