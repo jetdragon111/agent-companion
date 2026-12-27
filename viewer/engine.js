@@ -3648,11 +3648,16 @@ export class WebGL2RigEngine {
     const targetInnerNdc = dir > 0 ? 1.0 - peekExposeNdc : -1.0 + peekExposeNdc;
     const targetX = targetInnerNdc - innerHeadRotNdc;
 
-    // Pure horizontal motion in all normal presets; only clamp Y if rotated head would clip off-screen
-    const headBaseNdcY = -(s * (headCenterX - cx) + c * (headCenterY - cy)) / Math.max(1.0, halfH);
-    let targetY = 0.0;
-    if (headBaseNdcY > 0.90) targetY = 0.90 - headBaseNdcY;
-    else if (headBaseNdcY < -0.90) targetY = -0.90 - headBaseNdcY;
+    // Compensate vertical shift introduced by whole-body peek rotation so the visible
+    // peeking head/eye rests at the exact same screen Y height as when visible (0px drift).
+    const refX = headCenterX - dir * headHalfW * 0.42;
+    const refY = headCenterY;
+    const unrotNdcY = -(refY - cy) / Math.max(1.0, halfH);
+    const rotNdcY = -(s * (refX - cx) + c * (refY - cy)) / Math.max(1.0, halfH);
+    let targetY = unrotNdcY - rotNdcY;
+    const finalHeadNdcY = rotNdcY + targetY;
+    if (finalHeadNdcY > 0.90) targetY += 0.90 - finalHeadNdcY;
+    else if (finalHeadNdcY < -0.90) targetY += -0.90 - finalHeadNdcY;
 
     return [targetX, targetY, targetRot];
   }
@@ -3669,9 +3674,10 @@ export class WebGL2RigEngine {
     const cleanEdge = edge === "left" ? "left" : "right";
     const [toX, toY, toRot] = this._computeRetreatTargetNdc(cleanMode, cleanEdge);
     const anim = this._retreatAnim;
+    const prevMode = anim.mode;
     const immediate = Boolean(opts.immediate);
-    const wasVisible = anim.mode === "visible" && Math.abs(this.retreatOffsetX) <= 0.14;
-    const wasRetreated = anim.mode !== "visible" || Math.abs(this.retreatOffsetX) > 0.12;
+    const wasVisible = prevMode === "visible" && Math.abs(this.retreatOffsetX) <= 0.14;
+    const wasRetreated = prevMode !== "visible" || Math.abs(this.retreatOffsetX) > 0.12;
     const isHopOut = !immediate && cleanMode === "visible" && wasRetreated && opts.hop !== false;
     const isHideHop = !immediate && cleanMode === "hide" && wasVisible;
 
@@ -3705,8 +3711,7 @@ export class WebGL2RigEngine {
     anim.isHopOut = isHopOut;
     anim.isHideHop = isHideHop;
     if (isHopOut) {
-      const dist = Math.abs(anim.fromX);
-      const fromPeek = dist < 1.15;
+      const fromPeek = prevMode === "peek";
       // Clamp apex so head crown never clips past top edge even in upper/face zoom presets
       const [, halfH] = this._getViewHalfExtents();
       const cy = this.camera.centerY * this.canvasHeight;

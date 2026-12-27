@@ -630,7 +630,7 @@ fn set_retreat_window_state(
             .as_deref()
             .filter(|e| *e == "left" || *e == "right")
             .map(|e| e.to_string());
-        if let Some((win_rect, mon_rect, work_rect)) =
+        if let Some((win_rect, mon_rect, _work_rect)) =
             fullscreen::get_window_and_monitor_rects(&window)
         {
             if let Ok(mut saved) = state.retreat_saved_pos.lock() {
@@ -645,13 +645,11 @@ fn set_retreat_window_state(
             if let Ok(mut g) = state.retreat_docked_edge.lock() {
                 *g = Some(final_edge.clone());
             }
-            let clamp_rect = if fullscreen.unwrap_or(false) {
-                mon_rect
-            } else {
-                work_rect
-            };
+            let _ = fullscreen;
+            // Preserve the user's exact vertical window position across visible / peek / hide / fullscreen
+            // (only clamping inside monitor bounds so docking never causes a vertical jump near the taskbar).
             let (dx, dy) =
-                fullscreen::compute_docked_position(win_rect, mon_rect, clamp_rect, &final_edge);
+                fullscreen::compute_docked_position(win_rect, mon_rect, mon_rect, &final_edge);
             if dx != win_rect.left || dy != win_rect.top {
                 let _ = fullscreen::set_window_pos_noactivate(&window, dx, dy);
             } else if stage.starts_with("peek") {

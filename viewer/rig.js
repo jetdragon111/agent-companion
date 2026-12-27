@@ -1933,9 +1933,9 @@ export class MechaSharkRig {
 
     if (peekBlend > 0.001) {
       lookX = lerp(lookX, peekInward * 0.38, peekBlend * 0.72);
-      lookY = lerp(lookY, -0.06, peekBlend * 0.50);
+      lookY = lerp(lookY, 0.0, peekBlend * 0.50);
       headGoalX = lerp(headGoalX, peekInward * 0.56, peekBlend * 0.75);
-      headGoalY = lerp(headGoalY, -0.10, peekBlend * 0.55);
+      headGoalY = lerp(headGoalY, 0.0, peekBlend * 0.65);
     }
 
     // Synchronized ballistic leap-in gaze & head lead (eyes spot landing point before body arrives)

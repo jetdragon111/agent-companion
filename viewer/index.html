@@ -994,7 +994,7 @@
           fps120: "120 Auto",
           tipFps30: "Cap frame rate at 30 fps to save GPU/battery",
           tipFps60: "Smooth 60 fps cap with idle power saving",
-          tipFps120: "Runs at 60 fps normally and boosts to 120 fps during interaction or big motion",
+          tipFps120: "Runs smoothly at 120 fps while awake, with automatic power saving when drowsy, sleeping, or partially hidden",
           ambientRim: "Screen Rim Light",
           slRimIntensity: "Rim Light Intensity",
           audioReactive: "Audio Reactive",
@@ -1169,7 +1169,7 @@
           fps120: "120 자동",
           tipFps30: "GPU/배터리 절약을 위해 최대 30 fps로 제한",
           tipFps60: "기본 60 fps 제한 + 유휴 시 자동 절전",
-          tipFps120: "평소 60 fps로 유지하고 상호작용·큰 움직임 시에만 120 fps로 가변 부스트",
+          tipFps120: "깨어 있을 때 120 fps로 부드럽게 유지하고 졸림·수면·부분 숨김 시 자동 절전",
           ambientRim: "화면 빛 반사",
           slRimIntensity: "빛 반사 강도",
           audioReactive: "사운드 연동",
@@ -3361,7 +3361,11 @@
               if (pointerDown) return;
               const hover = engine.isOpaqueAt(lastHoverX, lastHoverY, 24);
               canvas.classList.toggle("hover-character", hover);
-              if (hover && retreatStage === "visible") bumpRenderActivity();
+              if (isRetreatPeekStage()) {
+                setPeekRestoreHover(hover);
+              } else if (hover && retreatStage === "visible") {
+                bumpRenderActivity();
+              }
             });
           }
         } else if (!pointerDown && destruction.enabled && e.target !== canvas) {
@@ -3879,6 +3883,14 @@
       let peekAlertTimer = null;
       let peekExitCheckTimer = null;
       let retreatOpSeq = 0;
+      let peekRestoreHover = false;
+
+      function setPeekRestoreHover(on) {
+        const next = Boolean(on) && isRetreatPeekStage();
+        if (next === peekRestoreHover) return;
+        peekRestoreHover = next;
+        if (next) bumpRenderActivity(true);
+      }
 
       getRetreatStage = () => retreatStage;
       isRetreatHiddenStage = () => retreatStage === "hide";
@@ -4020,10 +4032,15 @@
       async function enterHideStage(opts = {}) {
         const mySeq = ++retreatOpSeq;
         clearRetreatTimers();
+        peekRestoreHover = false;
         const fromVisible = retreatStage === "visible";
 
         rig.wakeFromSleep({ startle: false, playSfx: false });
         closeOverlayChromeForRetreat();
+        if (!opts.immediate) {
+          wakeFromRetreatDormancy();
+          bumpRenderActivity(true);
+        }
 
         if (fromVisible) {
           if (isTauri) {
@@ -4065,6 +4082,10 @@
         const fromVisible = retreatStage === "visible";
         rig.wakeFromSleep({ startle: false, playSfx: false });
         closeOverlayChromeForRetreat();
+        if (!opts.immediate) {
+          wakeFromRetreatDormancy();
+          bumpRenderActivity(true);
+        }
         if (fromVisible) {
           if (isTauri) {
             const detected = await tauriInvoke("get_retreat_edge").catch(() => null);
@@ -4080,6 +4101,7 @@
       function enterPeekStage(kind, opts = {}) {
         const mySeq = ++retreatOpSeq;
         clearRetreatTimers();
+        peekRestoreHover = false;
         rig.wakeFromSleep({ startle: false, playSfx: false });
         rig.pointerActive = false;
         destruction.updateThreatPointer(0, 0, false);
@@ -4129,6 +4151,7 @@
       function enterVisibleStage(opts = {}) {
         ++retreatOpSeq;
         clearRetreatTimers();
+        peekRestoreHover = false;
         const wasRetreated = retreatStage !== "visible";
         if (wasRetreated) rig.wakeFromSleep({ startle: false, playSfx: false });
         retreatStage = "visible";
@@ -4240,7 +4263,11 @@
         enterPeekStage("peek_test");
       };
 
+      retreatToggleEl?.addEventListener("pointerdown", () => bumpRenderActivity(true), { passive: true });
       retreatToggleEl?.addEventListener("click", () => toggleManualRetreat());
+      edgeRetreatBarEl?.addEventListener("pointerenter", () => setPeekRestoreHover(true), { passive: true });
+      edgeRetreatBarEl?.addEventListener("pointerleave", () => setPeekRestoreHover(false), { passive: true });
+      edgeRetreatBarEl?.addEventListener("pointerdown", () => bumpRenderActivity(true), { passive: true });
       edgeRetreatBarEl?.addEventListener("click", () => restoreFromRetreat("edge_bar"));
       updateEdgeRetreatBarUi();
 
@@ -4777,7 +4804,11 @@
           const interactive = p.insideWindow
             ? isInteractiveAtClient(p.clientX, p.clientY)
             : (moveUnlocked || pointerDown);
-          if (p.insideWindow && interactive && !retreatDormant && retreatStage === "visible") bumpRenderActivity();
+          if (isRetreatPeekStage()) {
+            setPeekRestoreHover(Boolean(p.insideWindow && interactive));
+          } else if (p.insideWindow && interactive && !retreatDormant && retreatStage === "visible") {
+            bumpRenderActivity();
+          }
           const shouldIgnore = !interactive;
           if (shouldIgnore !== lastIgnoreCursor) {
             lastIgnoreCursor = shouldIgnore;
@@ -5063,6 +5094,8 @@
       let lastWallTime = Date.now();
       let nextFrameDue = lastTime;
       let lastEffFps = 60;
+      let nativeRafMs = 8.33;
+      let lastRawRafNow = 0;
       let fpsFrames = 0;
       let fpsAccum = 0;
       let frameDelayTimer = null;
@@ -5120,25 +5153,18 @@
           engine.isRetreatAnimating();
 
         if (isRetreatPeekStage() && !camSettling) {
+          // Pre-warm to targetFps while cursor hovers restore target so hop-out starts immediately at full refresh rate
+          if (peekRestoreHover && targetFps >= 60) {
+            return targetFps;
+          }
           // Low-power eco cadence while settled in partial-hide (full targetFps resumes on glide/hop transitions)
           return Math.min(targetFps, 18);
         }
 
         if (targetFps >= 120) {
-          const boostTrigger =
-            pointerDown ||
-            camSettling ||
-            now - lastBoostAt < 650 ||
-            rig.isHighMotion();
-          if (boostTrigger) {
-            boostHoldUntil = Math.max(boostHoldUntil, now + 550);
-          }
-          if (boostTrigger || now < boostHoldUntil) {
-            return 120;
-          }
-          if (rig.stateName === "sleeping") return 15;
-          if (rig.stateName === "drowsy") return 30;
-          return 60;
+          if (rig.stateName === "sleeping" && !pointerDown && !camSettling) return 15;
+          if (rig.stateName === "drowsy" && !pointerDown && !camSettling && now - lastBoostAt >= 650) return 30;
+          return 120;
         }
 
         const activeState =
@@ -5172,16 +5198,28 @@
           return;
         }
 
+        if (lastRawRafNow > 0) {
+          const rawDelta = now - lastRawRafNow;
+          if (rawDelta >= 2.0 && rawDelta <= 22.0) {
+            nativeRafMs += (rawDelta - nativeRafMs) * 0.15;
+          }
+        }
+        lastRawRafNow = now;
+
         const effFps = computeEffectiveFps(now);
-        // Immediately unlock pacing when ramping up (e.g. 60 -> 120 fps boost) so there is zero ramp lag
-        if (effFps > lastEffFps && nextFrameDue > now) {
+        // Immediately unlock pacing & reset FPS window when ramping up so refresh rate responds with zero lag
+        if (effFps > lastEffFps) {
           nextFrameDue = now;
+          fpsFrames = 0;
+          fpsAccum = 0;
         }
         lastEffFps = effFps;
         const targetMs = 1000 / Math.max(10, effFps);
+        // On <=144Hz monitors (nativeRafMs >= 6.4ms), run 120+ mode 1:1 on native rAF with zero artificial frame skips
+        const nativeUncapped = effFps >= 120 && nativeRafMs >= 6.4;
         const tol = Math.min(2.5, targetMs * 0.22);
-        // Cap rendering to effFps (e.g. 60/120 fps) on 60/120/144/240Hz monitors without dropping frames
-        if (now + tol < nextFrameDue) {
+        // Cap rendering cleanly when below native refresh rate
+        if (!nativeUncapped && now + tol < nextFrameDue) {
           if (effFps >= 58) {
             scheduleNextFrame();
           } else {
@@ -5203,7 +5241,7 @@
 
         fpsFrames++;
         fpsAccum += dt;
-        if (fpsAccum >= 0.4) {
+        if (fpsAccum >= 0.25) {
           currentFpsDisplay = `${Math.round(fpsFrames / fpsAccum)} fps`;
           if (!document.body.classList.contains("hud-hidden")) {
             if (fpsLabel) fpsLabel.textContent = currentFpsDisplay;
@@ -5215,7 +5253,11 @@
           fpsAccum = 0;
         }
 
-        nextFrameDue = now - nextFrameDue > targetMs * 2 ? now + targetMs : nextFrameDue + targetMs;
+        nextFrameDue = nativeUncapped
+          ? now
+          : now - nextFrameDue > targetMs * 2
+          ? now + targetMs
+          : nextFrameDue + targetMs;
         // Timer-paced wakeups for <=30fps eco/idle/sleeping avoid 60-144Hz VSync wakeups
         if (effFps >= 58) {
           scheduleNextFrame();
