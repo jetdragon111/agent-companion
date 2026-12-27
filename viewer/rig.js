@@ -2720,6 +2720,7 @@ export class MechaSharkRig {
     const irisShrink = yawCfg?.irisShrink ?? 0.095;
     const irisExpand = yawCfg?.irisExpand ?? 0.020;
     const browParallax = yawCfg?.browParallax ?? 0.38;
+    const browParallaxY = yawCfg?.browParallaxY ?? 0.25;
     const browShrink = yawCfg?.browShrink ?? 0.105;
     const browExpand = yawCfg?.browExpand ?? 0.030;
     const browFarParallaxDamp = yawCfg?.browFarParallaxDamp ?? 0.09;
@@ -2834,19 +2835,29 @@ export class MechaSharkRig {
         : 0.0;
     const asym = coreOffline ? 0 : thinkAsym + reactBrowStrength * this.reaction.browAsym;
 
+    const browL = L.browL;
+    const browR = L.browR;
+    const hasBrowRidge = browL?.deformMode === 9 || browR?.deformMode === 9;
+
     const speechBrowLift =
-      !coreOffline && this.stateName === "responding" && this.motionScale.browRot > 1.2
-        ? -Math.max(0, jawOpen) * 4.2
+      !coreOffline && this.stateName === "responding"
+        ? hasBrowRidge
+          ? -Math.max(0, jawOpen) * 1.4
+          : this.motionScale.browRot > 1.2
+          ? -Math.max(0, jawOpen) * 4.2
+          : 0
         : 0;
     const browBaseY = coreOffline
       ? 2.0
       : clamp(
-          (this.overrides.brow !== null ? baseMood * 7.0 : s.browOffsetY * this.engine.canvasHeight) +
-            lookY * 2.0 -
-            Math.max(0, jawOpen) * 2.0 +
+          (this.overrides.brow !== null
+            ? baseMood * (hasBrowRidge ? 3.5 : 7.0)
+            : s.browOffsetY * this.engine.canvasHeight) +
+            lookY * (hasBrowRidge ? 1.35 : 2.0) -
+            Math.max(0, jawOpen) * (hasBrowRidge ? 1.0 : 2.0) +
             speechBrowLift +
-            this.sleepyFactor * 1.5,
-          -12.0,
+            this.sleepyFactor * (hasBrowRidge ? 1.0 : 1.5),
+          hasBrowRidge ? -7.5 : -12.0,
           this.motionScale.browMaxDownPx
         );
 
@@ -2854,26 +2865,50 @@ export class MechaSharkRig {
     const browLRot = -(baseMood + asym) * browRotGain;
     const browRRot = (baseMood - asym * 0.55) * browRotGain;
     const asymDropL = this.motionScale.browMaxDownPx < 4.0 ? asym * 2.2 : asym * 6.5;
+    const asymLiftR = hasBrowRidge ? asym * 1.8 : asym * 3.5;
+
+    // Eyelid/brow-ridge coupling for `brow_ridge` layers (normalizes past idleEyelidBase dead-zone)
+    const lidCloseNorm = coreOffline
+      ? 0.35
+      : clamp(
+          (this.blinkValue - this.idleEyelidBase) / Math.max(0.25, 1.0 - this.idleEyelidBase),
+          0,
+          1
+        );
+    const browSmileArch = coreOffline ? 0.0 : clamp(this._smoothSmileArch, 0, 1);
+    const browLidPress = clamp(lidCloseNorm * (1.0 - browSmileArch * 0.65), 0, 1);
+    const speechArchBoost =
+      !coreOffline && this.stateName === "responding" ? -Math.max(0, jawOpen) * 0.16 : 0;
 
     const browLDmg = dmgFaults ? dmgFaults.browLDamage : 0;
     const browRDmg = dmgFaults ? dmgFaults.browRDamage : 0;
-    const browL = L.browL;
     if (browL) {
       const p = browL.pose;
       p.opacity = headSevered ? 0.0 : 1.0;
       p.tx = parallaxX * (browParallax - farL * browFarParallaxDamp);
-      p.ty = Math.min(this.motionScale.browMaxDownPx + 3.0, parallaxY * 0.25 + browBaseY + asymDropL + browLDmg * 2.5);
+      p.ty = Math.min(this.motionScale.browMaxDownPx + 3.0, parallaxY * browParallaxY + browBaseY + asymDropL + browLDmg * 2.5);
       p.sx = 1.0 - farL * browShrink + farR * browExpand;
       p.rot = browLRot - browLDmg * 0.09;
+      if (browL.deformMode === 9) {
+        p.deformParams[0] = clamp(baseMood + asym + speechArchBoost, -1.3, 1.5);
+        p.deformParams[1] = browLidPress;
+        p.deformParams[2] = browSmileArch;
+        p.deformParams[3] = 1.0;
+      }
     }
-    const browR = L.browR;
     if (browR) {
       const p = browR.pose;
       p.opacity = headSevered ? 0.0 : 1.0;
       p.tx = parallaxX * (browParallax - farR * browFarParallaxDamp);
-      p.ty = Math.min(this.motionScale.browMaxDownPx + 3.0, parallaxY * 0.25 + browBaseY - asym * 3.5 + browRDmg * 2.5);
+      p.ty = Math.min(this.motionScale.browMaxDownPx + 3.0, parallaxY * browParallaxY + browBaseY - asymLiftR + browRDmg * 2.5);
       p.sx = 1.0 - farR * browShrink + farL * browExpand;
       p.rot = browRRot + browRDmg * 0.09;
+      if (browR.deformMode === 9) {
+        p.deformParams[0] = clamp(baseMood - asym * 0.55 + speechArchBoost, -1.3, 1.5);
+        p.deformParams[1] = browLidPress;
+        p.deformParams[2] = browSmileArch;
+        p.deformParams[3] = -1.0;
+      }
     }
 
     // 11. Track actual rendered pose-delta visual speed for LTPO-style adaptive 120 fps boost

@@ -24,7 +24,7 @@ uniform vec2 uTailAxis;       // Normalized tail spine axis vector (per-characte
 uniform float uTailSegLen;    // Tail FK segment length in canonical px (per-character)
 uniform vec4 uTailBellyBulge; // Optional static bottom-belly rounding (px, centerX, radiusX, startY)
 uniform vec4 uTorsoZones;     // (topLo, topHi, chestFadeEnd, absStart) in torso_base bbox frac.y
-uniform int  uDeformMode;     // 0=rigid, 1=torso_breath, 2=tail_bend, 3=arm_pendulum, 4=legs_anchor, 5=jaw_open, 6=neck_soft, 7=eyelid_curve, 8=wing_flap
+uniform int  uDeformMode;     // 0=rigid, 1=torso_breath, 2=tail_bend, 3=arm_pendulum, 4=legs_anchor, 5=jaw_open, 6=neck_soft, 7=eyelid_curve, 8=wing_flap, 9=brow_ridge
 uniform vec4 uDeformParams;   // Mode-specific deform parameters
 uniform vec4 uSoftJiggle;     // (primaryX, primaryY, secondaryX, secondaryY) in px
 uniform vec4 uSoftJiggleAux;  // Independent right-side soft-body pair (chestRX, chestRY / thighRX, thighRY) in px
@@ -272,6 +272,36 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
     float foldIn = -rel.x * (foldAmt * 0.12) * rootLock;
     float foldDrop = foldAmt * 26.0 * spanT * rootLock;
     return rpos + vec2(foldIn, foldDrop);
+  }
+  if (uDeformMode == 9) {
+    // brow_ridge: organic curved supraorbital brow-ridge deformation for browless characters.
+    // Keeps upper forehead anchor gentle while flexing the lower orbital ridge over the eye socket.
+    // uDeformParams: x = mood (+ furrow/press, - raise/open), y = lidPress (0..1 eyelid coupling),
+    //                z = smileArch (0..1 happy arch), w = sideSign (+1 brow_l inner@0, -1 brow_r inner@1)
+    float mood = clamp(uDeformParams.x, -1.3, 1.5);
+    float lidPress = clamp(uDeformParams.y, 0.0, 1.0);
+    float smileArch = clamp(uDeformParams.z, 0.0, 1.0);
+    float sideSign = uDeformParams.w >= 0.0 ? 1.0 : -1.0;
+
+    float uInner = sideSign > 0.0 ? (1.0 - frac.x) : frac.x;
+    float innerW = smoothstep(0.06, 0.94, uInner);
+    float archW = sin(clamp(uInner, 0.0, 1.0) * 3.14159265);
+    float lowerRim = smoothstep(0.10, 0.92, frac.y);
+    float vertFollow = mix(0.65, 1.0, lowerRim);
+
+    float furrow = max(mood, 0.0);
+    float raise = max(-mood, 0.0);
+
+    float furrowY = furrow * (5.6 * innerW + 1.5 * archW - 1.4 * (1.0 - innerW));
+    float furrowX = -sideSign * furrow * 2.2 * innerW * vertFollow;
+
+    float raiseY = -raise * (3.4 * archW + 2.0 * innerW + 0.8 * (1.0 - innerW));
+    float raiseX = sideSign * raise * 1.1 * innerW * vertFollow;
+
+    float lidY = lidPress * 3.6 * lowerRim * (0.45 + 0.55 * archW);
+    float smileY = -smileArch * 2.6 * archW * lowerRim;
+
+    return pos + vec2(furrowX + raiseX, (furrowY + raiseY) * vertFollow + lidY + smileY);
   }
   return pos;
 }
@@ -971,6 +1001,7 @@ const DEFORM_MODE_MAP = {
   neck_soft: 6,
   eyelid_curve: 7,
   wing_flap: 8,
+  brow_ridge: 9,
 };
 
 function smoothstepJS(e0, e1, x) {

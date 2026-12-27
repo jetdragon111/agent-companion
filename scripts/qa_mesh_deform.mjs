@@ -263,6 +263,7 @@ const DEFORM_MODE_MAP = {
   neck_soft: 6,
   eyelid_curve: 7,
   wing_flap: 8,
+  brow_ridge: 9,
 };
 
 function computeLocalizedPoke(fx, fy, softImpulse) {
@@ -536,6 +537,33 @@ function applyLocalDeform(
     const foldIn = -rx * (foldAmt * 0.12) * rootLock;
     const foldDrop = foldAmt * 26.0 * spanT * rootLock;
     return [rpx + foldIn, rpy + foldDrop];
+  }
+  if (mode === 9) {
+    // brow_ridge
+    const mood = clamp(deformParams[0], -1.3, 1.5);
+    const lidPress = clamp(deformParams[1], 0.0, 1.0);
+    const smileArch = clamp(deformParams[2], 0.0, 1.0);
+    const sideSign = deformParams[3] >= 0.0 ? 1.0 : -1.0;
+
+    const uInner = sideSign > 0.0 ? 1.0 - fx : fx;
+    const innerW = smoothstep(0.06, 0.94, uInner);
+    const archW = Math.sin(clamp(uInner, 0.0, 1.0) * 3.14159265);
+    const lowerRim = smoothstep(0.10, 0.92, fy);
+    const vertFollow = mix(0.65, 1.0, lowerRim);
+
+    const furrow = Math.max(mood, 0.0);
+    const raise = Math.max(-mood, 0.0);
+
+    const furrowY = furrow * (5.6 * innerW + 1.5 * archW - 1.4 * (1.0 - innerW));
+    const furrowX = -sideSign * furrow * 2.2 * innerW * vertFollow;
+
+    const raiseY = -raise * (3.4 * archW + 2.0 * innerW + 0.8 * (1.0 - innerW));
+    const raiseX = sideSign * raise * 1.1 * innerW * vertFollow;
+
+    const lidY = lidPress * 3.6 * lowerRim * (0.45 + 0.55 * archW);
+    const smileY = -smileArch * 2.6 * archW * lowerRim;
+
+    return [px + furrowX + raiseX, py + (furrowY + raiseY) * vertFollow + lidY + smileY];
   }
   return [px, py];
 }
@@ -1741,6 +1769,44 @@ function runSuite8MultiCharacters() {
       );
       const qPoke = evalMeshQuality(torsoMesh, canvasSize, pp, null);
       assert(qPoke.inverted === 0 && qPoke.minRatio >= MIN_AREA_RATIO, `[Suite 8:${entry.id}] Upper chest poke inverted mesh`);
+    }
+
+    // Verify brow_ridge (mode 9) analytical extremes + eyelid/smile coupling when present
+    const browMeshes = meshes.filter((m) => m.mode === 9);
+    if (browMeshes.length > 0) {
+      for (const bm of browMeshes) {
+        const sideSign = bm.def.id === "brow_r" ? -1.0 : 1.0;
+        for (const mood of [-1.3, 0.0, 1.5]) {
+          for (const lidPress of [0.0, 1.0]) {
+            for (const smileArch of [0.0, 1.0]) {
+              const q = evalMeshQuality(bm, canvasSize, { deformParams: [mood, lidPress, smileArch, sideSign] }, null);
+              assert(
+                q.inverted === 0 && q.minRatio >= MIN_AREA_RATIO,
+                `[Suite 8:${entry.id}] brow_ridge ${bm.def.id} collapsed at mood=${mood} lid=${lidPress} smile=${smileArch}: inv=${q.inverted} ratio=${q.minRatio.toFixed(3)}`
+              );
+            }
+          }
+        }
+      }
+      const brEng = createMockEngine(manifest);
+      const brRig = new MechaSharkRig(brEng, manifest, { seed: 777 });
+      brRig.blinkTimer = 999;
+      for (let i = 0; i < 60; i++) brRig.update(1 / 60, 1 / 60);
+      const idleLidPress = brEng.layerMap.get("brow_l").pose.deformParams[1];
+      assert(idleLidPress <= 0.05, `[Suite 8:${entry.id}] brow_ridge lidPress should stay ~0 in open idle, got ${idleLidPress.toFixed(3)}`);
+      brRig.setState("sleeping");
+      for (let i = 0; i < 90; i++) brRig.update(1 / 60, 1 / 60);
+      const sleepLidPress = brEng.layerMap.get("brow_l").pose.deformParams[1];
+      assert(sleepLidPress >= 0.45, `[Suite 8:${entry.id}] brow_ridge lidPress should engage during sleeping, got ${sleepLidPress.toFixed(3)}`);
+      brRig.overrides.blink = 1.0;
+      brRig.update(1 / 60, 1 / 60);
+      const fullBlinkLidPress = brEng.layerMap.get("brow_l").pose.deformParams[1];
+      assert(fullBlinkLidPress >= 0.95, `[Suite 8:${entry.id}] brow_ridge lidPress should reach ~1.0 on full blink, got ${fullBlinkLidPress.toFixed(3)}`);
+      brRig.overrides.blink = null;
+      brRig.setState("done");
+      for (let i = 0; i < 90; i++) brRig.update(1 / 60, 1 / 60);
+      const doneSmileArch = brEng.layerMap.get("brow_l").pose.deformParams[2];
+      assert(doneSmileArch >= 0.45, `[Suite 8:${entry.id}] brow_ridge smileArch should engage on done, got ${doneSmileArch.toFixed(3)}`);
     }
     reports.push({ id: entry.id, layers: manifest.layers.length, ...mat });
   }

@@ -52,8 +52,8 @@
       "torsoLeanScale": 0.14,
       "autoLookScale": 0.25,
       "gazeHoldSec": 4.8,
-      "browMaxDownPx": 7.5,
-      "browRotScale": 2.0
+      "browMaxDownPx": 3.8,
+      "browRotScale": 0.45
     },
     "tail": {
       "axis": [
@@ -123,10 +123,11 @@
       "scleraFarParallaxDamp": 0.08,
       "irisShrink": 0.085,
       "irisExpand": 0.018,
-      "browParallax": 0.16,
-      "browShrink": 0.075,
-      "browExpand": 0.02,
-      "browFarParallaxDamp": 0.06
+      "browParallax": 0.108,
+      "browParallaxY": 0.15,
+      "browShrink": 0.055,
+      "browExpand": 0.015,
+      "browFarParallaxDamp": 0.08
     },
     "blush": {
       "rightCenter": [
@@ -336,8 +337,8 @@
       "eyePulseAmp": 0.04,
       "breathSpeed": 0.36,
       "breathAmp": 0.92,
-      "browAngle": 0.36,
-      "browOffsetY": 0.0006,
+      "browAngle": 0.3,
+      "browOffsetY": 0.0004,
       "jawTarget": -0.88,
       "tailWagSpeed": 0.18,
       "tailWagAmp": 0.65,
@@ -355,8 +356,8 @@
       "eyePulseAmp": 0.05,
       "breathSpeed": 0.25,
       "breathAmp": 1.08,
-      "browAngle": -0.36,
-      "browOffsetY": -0.0014,
+      "browAngle": -0.2,
+      "browOffsetY": 0.0004,
       "jawTarget": -0.68,
       "tailWagSpeed": 0.11,
       "tailWagAmp": 0.32,
@@ -374,8 +375,8 @@
       "eyePulseAmp": 0.05,
       "breathSpeed": 0.19,
       "breathAmp": 1.18,
-      "browAngle": -0.45,
-      "browOffsetY": -0.0006,
+      "browAngle": -0.28,
+      "browOffsetY": 0.0002,
       "jawTarget": -0.62,
       "tailWagSpeed": 0.06,
       "tailWagAmp": 0.12,
@@ -393,8 +394,8 @@
       "eyePulseAmp": 0.09,
       "breathSpeed": 0.28,
       "breathAmp": 0.96,
-      "browAngle": 0.78,
-      "browOffsetY": 0.0018,
+      "browAngle": 0.72,
+      "browOffsetY": 0.001,
       "jawTarget": -0.82,
       "tailWagSpeed": 0.12,
       "tailWagAmp": 0.36,
@@ -412,8 +413,8 @@
       "eyePulseAmp": 0.08,
       "breathSpeed": 0.4,
       "breathAmp": 0.88,
-      "browAngle": 0.62,
-      "browOffsetY": 0.0012,
+      "browAngle": 0.58,
+      "browOffsetY": 0.0008,
       "jawTarget": -0.8,
       "tailWagSpeed": 0.28,
       "tailWagAmp": 0.52,
@@ -431,8 +432,8 @@
       "eyePulseAmp": 0.06,
       "breathSpeed": 0.38,
       "breathAmp": 0.92,
-      "browAngle": -0.46,
-      "browOffsetY": -0.0038,
+      "browAngle": -0.45,
+      "browOffsetY": -0.0016,
       "jawTarget": -0.22,
       "tailWagSpeed": 0.45,
       "tailWagAmp": 0.86,
@@ -451,7 +452,7 @@
       "breathSpeed": 0.42,
       "breathAmp": 0.94,
       "browAngle": -0.22,
-      "browOffsetY": -0.0022,
+      "browOffsetY": -0.001,
       "jawTarget": 0.72,
       "tailWagSpeed": 0.26,
       "tailWagAmp": 0.68,
@@ -469,8 +470,8 @@
       "eyePulseAmp": 0.0,
       "breathSpeed": 0.4,
       "breathAmp": 0.98,
-      "browAngle": -0.56,
-      "browOffsetY": -0.0044,
+      "browAngle": -0.52,
+      "browOffsetY": -0.0018,
       "jawTarget": 0.14,
       "tailWagSpeed": 0.6,
       "tailWagAmp": 1.05,
@@ -488,8 +489,8 @@
       "eyePulseAmp": 0.14,
       "breathSpeed": 0.46,
       "breathAmp": 0.86,
-      "browAngle": 0.96,
-      "browOffsetY": 0.0024,
+      "browAngle": 0.92,
+      "browOffsetY": 0.0014,
       "jawTarget": -0.74,
       "tailWagSpeed": 0.18,
       "tailWagAmp": 0.3,
@@ -932,9 +933,9 @@
         250
       ],
       "mesh": {
-        "cols": 1,
-        "rows": 1,
-        "mode": "rigid"
+        "cols": 6,
+        "rows": 4,
+        "mode": "brow_ridge"
       }
     },
     {
@@ -953,9 +954,9 @@
         248
       ],
       "mesh": {
-        "cols": 1,
-        "rows": 1,
-        "mode": "rigid"
+        "cols": 6,
+        "rows": 4,
+        "mode": "brow_ridge"
       }
     }
   ]
