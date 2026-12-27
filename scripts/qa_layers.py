@@ -6,7 +6,9 @@ Checks:
   1. All manifest layers exist and match exact canonical RGBA dimensions.
   2. Stray low-alpha noise pixel count (0 < a < 20) and non-zero RGB in alpha==0 pixels.
   3. White halo fringe suspicion along semi-transparent edge pixels.
-  4. Renders side-by-side comparison (`assets/qa_preview/qa_composite[_<char>].png`) of:
+  4. Quantitative silhouette IoU vs master `raw/base_rgba.png`, missing-surface / overhang pixel counts,
+     and per-pixel layer overlap depth (`assets/qa_preview/qa_diagnostics[_<char>].png`).
+  5. Renders side-by-side comparison (`assets/qa_preview/qa_composite[_<char>].png`) of:
      [master base_rgba] vs [assembled open eyes] vs [assembled blinking] vs [head zoom].
 """
 
@@ -14,7 +16,7 @@ import argparse
 import json
 import os
 import sys
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageDraw
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 QA_DIR = os.path.join(ROOT, "assets", "qa_preview")
@@ -45,7 +47,7 @@ def resolve_character_paths(char_id: str | None):
     return char_dir, manifest_path, suffix
 
 
-def verify_character(char_id: str | None) -> bool:
+def verify_character(char_id: str | None, min_iou: float = 0.0) -> bool:
     char_dir, manifest_path, suffix = resolve_character_paths(char_id)
     if not os.path.isfile(manifest_path):
         print(f"[FAIL] Manifest not found: {manifest_path}")
@@ -154,8 +156,8 @@ def verify_character(char_id: str | None) -> bool:
         return False
 
     # Composite in true manifest Z-order (eyelids z=98,99 behind head_base z=100, clipped to eye_sclera)
-    def compose(include_eyelids=False):
-        c = Image.new("RGBA", (expected_w, expected_h), (235, 238, 242, 255))
+    def compose(include_eyelids=False, bg_color=(235, 238, 242, 255)):
+        c = Image.new("RGBA", (expected_w, expected_h), bg_color)
         for layer_def in layers:
             name = layer_def["id"]
             if not include_eyelids and name in ("eyelid_l", "eyelid_r"):
@@ -169,11 +171,16 @@ def verify_character(char_id: str | None) -> bool:
             c = Image.alpha_composite(c, layer)
         return c
 
-    comp_open = compose(include_eyelids=False)
+    comp_open_rgba = compose(include_eyelids=False, bg_color=(0, 0, 0, 0))
+    comp_open = Image.alpha_composite(
+        Image.new("RGBA", (expected_w, expected_h), (235, 238, 242, 255)),
+        comp_open_rgba,
+    )
     comp_blink = compose(include_eyelids=True)
 
     base_bg = Image.new("RGBA", (expected_w, expected_h), (235, 238, 242, 255))
     base_rgba_path = os.path.join(char_dir, "raw", "base_rgba.png")
+    base_rgba = None
     if os.path.isfile(base_rgba_path):
         with Image.open(base_rgba_path) as raw_im:
             base_rgba = raw_im.convert("RGBA")
@@ -182,6 +189,79 @@ def verify_character(char_id: str | None) -> bool:
         base_view = Image.alpha_composite(base_bg, base_rgba)
     else:
         base_view = comp_open
+
+    # Quantitative silhouette IoU, missing-surface/overhang diff & layer overlap depth map
+    overlap_count = Image.new("L", (expected_w, expected_h), 0)
+    for layer_def in layers:
+        name = layer_def["id"]
+        if name in ("eyelid_l", "eyelid_r"):
+            continue
+        layer = loaded[name]
+        clip_id = layer_def.get("clipMask")
+        if clip_id and clip_id in loaded:
+            layer = clip_by_mask(layer, loaded[clip_id])
+        opaque_bit = layer.getchannel("A").point(lambda v: 1 if v >= 128 else 0)
+        overlap_count = ImageChops.add(overlap_count, opaque_bit)
+
+    ov_hist = overlap_count.histogram()
+    covered_px = sum(ov_hist[1:])
+    ov2_px = sum(ov_hist[2:])
+    ov3_px = sum(ov_hist[3:])
+    max_depth = max((i for i, c in enumerate(ov_hist) if c > 0), default=0)
+    ov2_pct = (ov2_px * 100.0 / covered_px) if covered_px else 0.0
+    ov3_pct = (ov3_px * 100.0 / covered_px) if covered_px else 0.0
+
+    # Colorize overlap depth heatmap (0: slate, 1: cool gray, 2: amber, 3: orange, 4+: magenta)
+    lut_r = [24, 138, 235, 240] + [225] * 252
+    lut_g = [28, 148, 182, 108] + [45] * 252
+    lut_b = [34, 162, 52, 40] + [110] * 252
+    overlap_rgb = Image.merge(
+        "RGB",
+        (overlap_count.point(lut_r), overlap_count.point(lut_g), overlap_count.point(lut_b)),
+    ).convert("RGBA")
+
+    iou_pct = None
+    missing_px = 0
+    extra_px = 0
+    diff_view = Image.new("RGBA", (expected_w, expected_h), (24, 28, 34, 255))
+    if base_rgba is not None:
+        base_mask = base_rgba.getchannel("A").point(lambda v: 255 if v >= 128 else 0)
+        comp_mask = comp_open_rgba.getchannel("A").point(lambda v: 255 if v >= 128 else 0)
+        inter_mask = ImageChops.darker(base_mask, comp_mask)
+        union_mask = ImageChops.lighter(base_mask, comp_mask)
+        missing_mask = ImageChops.subtract(base_mask, comp_mask)
+        extra_mask = ImageChops.subtract(comp_mask, base_mask)
+
+        inter_px = inter_mask.histogram()[255]
+        union_px = union_mask.histogram()[255]
+        base_px = base_mask.histogram()[255]
+        missing_px = missing_mask.histogram()[255]
+        extra_px = extra_mask.histogram()[255]
+        iou_pct = (inter_px * 100.0 / union_px) if union_px else 100.0
+        missing_pct = (missing_px * 100.0 / base_px) if base_px else 0.0
+        extra_pct = (extra_px * 100.0 / base_px) if base_px else 0.0
+
+        # Build silhouette diff image: matched (muted green-gray), missing (red), extra (cyan)
+        diff_view.paste((92, 118, 106, 255), (0, 0), inter_mask)
+        diff_view.paste((235, 55, 65, 255), (0, 0), missing_mask)
+        diff_view.paste((40, 190, 235, 255), (0, 0), extra_mask)
+
+        print(
+            f"[Silhouette QA] IoU={iou_pct:.2f}% | "
+            f"Missing={missing_px} px ({missing_pct:.2f}%) | "
+            f"Extra={extra_px} px ({extra_pct:.2f}%) | "
+            f"Overlap>=2={ov2_pct:.1f}% | Overlap>=3={ov3_pct:.1f}% | MaxDepth={max_depth}"
+        )
+        if min_iou > 0.0 and iou_pct < min_iou:
+            print(f"[FAIL] {label}: Silhouette IoU {iou_pct:.2f}% < threshold {min_iou:.2f}%")
+            ok = False
+        elif iou_pct < 98.0:
+            print(f"[WARN] {label}: Silhouette IoU {iou_pct:.2f}% (< 98.0%; check qa_diagnostics{suffix}.png for master base_rgba shadow/bg diffs or gaps)")
+    else:
+        print(
+            f"[Silhouette QA] (no raw/base_rgba.png) | "
+            f"Overlap>=2={ov2_pct:.1f}% | Overlap>=3={ov3_pct:.1f}% | MaxDepth={max_depth}"
+        )
 
     sc = 0.35
     tw, th = int(expected_w * sc), int(expected_h * sc)
@@ -208,7 +288,27 @@ def verify_character(char_id: str | None) -> bool:
     out_head = os.path.join(QA_DIR, f"qa_head_zoom{suffix}.png")
     head_zoom.save(out_head, optimize=True)
 
-    extra_msg = ""
+    # Diagnostics sheet: [Silhouette Diff] | [Overlap Depth Heatmap] | [Head-Zoom Diff]
+    diag_hdr = 28
+    diag_sheet = Image.new("RGBA", (tw * 3, th + diag_hdr), (20, 24, 30, 255))
+    diag_sheet.paste(diff_view.resize((tw, th), Image.NEAREST), (0, diag_hdr))
+    diag_sheet.paste(overlap_rgb.resize((tw, th), Image.NEAREST), (tw, diag_hdr))
+    head_diff_crop = diff_view.crop((hx0, hy0, hx0 + 650, hy1))
+    scale_hd = min(tw / 650.0, th / float(zh))
+    hd_w, hd_h = int(650 * scale_hd), int(zh * scale_hd)
+    diag_sheet.paste(
+        head_diff_crop.resize((hd_w, hd_h), Image.NEAREST),
+        (tw * 2 + (tw - hd_w) // 2, diag_hdr + (th - hd_h) // 2),
+    )
+    draw = ImageDraw.Draw(diag_sheet)
+    iou_lbl = f"IoU {iou_pct:.2f}% | Red=Missing Cyan=Extra" if iou_pct is not None else "No base_rgba.png"
+    draw.text((10, 7), f"1. Silhouette Diff ({iou_lbl})", fill=(230, 235, 242, 255))
+    draw.text((tw + 10, 7), f"2. Overlap Depth (2+= {ov2_pct:.1f}%, 3+= {ov3_pct:.1f}%, Max={max_depth})", fill=(230, 235, 242, 255))
+    draw.text((tw * 2 + 10, 7), "3. Head-Zoom Silhouette Diff", fill=(230, 235, 242, 255))
+    out_diag = os.path.join(QA_DIR, f"qa_diagnostics{suffix}.png")
+    diag_sheet.save(out_diag, optimize=True)
+
+    extra_msg = f"\n  - {out_diag}"
     if loaded_internal:
         comp_int = Image.new("RGBA", (expected_w, expected_h), (235, 238, 242, 255))
         for layer_def in layers:
@@ -280,6 +380,10 @@ def verify_character(char_id: str | None) -> bool:
         guard_int_sheet.save(out_guards_int, optimize=True)
         extra_msg += f"\n  - {out_guards_int}"
 
+    if not ok:
+        print(f"[QA FAIL] Saved diagnostic previews:\n  - {out_full}\n  - {out_head}{extra_msg}")
+        return False
+
     print(f"[QA PASS] Saved previews:\n  - {out_full}\n  - {out_head}{extra_msg}")
     return True
 
@@ -287,6 +391,12 @@ def verify_character(char_id: str | None) -> bool:
 def main():
     parser = argparse.ArgumentParser(description="Verify character RGBA layer integrity & alignment.")
     parser.add_argument("--character", default="all", help="Character id (e.g. mecha_shark, quasar, or all)")
+    parser.add_argument(
+        "--min-iou",
+        type=float,
+        default=90.0,
+        help="Minimum silhouette IoU percentage vs raw/base_rgba.png (0 to disable, default: 90.0)",
+    )
     args = parser.parse_args()
 
     if args.character == "all":
@@ -302,7 +412,7 @@ def main():
 
     all_ok = True
     for cid in char_ids:
-        if not verify_character(cid):
+        if not verify_character(cid, min_iou=args.min_iou):
             all_ok = False
     if not all_ok:
         sys.exit(1)

@@ -5199,6 +5199,157 @@
           rig.setState(prevState);
           return results;
         },
+        capturePoseSheet: (poses, opts = {}) => {
+          const list = Array.isArray(poses) ? poses : [];
+          if (list.length === 0) return null;
+          const cols = Math.max(1, Math.floor(opts.cols ?? 3));
+          const rows = Math.ceil(list.length / cols);
+          const tileW = Math.max(120, Math.floor(opts.tileWidth ?? 360));
+          const tileH = Math.max(120, Math.floor(opts.tileHeight ?? 360));
+          const headerH = opts.title ? 34 : 0;
+          const labelH = 26;
+          const seed = opts.seed ?? 1337;
+          const defaultSettle = Math.max(1, Math.floor(opts.settleFrames ?? 45));
+          const tileBg = opts.tileBg || "#e7eaef";
+          const prevState = rig.stateName;
+          const prevCam = currentCamPreset;
+          const prevOverrides = {
+            gazeX: rig.overrides.gazeX,
+            gazeY: rig.overrides.gazeY,
+            blink: rig.overrides.blink,
+            jaw: rig.overrides.jaw,
+            brow: rig.overrides.brow,
+            headTilt: rig.overrides.headTilt,
+          };
+          if (opts.camera && manifest.cameraPresets[opts.camera]) {
+            applyCamera(opts.camera, true, true);
+          }
+
+          const sheet = document.createElement("canvas");
+          sheet.width = cols * tileW;
+          sheet.height = headerH + rows * (tileH + labelH);
+          const ctx = sheet.getContext("2d");
+          ctx.fillStyle = "#161a20";
+          ctx.fillRect(0, 0, sheet.width, sheet.height);
+
+          const tiles = [];
+          let globalMaxSeam = 0;
+
+          for (let idx = 0; idx < list.length; idx++) {
+            const p = list[idx] || {};
+            const st = p.state && manifest.states[p.state] ? p.state : "idle";
+            rig.setDeterministicSeed(seed + idx);
+            rig.setState(st);
+            rig.overrides.gazeX = p.gazeX ?? null;
+            rig.overrides.gazeY = p.gazeY ?? null;
+            rig.overrides.blink = p.blink ?? null;
+            rig.overrides.jaw = p.jaw ?? null;
+            rig.overrides.brow = p.brow ?? null;
+            rig.overrides.headTilt = p.headTilt ?? null;
+            if (p.speechChar) rig.pushSpeechTextChar(p.speechChar);
+
+            const nSteps = Math.max(1, Math.floor(p.settleFrames ?? defaultSettle));
+            for (let i = 0; i < nSteps; i++) {
+              rig.update(1 / 60, 1 / 60);
+            }
+            engine.render(1 / 60);
+            if (debugSeamsEnabled) renderDebugSeams();
+
+            const torsoLayer = engine.layerMap.get("torso_base");
+            const tp = torsoLayer?.pose?.deformParams || [0, 0, 0, 0];
+            const socks = manifest.rigConfig?.sockets || {};
+            const armLift = rig._smoothArmLiftY || 0;
+            const weldChecks = [];
+            if (torsoLayer && socks.shoulderLeft && engine.layerMap.has("arm_left")) {
+              const [ex, ey] = evalTorsoDeform(socks.shoulderLeft[0], socks.shoulderLeft[1], torsoLayer, tp[0], tp[1], tp[2]);
+              const ap = engine.layerMap.get("arm_left").pose;
+              weldChecks.push(Math.hypot(ap.tx - ex, ap.ty - (ey + armLift)));
+            }
+            if (torsoLayer && socks.shoulderRight && engine.layerMap.has("arm_right")) {
+              const [ex, ey] = evalTorsoDeform(socks.shoulderRight[0], socks.shoulderRight[1], torsoLayer, tp[0], tp[1], tp[2]);
+              const ap = engine.layerMap.get("arm_right").pose;
+              weldChecks.push(Math.hypot(ap.tx - ex, ap.ty - (ey + armLift)));
+            }
+            if (torsoLayer && socks.neck && engine.layerMap.has("neck_collar")) {
+              const [ex, ey] = evalTorsoDeform(socks.neck[0], socks.neck[1], torsoLayer, tp[0], tp[1], tp[2]);
+              const np = engine.layerMap.get("neck_collar").pose;
+              const phys = rig.overrides.physicsStrength;
+              const shakeX =
+                st === "error"
+                  ? Math.sin(rig.time * 38.0) * 5.0 * Math.exp(-rig.stateTime * 1.3) + rig.springs.recoil.x * 5.0 * phys
+                  : rig.springs.recoil.x * 3.2 * phys;
+              weldChecks.push(Math.hypot(np.tx - (ex + shakeX * 0.2), np.ty - ey));
+            }
+            const maxSeam = weldChecks.length ? Math.max(...weldChecks) : 0;
+            if (maxSeam > globalMaxSeam) globalMaxSeam = maxSeam;
+
+            const col = idx % cols;
+            const row = Math.floor(idx / cols);
+            const tx = col * tileW;
+            const ty = headerH + row * (tileH + labelH);
+
+            ctx.fillStyle = tileBg;
+            ctx.fillRect(tx, ty, tileW, tileH);
+
+            // Preserve aspect ratio with center-crop cover into tile
+            const srcW = canvas.width || tileW;
+            const srcH = canvas.height || tileH;
+            const scale = Math.min(tileW / srcW, tileH / srcH);
+            const dw = srcW * scale;
+            const dh = srcH * scale;
+            ctx.drawImage(canvas, tx + (tileW - dw) * 0.5, ty + (tileH - dh) * 0.5, dw, dh);
+
+            // Tile border & footer label
+            ctx.strokeStyle = "#2b313c";
+            ctx.lineWidth = 1;
+            ctx.strokeRect(tx + 0.5, ty + 0.5, tileW - 1, tileH + labelH - 1);
+            ctx.fillStyle = "#1d222b";
+            ctx.fillRect(tx, ty + tileH, tileW, labelH);
+            ctx.fillStyle = "#e6ebf2";
+            ctx.font = "600 12px system-ui, -apple-system, Segoe UI, sans-serif";
+            ctx.textBaseline = "middle";
+            ctx.fillText(p.label || `${st} #${idx + 1}`, tx + 8, ty + tileH + labelH * 0.5);
+            const seamTxt = `seam ${maxSeam.toFixed(2)}px`;
+            ctx.fillStyle = maxSeam <= 0.02 ? "#7fd8a8" : "#ff8080";
+            ctx.font = "500 11px ui-monospace, Consolas, monospace";
+            const sw = ctx.measureText(seamTxt).width;
+            ctx.fillText(seamTxt, tx + tileW - sw - 8, ty + tileH + labelH * 0.5);
+
+            tiles.push({
+              label: p.label || st,
+              state: st,
+              maxSeamErrPx: maxSeam,
+              blink: rig.blinkValue,
+              jaw: rig.springs.jaw.x,
+            });
+          }
+
+          if (headerH > 0) {
+            ctx.fillStyle = "#12161c";
+            ctx.fillRect(0, 0, sheet.width, headerH);
+            ctx.fillStyle = "#f0f4f8";
+            ctx.font = "700 14px system-ui, -apple-system, Segoe UI, sans-serif";
+            ctx.textBaseline = "middle";
+            ctx.fillText(
+              `${opts.title}  (max seam ${globalMaxSeam.toFixed(3)}px)`,
+              12,
+              headerH * 0.5
+            );
+          }
+
+          Object.assign(rig.overrides, prevOverrides);
+          rig.setState(prevState);
+          if (prevCam && manifest.cameraPresets[prevCam]) {
+            applyCamera(prevCam, true, true);
+          }
+          return {
+            dataUrl: sheet.toDataURL("image/png"),
+            width: sheet.width,
+            height: sheet.height,
+            maxSeamErrPx: globalMaxSeam,
+            tiles,
+          };
+        },
         getState: () => rig.stateName,
         isBridgeConnected: () => bridgeConnected,
         setDestructionMode: (on) => destruction.setEnabled(Boolean(on)),
