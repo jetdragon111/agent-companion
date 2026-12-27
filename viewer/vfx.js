@@ -837,9 +837,11 @@ export class WebGL2ParticleVFX {
         : Number.isFinite(footContact.rightX);
     if (!hasLeft && !hasRight) return;
 
-    const fy = footContact.y;
-    const leftX = Number.isFinite(footContact.leftX) ? footContact.leftX : this.canvasWidth * 0.64;
-    const rightX = Number.isFinite(footContact.rightX) ? footContact.rightX : this.canvasWidth * 0.36;
+    const fyDefault = footContact.y;
+    const leftX = Number.isFinite(footContact.leftX) ? footContact.leftX : this.canvasWidth * 0.72;
+    const leftY = Number.isFinite(footContact.leftY) ? footContact.leftY : fyDefault;
+    const rightX = Number.isFinite(footContact.rightX) ? footContact.rightX : this.canvasWidth * 0.28;
+    const rightY = Number.isFinite(footContact.rightY) ? footContact.rightY : fyDefault;
     const singleLeg = hasLeft !== hasRight;
     const s = Math.max(0.45, Math.min(1.4, Number(strength) || 1.0));
     const isQuasar = this.theme === "quasar";
@@ -853,6 +855,7 @@ export class WebGL2ParticleVFX {
       if (footIdx === 0 && !hasRight) continue;
       if (footIdx === 1 && !hasLeft) continue;
       const fx = footIdx === 0 ? rightX : leftX;
+      const fy = footIdx === 0 ? rightY : leftY;
       const outDir = footIdx === 0 ? -1 : 1;
 
       // 1) Flattened ground-contact shockwave pressure ring right under the boot

@@ -2401,6 +2401,7 @@ function runSuite9PhysicalDestruction(manifest) {
         onRetreatSettled: null,
         _getViewHalfExtents: proto._getViewHalfExtents,
         _getIntactLegStatus: proto._getIntactLegStatus,
+        _computeFootSoles: proto._computeFootSoles,
         getLandingFootContact: proto.getLandingFootContact,
         _computeRetreatTargetNdc: proto._computeRetreatTargetNdc,
         setRetreatPose: proto.setRetreatPose,

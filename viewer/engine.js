@@ -1173,6 +1173,7 @@ export class WebGL2RigEngine {
     this._guardPosesPromise = null;
     this._danglingLoadPromise = null;
     this._torsoLayer = null;
+    this._cachedFootSoles = null;
     this._danglingAssets = new Map();
     this._danglingStripMesh = null;
     this.destruction = null;
@@ -1644,6 +1645,7 @@ export class WebGL2RigEngine {
     this._disposeBakedTorso();
     this._disposeDanglingAssets();
     this._torsoLayer = null;
+    this._cachedFootSoles = null;
     if (this.destruction && typeof this.destruction.disposeSurfaces === "function") {
       this.destruction.disposeSurfaces();
     }
@@ -2537,6 +2539,7 @@ export class WebGL2RigEngine {
 
     if (jobs.length === 0) {
       this.currentVariant = variantId;
+      this._cachedFootSoles = null;
       if (this.destruction?.enabled) {
         await this.ensureInternalTexturesLoaded(forceReload);
       }
@@ -2619,6 +2622,7 @@ export class WebGL2RigEngine {
         }
       }
       this.currentVariant = variantId;
+      this._cachedFootSoles = null;
       if (this.destruction?.enabled) {
         await this.ensureInternalTexturesLoaded(forceReload);
       }
@@ -3089,7 +3093,116 @@ export class WebGL2RigEngine {
   }
 
   /**
-   * Return exact canonical foot contact coordinates `{ y, leftX, rightX, leftIntact, rightIntact, legCount }`
+   * Scan the bottom ~48px of opaque pixels in leg `sampleMap`(s) once per character/skin load
+   * (< 0.1ms one-shot, 0ms per frame) to locate each boot's exact sole center `(x, y)` in canonical space.
+   */
+  _computeFootSoles() {
+    if (this._cachedFootSoles) return this._cachedFootSoles;
+
+    const scanSoleRange = (sm, xMinLimit, xMaxLimit) => {
+      if (!sm || !sm.data || sm.width <= 0 || sm.height <= 0) return null;
+      const ch = sm.channels || 1;
+      const ox = sm.offsetX || 0;
+      const oy = sm.offsetY || 0;
+      const sc = sm.scale || 4;
+      const w = sm.width;
+      const h = sm.height;
+      const minSx = Math.max(0, Math.floor((xMinLimit - ox) / sc));
+      const maxSx = Math.min(w - 1, Math.ceil((xMaxLimit - ox) / sc));
+      if (maxSx < minSx) return null;
+
+      let bottomRow = -1;
+      for (let sy = h - 1; sy >= 0; sy--) {
+        const rowOff = sy * w;
+        for (let sx = minSx; sx <= maxSx; sx++) {
+          const a = ch === 1 ? sm.data[rowOff + sx] : sm.data[(rowOff + sx) * 2];
+          if (a >= 96) {
+            bottomRow = sy;
+            break;
+          }
+        }
+        if (bottomRow >= 0) break;
+      }
+      if (bottomRow < 0) return null;
+
+      const topRow = Math.max(0, bottomRow - Math.max(4, Math.round(48 / sc)));
+      let minX = w;
+      let maxX = -1;
+      for (let sy = topRow; sy <= bottomRow; sy++) {
+        const rowOff = sy * w;
+        for (let sx = minSx; sx <= maxSx; sx++) {
+          const a = ch === 1 ? sm.data[rowOff + sx] : sm.data[(rowOff + sx) * 2];
+          if (a >= 96) {
+            if (sx < minX) minX = sx;
+            if (sx > maxX) maxX = sx;
+          }
+        }
+      }
+      if (maxX < minX) return null;
+      return {
+        x: ox + ((minX + maxX + 1) * 0.5) * sc,
+        y: oy + (bottomRow + 1) * sc,
+      };
+    };
+
+    const legL = this.layerMap.get("leg_left");
+    const legR = this.layerMap.get("leg_right");
+    const legs = this.layerMap.get("legs_base");
+
+    let leftX = this.canvasWidth * 0.72;
+    let leftY = this.canvasHeight - 24;
+    let rightX = this.canvasWidth * 0.28;
+    let rightY = this.canvasHeight - 24;
+
+    if (legL && legR) {
+      const sL = scanSoleRange(legL.sampleMap, 0, this.canvasWidth);
+      const sR = scanSoleRange(legR.sampleMap, 0, this.canvasWidth);
+      if (sL) {
+        leftX = sL.x;
+        leftY = sL.y;
+      } else if (legL.def?.bbox) {
+        const bbL = legL.def.bbox;
+        leftX = bbL[0] + (bbL[2] - bbL[0]) * 0.74;
+        leftY = bbL[3];
+      }
+      if (sR) {
+        rightX = sR.x;
+        rightY = sR.y;
+      } else if (legR.def?.bbox) {
+        const bbR = legR.def.bbox;
+        rightX = bbR[0] + (bbR[2] - bbR[0]) * 0.26;
+        rightY = bbR[3];
+      }
+    } else if (legs) {
+      const midX = this.canvasWidth * 0.5;
+      const sR = scanSoleRange(legs.sampleMap, 0, midX);
+      const sL = scanSoleRange(legs.sampleMap, midX, this.canvasWidth);
+      const bb = legs.def?.bbox;
+      if (sL) {
+        leftX = sL.x;
+        leftY = sL.y;
+      } else if (bb) {
+        leftX = bb[0] + (bb[2] - bb[0]) * 0.86;
+        leftY = bb[3];
+      }
+      if (sR) {
+        rightX = sR.x;
+        rightY = sR.y;
+      } else if (bb) {
+        rightX = bb[0] + (bb[2] - bb[0]) * 0.14;
+        rightY = bb[3];
+      }
+    }
+
+    const res = { leftX, leftY, rightX, rightY };
+    if (legL?.sampleMap || legR?.sampleMap || legs?.sampleMap) {
+      this._cachedFootSoles = res;
+    }
+    return res;
+  }
+
+  /**
+   * Return exact canonical foot contact coordinates `{ y, leftX, leftY, rightX, rightY, leftIntact, rightIntact, legCount }`
    * for intact feet when visible inside the viewport (e.g. Full Body view), or `null` when both legs
    * are severed or feet are cropped off-screen (Upper Body / Face Focus) so dust never floats mid-air.
    */
@@ -3097,33 +3210,26 @@ export class WebGL2RigEngine {
     const legStatus = this._getIntactLegStatus();
     if (legStatus.count <= 0) return null;
 
+    const soles = this._computeFootSoles();
+    const extY = this.legExtendPx || 0;
     const legL = this.layerMap.get("leg_left");
     const legR = this.layerMap.get("leg_right");
     const legs = this.layerMap.get("legs_base");
-    let footY = this.canvasHeight - 24;
-    let leftX = this.canvasWidth * 0.64;
-    let rightX = this.canvasWidth * 0.36;
 
-    if (legL && legR) {
-      const bbL = legL.def?.bbox;
-      const bbR = legR.def?.bbox;
-      if (bbL && bbR) {
-        const refFootY =
-          legStatus.leftIntact && legStatus.rightIntact
-            ? Math.max(bbL[3], bbR[3])
-            : legStatus.leftIntact
-            ? bbL[3]
-            : bbR[3];
-        footY = refFootY + (this.legExtendPx || 0) - 6;
-        leftX = bbL[0] + (bbL[2] - bbL[0]) * 0.56;
-        rightX = bbR[0] + (bbR[2] - bbR[0]) * 0.44;
-      }
-    } else if (legs?.def?.bbox) {
-      const bb = legs.def.bbox;
-      footY = bb[3] + (this.legExtendPx || 0) - 6;
-      leftX = bb[0] + (bb[2] - bb[0]) * 0.72;
-      rightX = bb[0] + (bb[2] - bb[0]) * 0.28;
-    }
+    const xformPt = (layer, lx, ly) => {
+      const wm = layer?.worldMat;
+      if (!wm) return [lx, ly];
+      return [wm[0] * lx + wm[3] * ly + wm[6], wm[1] * lx + wm[4] * ly + wm[7]];
+    };
+
+    const [leftX, leftY] = xformPt(legL || legs, soles.leftX, soles.leftY + extY - 4);
+    const [rightX, rightY] = xformPt(legR || legs, soles.rightX, soles.rightY + extY - 4);
+    const footY =
+      legStatus.leftIntact && legStatus.rightIntact
+        ? Math.max(leftY, rightY)
+        : legStatus.leftIntact
+        ? leftY
+        : rightY;
 
     const vp = this._lastViewProj;
     if (vp && Number.isFinite(vp[4])) {
@@ -3134,7 +3240,9 @@ export class WebGL2RigEngine {
     return {
       y: footY,
       leftX: legStatus.leftIntact ? leftX : null,
+      leftY: legStatus.leftIntact ? leftY : null,
       rightX: legStatus.rightIntact ? rightX : null,
+      rightY: legStatus.rightIntact ? rightY : null,
       leftIntact: legStatus.leftIntact,
       rightIntact: legStatus.rightIntact,
       legCount: legStatus.count,
