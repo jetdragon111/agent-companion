@@ -155,6 +155,8 @@ export class MechaSharkRig {
       browMaxDownPx: ms.browMaxDownPx ?? 6.0,
       browRot: ms.browRotScale ?? 1.0,
       browLidPressPx: ms.browLidPressPx ?? 0.0,
+      browLOuterDropPx: clamp(Number(ms.browLOuterDropPx) || 0.0, 0.0, 14.0),
+      browROuterDropPx: clamp(Number(ms.browROuterDropPx) || 0.0, 0.0, 14.0),
     };
     this.onSfx = typeof opts.onSfx === "function" ? opts.onSfx : () => {};
     this.onAutoStateChange = typeof opts.onAutoStateChange === "function" ? opts.onAutoStateChange : null;
@@ -2900,7 +2902,7 @@ export class MechaSharkRig {
         p.deformParams[0] = clamp(baseMood + asym + ridgeLookMood + ridgeSpeechMood, -1.4, 1.5);
         p.deformParams[1] = browLidPress;
         p.deformParams[2] = browSmileArch;
-        p.deformParams[3] = 1.0;
+        p.deformParams[3] = 1.0 + this.motionScale.browLOuterDropPx;
       }
     }
     if (browR) {
@@ -2914,7 +2916,7 @@ export class MechaSharkRig {
         p.deformParams[0] = clamp(baseMood - asym * 0.55 + ridgeLookMood + ridgeSpeechMood, -1.4, 1.5);
         p.deformParams[1] = browLidPress;
         p.deformParams[2] = browSmileArch;
-        p.deformParams[3] = -1.0;
+        p.deformParams[3] = -(1.0 + this.motionScale.browROuterDropPx);
       }
     }
 

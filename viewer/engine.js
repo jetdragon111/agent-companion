@@ -279,11 +279,13 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
     // (eliminating white gaps in done/waiting/responding), while stretching/compressing the
     // upper brow-ridge crest (frac.y <= 0.36) and coupling eyelid closure (lidPress).
     // uDeformParams: x = mood (+ furrow/press, - raise/open), y = lidPress (0..1 eyelid coupling),
-    //                z = smileArch (0..1 happy arch), w = sideSign (+1 brow_l inner@0, -1 brow_r inner@1)
+    //                z = smileArch (0..1 happy arch),
+    //                w = sign (+ brow_l inner@0, - brow_r inner@1); abs(w) - 1.0 = static outer-tip drop px
     float mood = clamp(uDeformParams.x, -1.4, 1.5);
     float lidPress = clamp(uDeformParams.y, 0.0, 1.0);
     float smileArch = clamp(uDeformParams.z, 0.0, 1.0);
     float sideSign = uDeformParams.w >= 0.0 ? 1.0 : -1.0;
+    float outerDropPx = clamp(abs(uDeformParams.w) - 1.0, 0.0, 14.0);
 
     float uInner = sideSign > 0.0 ? (1.0 - frac.x) : frac.x;
     float innerW = smoothstep(0.14, 0.86, uInner);
@@ -292,6 +294,10 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
     // Account for 16px MESH_PAD: brow crest sits near frac.y ~0.18..0.36, black eye rim near frac.y ~0.60..0.67
     float upperCrest = smoothstep(0.60, 0.24, frac.y);
     float furrowVert = mix(0.28, 1.0, upperCrest);
+
+    // Optional non-destructive static outer-tip level calibration (presses upturned outer corner gently down)
+    float outerTipW = smoothstep(0.62, 0.16, uInner) * mix(0.25, 1.0, upperCrest);
+    float staticOuterY = outerDropPx * outerTipW;
 
     float furrow = max(mood, 0.0);
     float raise = max(-mood, 0.0);
@@ -311,7 +317,7 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
     float lidVert = mix(0.35, 1.0, upperCrest);
     float lidY = lidPress * 4.2 * (0.45 + 0.55 * archW) * lidVert;
 
-    return pos + vec2(furrowX + raiseX, raiseY + smileY + furrowY + lidY);
+    return pos + vec2(furrowX + raiseX, staticOuterY + raiseY + smileY + furrowY + lidY);
   }
   return pos;
 }

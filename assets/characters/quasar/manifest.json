@@ -53,7 +53,8 @@
       "autoLookScale": 0.25,
       "gazeHoldSec": 4.8,
       "browMaxDownPx": 2.5,
-      "browRotScale": 0.18
+      "browRotScale": 0.18,
+      "browLOuterDropPx": 7.5
     },
     "tail": {
       "axis": [

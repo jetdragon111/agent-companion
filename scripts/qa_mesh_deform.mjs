@@ -544,12 +544,15 @@ function applyLocalDeform(
     const lidPress = clamp(deformParams[1], 0.0, 1.0);
     const smileArch = clamp(deformParams[2], 0.0, 1.0);
     const sideSign = deformParams[3] >= 0.0 ? 1.0 : -1.0;
+    const outerDropPx = clamp(Math.abs(deformParams[3]) - 1.0, 0.0, 14.0);
 
     const uInner = sideSign > 0.0 ? 1.0 - fx : fx;
     const innerW = smoothstep(0.14, 0.86, uInner);
     const archW = Math.sin(clamp((uInner - 0.12) / 0.76, 0.0, 1.0) * 3.14159265);
     const upperCrest = smoothstep(0.60, 0.24, fy);
     const furrowVert = mix(0.28, 1.0, upperCrest);
+    const outerTipW = smoothstep(0.62, 0.16, uInner) * mix(0.25, 1.0, upperCrest);
+    const staticOuterY = outerDropPx * outerTipW;
 
     const furrow = Math.max(mood, 0.0);
     const raise = Math.max(-mood, 0.0);
@@ -565,7 +568,7 @@ function applyLocalDeform(
     const lidVert = mix(0.35, 1.0, upperCrest);
     const lidY = lidPress * 4.2 * (0.45 + 0.55 * archW) * lidVert;
 
-    return [px + furrowX + raiseX, py + raiseY + smileY + furrowY + lidY];
+    return [px + furrowX + raiseX, py + staticOuterY + raiseY + smileY + furrowY + lidY];
   }
   return [px, py];
 }
@@ -1777,11 +1780,15 @@ function runSuite8MultiCharacters() {
     const browMeshes = meshes.filter((m) => m.mode === 9);
     if (browMeshes.length > 0) {
       for (const bm of browMeshes) {
-        const sideSign = bm.def.id === "brow_r" ? -1.0 : 1.0;
+        const outerDrop =
+          bm.def.id === "brow_r"
+            ? Number(manifest.rigConfig?.motionScale?.browROuterDropPx) || 0.0
+            : Number(manifest.rigConfig?.motionScale?.browLOuterDropPx) || 0.0;
+        const sideW = (bm.def.id === "brow_r" ? -1.0 : 1.0) * (1.0 + outerDrop);
         for (const mood of [-1.4, 0.0, 1.5]) {
           for (const lidPress of [0.0, 1.0]) {
             for (const smileArch of [0.0, 1.0]) {
-              const q = evalMeshQuality(bm, canvasSize, { deformParams: [mood, lidPress, smileArch, sideSign] }, null);
+              const q = evalMeshQuality(bm, canvasSize, { deformParams: [mood, lidPress, smileArch, sideW] }, null);
               assert(
                 q.inverted === 0 && q.minRatio >= MIN_AREA_RATIO,
                 `[Suite 8:${entry.id}] brow_ridge ${bm.def.id} collapsed at mood=${mood} lid=${lidPress} smile=${smileArch}: inv=${q.inverted} ratio=${q.minRatio.toFixed(3)}`
@@ -1790,6 +1797,7 @@ function runSuite8MultiCharacters() {
           }
         }
         // Verify eye-rim orbital base (fy >= 0.60) stays strictly pinned (0px upward lift) during upward raise + smile
+        const sideSign = bm.def.id === "brow_r" ? -1.0 : 1.0;
         const [, liftedBotY] = applyLocalDeform(
           9, 920, 240, 0.5, 0.62, 0.0, bm.pivotPx, canvasSize,
           [-1.0, 0.0, 1.0, sideSign], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0], [0, 0, 0.5, 0.5]
