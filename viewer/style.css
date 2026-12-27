@@ -1127,6 +1127,12 @@ details.acc-item[open] > summary.acc-head .acc-chevron {
   gap: 5px;
 }
 
+.tile-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 5px;
+}
+
 .tile-btn {
   appearance: none;
   border: 1px solid transparent;

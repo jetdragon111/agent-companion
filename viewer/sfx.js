@@ -561,9 +561,11 @@ export class MechaSharkSFX {
   }
 
   _playRetreatLand(now) {
-    // Soft mechanical hop-out footstep thud + crisp hydraulic knee settle (subtle, non-intrusive)
-    this._tone(now, 0.095, 128, 62, "triangle", 0.16, 0.004);
-    this._noise(now, 0.055, "bandpass", 640, 320, 1.6, 0.09, 0.004);
-    this._tone(now + 0.035, 0.09, 360, 460, "sine", 0.045, 0.008);
+    // Weighty mecha boot touchdown thud + armored knee hydraulic settle
+    this._tone(now, 0.13, 112, 42, "triangle", 0.22, 0.003);
+    this._tone(now, 0.11, 74, 34, "sine", 0.20, 0.004);
+    this._noise(now, 0.065, "bandpass", 620, 260, 1.5, 0.13, 0.003);
+    this._noise(now + 0.035, 0.095, "highpass", 2400, 4200, 1.3, 0.045, 0.010);
+    this._tone(now + 0.045, 0.10, 320, 430, "sine", 0.04, 0.010);
   }
 }

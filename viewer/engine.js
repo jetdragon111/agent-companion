@@ -1078,6 +1078,17 @@ export class WebGL2RigEngine {
     // Retreat / Peek / Hop-Out presentation transform in NDC space (0-alloc)
     this.retreatOffsetX = 0.0;
     this.retreatOffsetY = 0.0;
+    this.retreatRot = 0.0;
+    this.jumpKinematics = {
+      active: false,
+      phase: "none", // "none" | "antic" | "flight" | "settle"
+      u: 0.0,
+      inward: -1,
+      lean: 0.0,
+      airLift: 0.0,
+      crouchAmt: 0.0,
+      lookAhead: 0.0,
+    };
     this._retreatAnim = {
       active: false,
       mode: "visible", // "visible" | "peek" | "hide"
@@ -1089,7 +1100,13 @@ export class WebGL2RigEngine {
       elapsed: 0.0,
       duration: 0.28,
       isHopOut: false,
-      hopPeakY: 0.0,
+      anticDur: 0.0,
+      flightDur: 0.34,
+      settleDur: 0.24,
+      hopPeakY: 0.14,
+      launchY: 0.0,
+      landY: -0.042,
+      skidPeakX: 0.036,
       landFired: false,
       settleFired: false,
     };
@@ -3598,6 +3615,8 @@ export class WebGL2RigEngine {
     if (immediate) {
       this.retreatOffsetX = toX;
       this.retreatOffsetY = toY;
+      this.retreatRot = 0.0;
+      this._resetJumpKinematics();
       anim.active = false;
       anim.isHopOut = false;
       anim.elapsed = anim.duration;
@@ -3613,16 +3632,43 @@ export class WebGL2RigEngine {
     anim.isHopOut = isHopOut;
     if (isHopOut) {
       const dist = Math.abs(anim.fromX);
-      anim.duration = dist > 1.3 ? 0.38 : 0.31;
-      anim.hopPeakY = dist > 1.3 ? 0.17 : 0.12;
+      const fromPeek = dist < 1.15;
+      // Clamp apex so head crown never clips past top edge even in upper/face zoom presets
+      const [, halfH] = this._getViewHalfExtents();
+      const cy = this.camera.centerY * this.canvasHeight;
+      const headTopNdc = (cy - this.canvasHeight * 0.055) / Math.max(1.0, halfH);
+      const safeCap = Math.max(0.075, Math.min(fromPeek ? 0.135 : 0.175, 0.94 - headTopNdc));
+      anim.anticDur = fromPeek ? 0.075 : 0.0;
+      anim.flightDur = fromPeek ? 0.30 : 0.36;
+      anim.settleDur = 0.24;
+      anim.duration = anim.anticDur + anim.flightDur + anim.settleDur;
+      anim.hopPeakY = safeCap;
+      anim.launchY = anim.fromY + (fromPeek ? -0.026 : 0.012);
+      anim.landY = -0.042;
+      anim.skidPeakX = (fromPeek ? 0.028 : 0.040) * (cleanEdge === "left" ? 1 : -1);
     } else if (cleanMode === "hide") {
+      this._resetJumpKinematics();
+      this.retreatRot = 0.0;
       anim.duration = 0.27;
       anim.hopPeakY = 0.0;
     } else {
+      this._resetJumpKinematics();
+      this.retreatRot = 0.0;
       anim.duration = 0.24;
       anim.hopPeakY = 0.0;
     }
     anim.active = true;
+  }
+
+  _resetJumpKinematics() {
+    const jk = this.jumpKinematics;
+    jk.active = false;
+    jk.phase = "none";
+    jk.u = 0.0;
+    jk.lean = 0.0;
+    jk.airLift = 0.0;
+    jk.crouchAmt = 0.0;
+    jk.lookAhead = 0.0;
   }
 
   isRetreatAnimating() {
@@ -3638,6 +3684,7 @@ export class WebGL2RigEngine {
         this.retreatOffsetX = tx;
         this.retreatOffsetY = ty;
       }
+      this.retreatRot = 0.0;
       return;
     }
 
@@ -3646,24 +3693,118 @@ export class WebGL2RigEngine {
     anim.toX = tx;
     anim.toY = ty;
     anim.elapsed += safeDt;
-    const t = Math.min(1.0, anim.elapsed / Math.max(0.05, anim.duration));
 
     if (anim.isHopOut) {
-      // Crisp parabolic pop-up arc out from retreated edge with slight upward overshoot & firm landing
-      const easeOutCubic = 1.0 - Math.pow(1.0 - t, 3);
-      // Slight inward landing settle overshoot (~1.8% NDC past center then back to 0)
-      const settle = t > 0.72 ? Math.sin(((t - 0.72) / 0.28) * Math.PI) * -0.018 * (anim.edge === "left" ? -1 : 1) : 0.0;
-      this.retreatOffsetX = anim.fromX + (anim.toX - anim.fromX) * easeOutCubic + settle;
-      const arc = 4.0 * t * (1.0 - t);
-      this.retreatOffsetY = anim.fromY + (anim.toY - anim.fromY) * easeOutCubic + anim.hopPeakY * arc;
+      const inward = anim.edge === "left" ? 1 : -1;
+      const jk = this.jumpKinematics;
+      jk.active = true;
+      jk.inward = inward;
 
-      if (!anim.landFired && t >= 0.90) {
+      const tAntic = anim.anticDur;
+      const tLand = tAntic + anim.flightDur;
+      const tEnd = tLand + anim.settleDur;
+
+      if (anim.elapsed < tAntic && tAntic > 0.001) {
+        // Phase 1: Crisp push-off anticipation (brief coil crouch & back-lean against edge)
+        const p = Math.min(1.0, anim.elapsed / tAntic);
+        const coil = Math.sin(p * Math.PI * 0.5);
+        this.retreatOffsetX = anim.fromX - inward * 0.024 * coil;
+        this.retreatOffsetY = anim.fromY - 0.026 * coil;
+        this.retreatRot = -inward * 0.042 * coil;
+        jk.phase = "antic";
+        jk.u = p;
+        jk.lean = -inward * 0.55 * coil;
+        jk.airLift = 0.0;
+        jk.crouchAmt = 0.62 * coil;
+        jk.lookAhead = inward * 0.85 * coil;
+        return;
+      }
+
+      if (anim.elapsed < tLand) {
+        // Phase 2: True constant-gravity ballistic flight (nearly constant horizontal velocity +
+        // asymmetric gravity parabola peaking around ~43-46% and accelerating down into touchdown)
+        const u = Math.max(0.0, Math.min(1.0, (anim.elapsed - tAntic) / Math.max(0.05, anim.flightDur)));
+        const startX = tAntic > 0.001 ? anim.fromX - inward * 0.024 : anim.fromX;
+        const landX = anim.toX - inward * 0.008;
+        // Nearly constant ballistic horizontal velocity with subtle ~6% air drag (no mid-air crawl!)
+        const xProg = u + 0.06 * u * (1.0 - u);
+        this.retreatOffsetX = startX + (landX - startX) * xProg;
+
+        // Exact constant-gravity parabola through y(0)=y0, max=yPeak, y(1)=y1
+        const y0 = anim.launchY;
+        const y1 = anim.landY;
+        const yPeak = Math.max(y0 + 0.04, y1 + 0.06, anim.hopPeakY);
+        const h0 = Math.sqrt(Math.max(0.001, yPeak - y0));
+        const h1 = Math.sqrt(Math.max(0.001, yPeak - y1));
+        const uApex = h0 / (h0 + h1);
+        const v0 = (2.0 * (yPeak - y0)) / Math.max(0.05, uApex);
+        const g = v0 / Math.max(0.05, uApex);
+        this.retreatOffsetY = y0 + v0 * u - 0.5 * g * u * u;
+
+        // Whole-body ballistic pitch: lean forward on takeoff, level slightly past apex, brace on descent
+        const takeoffLean = Math.sin(Math.min(1.0, u / 0.65) * Math.PI) * 0.072;
+        const descentBrace = smoothstepJS(0.55, 1.0, u) * 0.052;
+        this.retreatRot = inward * (takeoffLean + descentBrace);
+
+        jk.phase = "flight";
+        jk.u = u;
+        jk.lean = inward * (0.45 + 0.55 * Math.sin(u * Math.PI * 0.85));
+        jk.airLift = Math.sin(u * Math.PI);
+        jk.crouchAmt = smoothstepJS(0.75, 1.0, u) * 0.40;
+        jk.lookAhead = inward * (1.0 - 0.55 * u);
+        return;
+      }
+
+      // Phase 3: Heavy touchdown impact, short grounded braking skid, & knee-crouch recovery
+      if (!anim.landFired) {
         anim.landFired = true;
         if (typeof this.onRetreatHopLand === "function") {
-          this.onRetreatHopLand(anim.edge, anim.hopPeakY > 0.14 ? 1.0 : 0.78);
+          const strength = Math.abs(anim.fromX) > 1.15 ? 1.12 : 0.92;
+          this.onRetreatHopLand(anim.edge, strength);
         }
       }
-    } else if (anim.mode === "hide") {
+
+      const w = Math.max(0.0, Math.min(1.0, (anim.elapsed - tLand) / Math.max(0.05, anim.settleDur)));
+      const landX = anim.toX - inward * 0.008;
+      // Short grounded skid overshooting slightly past target as boots plant and brake cleanly to 0
+      const skid = anim.skidPeakX * Math.sin(Math.min(1.0, w * 1.15) * Math.PI) * Math.pow(1.0 - w, 1.35);
+      const baseRem = (landX - anim.toX) * Math.pow(1.0 - w, 2.2);
+      this.retreatOffsetX = anim.toX + baseRem + skid;
+
+      // Vertical compression dips slightly deeper right after contact (w~0.18) then stands firmly to 0
+      const extraDip = -0.016 * Math.sin(Math.min(1.0, w / 0.45) * Math.PI) * (1.0 - w);
+      const standUp = anim.landY * Math.pow(1.0 - w, 1.9);
+      this.retreatOffsetY = anim.toY + standUp + extraDip;
+
+      // Forward momentum tilt absorbs into boots and smoothly uprights
+      this.retreatRot = inward * 0.058 * Math.pow(1.0 - w, 1.75);
+
+      jk.phase = "settle";
+      jk.u = w;
+      jk.lean = inward * 0.50 * Math.pow(1.0 - w, 1.8);
+      jk.airLift = 0.0;
+      jk.crouchAmt = Math.pow(1.0 - w, 1.6);
+      jk.lookAhead = inward * 0.35 * (1.0 - w);
+
+      if (anim.elapsed >= tEnd) {
+        this.retreatOffsetX = anim.toX;
+        this.retreatOffsetY = anim.toY;
+        this.retreatRot = 0.0;
+        this._resetJumpKinematics();
+        anim.active = false;
+        anim.isHopOut = false;
+        if (!anim.settleFired) {
+          anim.settleFired = true;
+          if (typeof this.onRetreatSettled === "function") {
+            this.onRetreatSettled(anim.mode, anim.edge);
+          }
+        }
+      }
+      return;
+    }
+
+    const t = Math.min(1.0, anim.elapsed / Math.max(0.05, anim.duration));
+    if (anim.mode === "hide") {
       // Smooth ease-in-out glide off the edge (zero jarring snap)
       const easeInOut = t < 0.5 ? 2.0 * t * t : 1.0 - Math.pow(-2.0 * t + 2.0, 2) * 0.5;
       this.retreatOffsetX = anim.fromX + (anim.toX - anim.fromX) * easeInOut;
@@ -3680,6 +3821,7 @@ export class WebGL2RigEngine {
     if (t >= 1.0) {
       this.retreatOffsetX = anim.toX;
       this.retreatOffsetY = anim.toY;
+      this.retreatRot = 0.0;
       anim.active = false;
       anim.isHopOut = false;
       if (!anim.settleFired) {
@@ -3726,6 +3868,22 @@ export class WebGL2RigEngine {
     }
     const tx = -cx * sx + this.retreatOffsetX;
     const ty = -cy * sy + shiftNdcY + this.retreatOffsetY;
+
+    if (Math.abs(this.retreatRot) > 1e-4) {
+      // Restrained whole-body ballistic pitch around character center of mass during leap-in
+      const c = Math.cos(this.retreatRot);
+      const s = Math.sin(this.retreatRot);
+      const m00 = c * sx;
+      const m01 = s * sy;
+      const m10 = -s * sx;
+      const m11 = c * sy;
+      out[0] = m00; out[1] = m01; out[2] = 0;
+      out[3] = m10; out[4] = m11; out[5] = 0;
+      out[6] = -(m00 * cx + m10 * cy) + this.retreatOffsetX;
+      out[7] = -(m01 * cx + m11 * cy) + shiftNdcY + this.retreatOffsetY;
+      out[8] = 1;
+      return out;
+    }
 
     out[0] = sx; out[1] = 0;  out[2] = 0;
     out[3] = 0;  out[4] = sy; out[5] = 0;

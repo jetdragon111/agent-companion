@@ -815,6 +815,76 @@ export class WebGL2ParticleVFX {
     }
   }
 
+  /**
+   * Subtle low-opacity ground dust & compressed-air puff along the landing floor line
+   * when hopping back onto screen from a retreated edge.
+   */
+  burstLandingDust(floorY = null, inwardDir = -1, strength = 1.0) {
+    const cx = this.canvasWidth * 0.5;
+    const fy = Number.isFinite(floorY) ? floorY : this.canvasHeight - 36;
+    const s = Math.max(0.4, Math.min(1.35, Number(strength) || 1.0));
+    const isQuasar = this.theme === "quasar";
+    const r = isQuasar ? 0.56 : 0.74;
+    const g = isQuasar ? 0.62 : 0.80;
+    const b = isQuasar ? 0.72 : 0.88;
+
+    const count = 8;
+    for (let i = 0; i < count; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const skidBias = inwardDir * rand(35, 110) * s;
+      const spreadX = side * rand(75, 220) * s + skidBias * 0.55;
+      const sx = cx + side * rand(30, 175);
+      const sy = fy - rand(4, 26);
+      const sz = rand(46, 92) * s;
+      this._allocSlot(
+        sx,
+        sy,
+        spreadX,
+        -rand(14, 58) * s,
+        -12,
+        0.91,
+        sz * 1.45,
+        sz * 0.68,
+        1.55,
+        rand(-0.22, 0.22),
+        false,
+        side * rand(0.3, 1.0),
+        rand(0.32, 0.52),
+        r,
+        g,
+        b,
+        (isQuasar ? 0.24 : 0.20) * s,
+        0,
+        false,
+        0
+      );
+    }
+
+    // Subtle flattened ground impact shock ellipse
+    this._allocSlot(
+      cx + inwardDir * 14,
+      fy - 8,
+      inwardDir * 24,
+      0,
+      0,
+      0.92,
+      195 * s,
+      36 * s,
+      2.35,
+      0,
+      false,
+      0,
+      0.26,
+      r,
+      g,
+      b,
+      (isQuasar ? 0.22 : 0.18) * s,
+      7,
+      false,
+      0
+    );
+  }
+
   /** Weapon-specific strike visuals (hammer shockwave, laser cutting beam, railgun tracer, shock bolt). */
   spawnWeaponCue(x, y, opts = {}) {
     const {

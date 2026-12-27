@@ -680,25 +680,29 @@ export class MechaSharkRig {
     if (this.destruction?.enabled && this.destruction.faults?.coreOffline) return;
     const s = clamp(Number(strength) || 1.0, 0.3, 1.4);
     const inward = edge === "left" ? 1 : -1;
-    // Knee/hip crouch & rebound + downward torso settle
-    this.springs.landingCrouch.impulse(420 * s);
-    this.springs.headY.impulse(0.62 * s);
-    this.springs.headTilt.impulse(inward * 0.24 * s);
-    this.springs.chestPuff.impulse(-0.32 * s);
+    // Heavy mecha knee/hip impact compression & rebound + downward torso momentum settle
+    this.springs.landingCrouch.impulse(560 * s);
+    this.springs.headY.impulse(0.82 * s);
+    this.springs.headTilt.impulse(inward * 0.30 * s);
+    this.springs.chestPuff.impulse(-0.42 * s);
     // Secondary follow-through across limbs, tail, fin/horns, and Quasar wings
-    this._impulseTail(inward * 0.85 * s);
-    this.springs.armL.impulse(-0.26 * s);
-    this.springs.armR.impulse(0.26 * s);
-    if (this._hasDorsalFin) this.springs.dorsalFin.impulse(inward * 0.48 * s);
-    if (this._hasHorns) this.springs.horns.impulse(inward * 0.16 * s);
+    this._impulseTail(inward * 1.10 * s);
+    this.springs.armL.impulse(-0.34 * s);
+    this.springs.armR.impulse(0.34 * s);
+    if (this._hasDorsalFin) this.springs.dorsalFin.impulse(inward * 0.58 * s);
+    if (this._hasHorns) this.springs.horns.impulse(inward * 0.22 * s);
     if (this._hasWings) {
-      this.springs.wingL.impulse(-0.42 * s);
-      this.springs.wingR.impulse(-0.42 * s);
+      this.springs.wingL.impulse(-0.54 * s);
+      this.springs.wingR.impulse(-0.54 * s);
     }
     if (this.softMuscleEnabled) {
-      this._impulseChest(inward * 18 * s, 52 * s);
-      this.springs.absSoftY.impulse(38 * s);
-      this.springs.pelvisSoftY.impulse(30 * s);
+      this._impulseChest(inward * 24 * s, 68 * s);
+      this.springs.absSoftY.impulse(48 * s);
+      this.springs.pelvisSoftY.impulse(38 * s);
+    }
+    if (this.engine?.vfx?.burstLandingDust) {
+      const floorY = typeof this.engine.getVisibleFloorY === "function" ? this.engine.getVisibleFloorY() : null;
+      this.engine.vfx.burstLandingDust(floorY, inward, s);
     }
     this.onSfx("retreat_land", { happiness: this._happiness });
   }
@@ -1891,6 +1895,16 @@ export class MechaSharkRig {
       headGoalY = lerp(headGoalY, -0.10, peekBlend * 0.55);
     }
 
+    // Synchronized ballistic leap-in gaze & head lead (eyes spot landing point before body arrives)
+    const jk = !coreOffline && this.engine?.jumpKinematics?.active ? this.engine.jumpKinematics : null;
+    if (jk && Math.abs(jk.lookAhead) > 0.01) {
+      const leadAmt = Math.min(1.0, Math.abs(jk.lookAhead));
+      lookX = lerp(lookX, jk.lookAhead * 0.42, leadAmt * 0.75);
+      lookY = lerp(lookY, jk.phase === "flight" ? 0.14 : 0.06, leadAmt * 0.55);
+      headGoalX = lerp(headGoalX, jk.lookAhead * 0.65, leadAmt * 0.78);
+      headGoalY = lerp(headGoalY, jk.phase === "flight" ? 0.10 : 0.14, leadAmt * 0.45);
+    }
+
     if (this.overrides.gazeX !== null) {
       lookX = this.overrides.gazeX;
       headGoalX = this.overrides.gazeX;
@@ -1939,6 +1953,9 @@ export class MechaSharkRig {
       if (peekBlend > 0.001) {
         // Inquisitive sideways peek tilt leaning inward from the monitor border
         tiltBase += peekInward * 0.115 * peekBlend;
+      }
+      if (jk) {
+        tiltBase += jk.lean * 0.085;
       }
     }
     const tiltOverride = this.overrides.headTilt !== null;
@@ -1993,8 +2010,11 @@ export class MechaSharkRig {
       wingBase -= 0.068;
       wingFoldGoal = -0.32;
     }
-    const wingLGoal = wingBase - grooveBob * 0.028 + bodySway * 0.012;
-    const wingRGoal = wingBase - grooveBob * 0.028 - bodySway * 0.012;
+    const wingLGoal = wingBase - grooveBob * 0.028 + bodySway * 0.012 - (jk ? jk.airLift * 0.14 : 0);
+    const wingRGoal = wingBase - grooveBob * 0.028 - bodySway * 0.012 - (jk ? jk.airLift * 0.14 : 0);
+    if (jk && jk.airLift > 0.01) {
+      wingFoldGoal -= jk.airLift * 0.42;
+    }
 
     const braceAmt = dmgThreat ? dmgThreat.braceAmt : 0;
     const braceSide = dmgThreat ? dmgThreat.braceSide : 0;
@@ -2048,8 +2068,10 @@ export class MechaSharkRig {
       : dmgThreat
       ? dmgThreat.armRGuardFlash * 0.08 + armRTremor + fireTwitchR
       : 0;
-    const armLBase = (-breath * 0.022 - armStateBias + bodySway * 0.010 - grooveBob * 0.019 + grooveSway * 0.014) * armScale * (armLHasGuardSprite ? 0.22 : 1.0) + guardLRot;
-    const armRBase = (breath * 0.022 + armStateBias + bodySway * 0.010 + grooveBob * 0.019 + grooveSway * 0.014) * armScale * (armRHasGuardSprite ? 0.22 : 1.0) + guardRRot;
+    const jumpArmLift = jk ? jk.airLift * 0.135 : 0;
+    const jumpArmLean = jk ? jk.lean * 0.032 : 0;
+    const armLBase = (-breath * 0.022 - armStateBias + bodySway * 0.010 - grooveBob * 0.019 + grooveSway * 0.014 - jumpArmLift + jumpArmLean) * armScale * (armLHasGuardSprite ? 0.22 : 1.0) + guardLRot;
+    const armRBase = (breath * 0.022 + armStateBias + bodySway * 0.010 + grooveBob * 0.019 + grooveSway * 0.014 + jumpArmLift + jumpArmLean) * armScale * (armRHasGuardSprite ? 0.22 : 1.0) + guardRRot;
 
     // 6. Blink, Smile Eyelid Arch, & Pseudo-Viseme Jaw/Mouth targets (frozen dead-open when coreOffline)
     const reactSquint = coreOffline ? 0 : reactBrowStrength * this.reaction.squintDelta;
@@ -2189,8 +2211,9 @@ export class MechaSharkRig {
         sp.wingR.stepFixed(wingRGoal + wingInert, FIXED_PHYSICS_DT, 1.0);
         sp.wingFold.stepFixed(wingFoldGoal, FIXED_PHYSICS_DT, 1.0);
       }
+      const jumpTailTrail = jk ? -jk.inward * jk.airLift * 0.15 : 0;
       sp.tailSeg0.stepFixed(
-        -sp.headX.x * 0.030 - sp.headX.v * 0.014 + invTorsoAccX * 0.008,
+        -sp.headX.x * 0.030 - sp.headX.v * 0.014 + invTorsoAccX * 0.008 + jumpTailTrail,
         FIXED_PHYSICS_DT,
         1.0
       );
@@ -2459,13 +2482,13 @@ export class MechaSharkRig {
     this._smoothNodY = lerp(this._smoothNodY, nodTarget, kPosture);
 
     // Root: legs_base (feet grounded; includes subtle boxing shoulder-roll sway & lean when guarding)
-    const landingCrouchPx = clamp(sp.landingCrouch.x, -18, 36);
+    const landingCrouchPx = clamp(sp.landingCrouch.x, -20, 48) + (jk ? jk.crouchAmt * 18.0 : 0);
     const hipSwayPx = (bodySway * 7.5 + (coreOffline ? 0 : headX * 5.0) + shakeX * (coreOffline ? 0.52 : 0.35) + grooveSway * 7.6 - (coreOffline ? 0 : braceSide * braceAmt * 22.0)) * this.motionScale.hipSway + blastShakeX * 0.55;
     const crouchPx = (breathSigned * 2.2 + this._smoothCrouch + grooveBob * 4.7 + landingCrouchPx) * this.motionScale.crouch + blastShakeY;
     const recoilLean = recoil * (this._recoilLeanDir || 1) * 0.015 * physStr;
     const torsoLean = coreOffline
       ? recoilLean
-      : (bodySway * 0.011 + headX * 0.016 - braceSide * braceAmt * 0.022 + peekInward * 0.036 * peekBlend) * this.motionScale.torsoLean +
+      : (bodySway * 0.011 + headX * 0.016 - braceSide * braceAmt * 0.022 + peekInward * 0.036 * peekBlend + (jk ? jk.lean * 0.045 : 0)) * this.motionScale.torsoLean +
         grooveSway * 0.013 +
         (this.stateName === "working" ? Math.sin(this.time * 2.6) * 0.006 * Math.max(0.35, this.motionScale.torsoLean) : 0);
 

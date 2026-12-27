@@ -354,9 +354,13 @@
             </span>
           </summary>
           <div class="acc-body">
-            <div class="tile-grid-3">
+            <div class="tile-grid-2">
               <button class="tile-btn" id="btnTestBubble" title="Trigger one-shot sample speech bubble">
                 <span data-i18n="btnBubble">Bubble</span>
+                <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><polygon points="4,2.5 13.5,8 4,13.5"></polygon></svg>
+              </button>
+              <button class="tile-btn" id="btnTestPeek" title="Toggle edge peek preview (click peeking character to test hop-out landing)">
+                <span data-i18n="btnPeek">Peek</span>
                 <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><polygon points="4,2.5 13.5,8 4,13.5"></polygon></svg>
               </button>
               <button class="tile-btn" id="btnTestHeat1" title="Toggle Tier 1 mild overheat steam (10m)" data-i18n="btnHeat1">Heat T1</button>
@@ -969,6 +973,8 @@
           msgRetreatHotkeyErr: (e) => `Could not register Ctrl+Alt+H: ${e}`,
           secTests: "Companion Tests",
           btnBubble: "Bubble",
+          btnPeek: "Peek",
+          tipTestPeek: "Toggle edge peek preview (click peeking character to test hop-out landing)",
           btnHeat1: "Heat T1",
           btnHeat2: "Heat T2",
           secDestruction: "Destruction Mode",
@@ -1150,6 +1156,8 @@
           msgRetreatHotkeyErr: (e) => `Ctrl+Alt+H 단축키 등록 실패: ${e}`,
           secTests: "테스트 기능",
           btnBubble: "말풍선",
+          btnPeek: "빼꼼",
+          tipTestPeek: "테두리 빼꼼 미리보기 (빼꼼 캐릭터 클릭 시 점프 착지 테스트)",
           btnHeat1: "과열 1단계",
           btnHeat2: "과열 2단계",
           secDestruction: "파괴 모드",
@@ -2167,6 +2175,7 @@
           ["swRetreatHotkey", "tipRetreatHotkey"],
           ["retreatToggle", "tipRetreatToggle"],
           ["edgeRetreatBar", "tipEdgeRetreatBar"],
+          ["btnTestPeek", "tipTestPeek"],
         ];
         for (const [id, key] of tipMap) {
           const el = document.getElementById(id);
@@ -2791,12 +2800,20 @@
       const btnTestHeat1 = document.getElementById("btnTestHeat1");
       const btnTestHeat2 = document.getElementById("btnTestHeat2");
       const btnTestBubble = document.getElementById("btnTestBubble");
+      const btnTestPeek = document.getElementById("btnTestPeek");
+      let togglePeekTest = () => {};
 
       syncCompanionTestUi = () => {
         const isResting = rig.stateName === "drowsy" || rig.stateName === "sleeping";
         btnTestHeat1.classList.toggle("active", !isResting && rig.overheatTier === 1);
         btnTestHeat2.classList.toggle("active", !isResting && rig.overheatTier === 2);
+        btnTestPeek?.classList.toggle("active", isRetreatPeekStage());
       };
+
+      btnTestPeek?.addEventListener("click", () => {
+        sfx.unlock();
+        togglePeekTest();
+      });
 
       btnTestHeat1.addEventListener("click", () => {
         const active = btnTestHeat1.classList.contains("active");
@@ -3703,7 +3720,8 @@
 
       getRetreatStage = () => retreatStage;
       isRetreatHiddenStage = () => retreatStage === "hide";
-      isRetreatPeekStage = () => retreatStage === "peek_alert" || retreatStage === "peek_exit_check";
+      isRetreatPeekStage = () =>
+        retreatStage === "peek_alert" || retreatStage === "peek_exit_check" || retreatStage === "peek_test";
 
       function clearRetreatTimers() {
         if (peekAlertTimer) {
@@ -3727,7 +3745,7 @@
       function syncRetreatBodyClasses() {
         const active = retreatStage !== "visible";
         const hidden = retreatStage === "hide";
-        const peek = retreatStage === "peek_alert" || retreatStage === "peek_exit_check";
+        const peek = isRetreatPeekStage();
         document.body.classList.toggle("retreat-active", active);
         document.body.classList.toggle("retreat-hidden", hidden);
         document.body.classList.toggle("retreat-peek", peek);
@@ -3736,6 +3754,7 @@
           edgeRetreatBarEl.classList.toggle("edge-left", retreatEdge === "left");
           edgeRetreatBarEl.classList.toggle("edge-right", retreatEdge !== "left");
         }
+        syncCompanionTestUi();
         invalidateUiRects();
       }
 
@@ -3971,6 +3990,37 @@
           restoreFromRetreat("toggle");
         }
       }
+
+      togglePeekTest = async () => {
+        if (isRetreatPeekStage()) {
+          restoreFromRetreat("peek_test_toggle");
+          return;
+        }
+        const mySeq = ++retreatOpSeq;
+        const fromVisible = retreatStage === "visible";
+        if (!document.body.classList.contains("hud-hidden")) {
+          document.body.classList.add("hud-hidden");
+          if (controlPanelRootEl) controlPanelRootEl.inert = true;
+          syncHudViewportLayout();
+          syncIntegrityPolling();
+        }
+        if (moveUnlocked) {
+          setMoveUnlocked(false);
+          if (isTauri) tauriInvoke("sync_move_unlocked", { unlocked: false }).catch(() => {});
+        }
+        if (panViewMode) setPanViewMode(false);
+        hideBubble();
+        destruction.updateThreatPointer(0, 0, false);
+        destruction.endDragTool();
+        if (fromVisible && isTauri) {
+          const detected = await tauriInvoke("get_retreat_edge").catch(() => null);
+          if (mySeq !== retreatOpSeq) return;
+          if (detected === "left" || detected === "right") retreatEdge = detected;
+        }
+        manualHidden = true;
+        fullscreenOverrideHwnd = null;
+        enterPeekStage("peek_test");
+      };
 
       retreatToggleEl?.addEventListener("click", () => toggleManualRetreat());
       edgeRetreatBarEl?.addEventListener("click", () => restoreFromRetreat("edge_bar"));
@@ -4744,7 +4794,8 @@
         },
         triggerRetreatPeek: (kind = "peek_alert", stateKey = "waiting") => {
           if (retreatStage === "visible") manualHidden = true;
-          enterPeekStage(kind === "peek_exit_check" ? "peek_exit_check" : "peek_alert", { stateKey });
+          const k = kind === "peek_exit_check" || kind === "peek_test" ? kind : "peek_alert";
+          enterPeekStage(k, { stateKey });
         },
         getRetreatState: () => ({
           stage: retreatStage,

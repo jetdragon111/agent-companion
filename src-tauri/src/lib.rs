@@ -505,7 +505,7 @@ fn set_retreat_window_state(
                 fullscreen::compute_docked_position(win_rect, mon_rect, clamp_rect, &final_edge);
             if dx != win_rect.left || dy != win_rect.top {
                 let _ = fullscreen::set_window_pos_noactivate(&window, dx, dy);
-            } else if stage == "peek_alert" || stage == "peek_exit_check" {
+            } else if stage.starts_with("peek") {
                 fullscreen::raise_topmost_noactivate(&window);
             }
             return Ok(final_edge);
