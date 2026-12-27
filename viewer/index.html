@@ -46,8 +46,8 @@
       <circle cx="12" cy="12" r="3.2"></circle>
       <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
     </svg>
-    <svg class="hud-trace" viewBox="0 0 34 34" aria-hidden="true">
-      <rect x="0.75" y="0.75" width="32.5" height="32.5" rx="8.25" pathLength="100"></rect>
+    <svg class="hud-trace" viewBox="0 0 40 40" aria-hidden="true">
+      <rect x="0.75" y="0.75" width="38.5" height="38.5" rx="9.25" pathLength="100"></rect>
     </svg>
   </button>
   <div class="destruct-arm-toast" id="destructArmToast" aria-live="polite"></div>
@@ -150,438 +150,475 @@
   </div>
 
   <aside class="panel" id="controlPanel">
-    <div class="panel-scroll-wrap" id="panelScrollWrap">
-    <div class="panel-scroll" id="panelScroll">
-      <!-- Order 1: Unified Audio Block -->
-      <div class="panel-section">
-        <div class="section-header">
-          <span class="section-title" data-i18n="secAudio">Audio</span>
-        </div>
-        <div class="audio-row" id="audioRow">
-          <button class="mute-btn" id="btnMuteToggle" title="Mute audio" aria-label="Toggle Mute">
-            <svg id="iconSpeakerOn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"></polygon>
-              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
-              <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
-            </svg>
-            <svg id="iconSpeakerMuted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="display:none" aria-hidden="true">
-              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"></polygon>
-              <line x1="22" y1="9" x2="16" y2="15"></line>
-              <line x1="16" y1="9" x2="22" y2="15"></line>
-            </svg>
-          </button>
-          <input type="range" class="graphite-slider" id="slSfxVol" min="0" max="1" step="0.05" value="0.55" />
-          <span class="audio-pct" id="valSfxVol">55%</span>
-        </div>
-        <button class="switch-row" id="swAlertsOnly" role="switch" aria-checked="true" title="Play state alerts only (silence touch &amp; work ticks)">
-          <span data-i18n="lblAlertsOnly">Alerts Only</span>
-          <span class="switch-pill" aria-hidden="true"></span>
-        </button>
-      </div>
-
-      <!-- Order 2: Camera -->
-      <div class="panel-section">
-        <div class="section-header">
-          <span class="section-title" data-i18n="secCamera">Camera</span>
-          <button class="ghost-btn" id="btnResetView" title="Reset camera pan and zoom">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
-              <path d="M3 3v5h5"></path>
-            </svg>
-            <span data-i18n="btnReset">Reset</span>
-          </button>
-        </div>
-        <div class="segmented" id="cameraButtons"></div>
-        <button class="switch-row" id="btnPanView" role="switch" aria-checked="false" title="Left-drag to pan viewpoint (or Right/Ctrl+Drag anytime)">
-          <span data-i18n="btnPanView">Pan View</span>
-          <span class="switch-pill" aria-hidden="true"></span>
-        </button>
-        <button class="switch-row" id="btnUnlockMove" role="switch" aria-checked="false" title="Unlock overlay window drag and edge resize handles">
-          <span data-i18n="btnMoveResize">Move / Resize Window</span>
-          <span class="switch-pill" aria-hidden="true"></span>
-        </button>
-      </div>
-
-      <!-- Order 3: Character & Skin -->
-      <div class="panel-section" id="secCharacter">
-        <div class="section-header">
-          <span class="section-title" data-i18n="secCharacter">Character</span>
-        </div>
-        <div class="segmented" id="characterButtons"></div>
-        <select class="skin-select" id="characterSelect" style="display:none" aria-label="Character"></select>
-      </div>
-
-      <div class="panel-section" id="secVariantSection">
-        <div class="section-header">
-          <span class="section-title" data-i18n="secVariant">Character Skin</span>
-          <div class="header-actions">
-            <button class="ghost-icon-btn" id="btnReloadSkins" title="Scan for installed skin packs" aria-label="Reload Skins">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path>
-                <path d="M21 3v5h-5"></path>
-              </svg>
-            </button>
-            <button class="ghost-icon-btn" id="btnOpenSkins" title="Open Skins Folder" aria-label="Open Skins Folder">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
-              </svg>
-            </button>
-          </div>
-        </div>
-        <div class="segmented" id="variantButtons"></div>
-        <select class="skin-select" id="variantSelect" style="display:none" aria-label="Character Skin"></select>
-      </div>
-
-      <!-- Order 4: Grouped Utility Accordions (Collapsed by Default) -->
-      <div class="accordion-card">
-        <details class="acc-item" id="secStateDebug">
-          <summary class="acc-head">
-            <span class="acc-head-left">
-              <span data-i18n="secState">Agent State</span>
-              <span class="agent-mini-bar" id="agentSourceBar" role="group" aria-label="Active Agent">
-                <span class="agent-mini-pill active" id="btnAgentAgy" data-agent="antigravity" role="button" tabindex="0" aria-pressed="true" title="Antigravity (auto-switches on activity)">Agy</span>
-                <span class="agent-mini-pill" id="btnAgentCodex" data-agent="codex" role="button" tabindex="0" aria-pressed="false" title="Codex (auto-switches on activity)">Codex</span>
-              </span>
-            </span>
-            <span class="acc-right" id="accStateRight" title="LOCAL · -- fps">
-              <span class="status-dot-flat" id="accStateDot"></span>
-              <span id="accStateLabel">Idle</span>
-              <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
-            </span>
-          </summary>
-          <div class="acc-body">
-            <div class="acc-subbar">
-              <span class="sub-hint" data-i18n="subHintState">Preview states (keys 1-9)</span>
-              <button class="ghost-btn" id="btnBlink" data-i18n="btnBlink">Blink</button>
-            </div>
-            <div class="tile-grid-3" id="stateButtons"></div>
-          </div>
-        </details>
-
-        <details class="acc-item" id="secDisplayPerf">
-          <summary class="acc-head">
-            <span data-i18n="secDisplayPerf">Backdrop &amp; Performance</span>
-            <span class="acc-right">
-              <span id="fpsLabel">-- fps</span>
-              <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
-            </span>
-          </summary>
-          <div class="acc-body">
-            <div class="segmented">
-              <button class="seg-btn" data-bg="transparent" data-i18n="bgTransparent">Transparent</button>
-              <button class="seg-btn active" data-bg="studio" data-i18n="bgStudio">Studio</button>
-              <button class="seg-btn" data-bg="checker" data-i18n="bgChecker">Checker</button>
-            </div>
-            <div class="segmented" id="fpsButtons" role="group" aria-label="Frame Rate">
-              <button class="seg-btn" data-fps="30" data-i18n="fps30" title="Cap frame rate at 30 fps to save GPU/battery">30 Eco</button>
-              <button class="seg-btn active" data-fps="60" data-i18n="fps60" title="Smooth 60 fps cap with idle power saving">60 fps</button>
-              <button class="seg-btn" data-fps="120" data-i18n="fps120" title="Runs at 60 fps normally and boosts to 120 fps during interaction or big motion">120 Auto</button>
-            </div>
-          </div>
-        </details>
-
-        <details class="acc-item" id="secReactivity">
-          <summary class="acc-head">
-            <span data-i18n="secReactivity">Screen &amp; Audio</span>
-            <span class="acc-right">
-              <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
-            </span>
-          </summary>
-          <div class="acc-body">
-            <button class="switch-row" id="swAmbientRim" role="switch" aria-checked="true" title="Softly tint armor edges with surrounding desktop colors (~3 Hz)">
-              <span data-i18n="ambientRim">Screen Rim Light</span>
-              <span class="switch-pill" aria-hidden="true"></span>
-            </button>
-            <div class="slider-group" id="rimIntensityGroup">
-              <div class="slider-head"><span data-i18n="slRimIntensity">Rim Light Intensity</span><span id="valRimIntensity">35%</span></div>
-              <input type="range" class="graphite-slider" id="slRimIntensity" min="0" max="1" step="0.05" value="0.35" />
-            </div>
-            <button class="switch-row" id="swAudioReactive" role="switch" aria-checked="false" title="React rhythmically (smooth upper-body groove, bass tail bob, eye pulse) to system audio via WASAPI">
-              <span data-i18n="audioReactive">Audio Reactive</span>
-              <span class="switch-pill" aria-hidden="true"></span>
-            </button>
-            <div class="slider-group" id="audioSensGroup">
-              <div class="slider-head"><span data-i18n="slAudioSens">Audio Sensitivity</span><span id="valAudioSens">100%</span></div>
-              <input type="range" class="graphite-slider" id="slAudioSens" min="0" max="1.5" step="0.05" value="1.0" />
-            </div>
-          </div>
-        </details>
-
-        <details class="acc-item" id="secSystem">
-          <summary class="acc-head">
-            <span data-i18n="secSystem">System &amp; Integration</span>
-            <span class="acc-right">
-              <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
-            </span>
-          </summary>
-          <div class="acc-body">
-            <button class="switch-row" id="swAgyHook" role="switch" aria-checked="false" title="Install or remove Antigravity global hook (~/.gemini/config/hooks.json)">
-              <span data-i18n="agyHook">Antigravity Global Hook</span>
-              <span class="switch-pill" aria-hidden="true"></span>
-            </button>
-            <button class="switch-row" id="swCodexHook" role="switch" aria-checked="false" title="Install or remove non-blocking Codex global hook (~/.codex/hooks.json)">
-              <span data-i18n="codexHook">Codex Global Hook</span>
-              <span class="switch-pill" aria-hidden="true"></span>
-            </button>
-            <button class="switch-row" id="swAllDesktops" role="switch" aria-checked="false" title="Keep the companion visible across all Windows virtual desktops">
-              <span data-i18n="allDesktops">Show on All Desktops</span>
-              <span class="switch-pill" aria-hidden="true"></span>
-            </button>
-            <button class="switch-row" id="swAutostart" role="switch" aria-checked="false" title="Launch Agent Companion automatically when signing in to Windows">
-              <span data-i18n="autostart">Start with Windows</span>
-              <span class="switch-pill" aria-hidden="true"></span>
-            </button>
-            <button class="switch-row" id="swAutoFullscreen" role="switch" aria-checked="true" title="Automatically tuck companion to the screen edge while a fullscreen app or video is active on this monitor">
-              <span data-i18n="autoFullscreen">Auto-Hide on Fullscreen</span>
-              <span class="switch-pill" aria-hidden="true"></span>
-            </button>
-            <div class="slider-group" id="retreatStyleGroup">
-              <div class="slider-head"><span data-i18n="lblRetreatStyle">Retreat Style</span></div>
-              <div class="segmented" id="retreatStyleButtons" role="group" aria-label="Retreat Style">
-                <button class="seg-btn active" data-retreat-style="hide" data-i18n="retreatStyleHide" title="Hide off-screen with 0% GPU dormancy and edge status bar">Hide</button>
-                <button class="seg-btn" data-retreat-style="peek" data-i18n="retreatStylePeek" title="Stay partially peeking from the screen edge">Peek</button>
+    <div class="panel-nav-viewport">
+      <!-- Root View: Quick Controls + Grouped Drill-Down Categories -->
+      <div class="nav-layer nav-root" id="navRootLayer">
+        <div class="panel-scroll-wrap" id="rootScrollWrap">
+          <div class="panel-scroll" id="rootScroll">
+            <!-- Quick Audio Control -->
+            <div class="panel-section">
+              <div class="section-header">
+                <span class="section-title" data-i18n="secAudio">Audio</span>
               </div>
-            </div>
-            <div class="slider-group" id="peekAmountGroup">
-              <div class="slider-head"><span data-i18n="slPeekAmount">Peek Visibility</span><span id="valRetreatPeekAmount">35%</span></div>
-              <input type="range" class="graphite-slider" id="slRetreatPeekAmount" min="0.15" max="0.65" step="0.05" value="0.35" />
-            </div>
-            <button class="switch-row" id="swRetreatPeekAlerts" role="switch" aria-checked="true" title="Briefly peek from the hidden edge on Waiting, Done, or Error alerts">
-              <span data-i18n="retreatPeekAlerts">Peek on Priority Alerts</span>
-              <span class="switch-pill" aria-hidden="true"></span>
-            </button>
-            <button class="switch-row" id="swRetreatHotkey" role="switch" aria-checked="false" title="Register global shortcut Ctrl+Alt+H to hide or restore the companion from any app">
-              <span data-i18n="retreatHotkey">Hide/Show Hotkey (Ctrl+Alt+H)</span>
-              <span class="switch-pill" aria-hidden="true"></span>
-            </button>
-          </div>
-        </details>
-
-        <details class="acc-item" id="secCompanionTests">
-          <summary class="acc-head">
-            <span data-i18n="secTests">Companion Tests</span>
-            <span class="acc-right">
-              <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
-            </span>
-          </summary>
-          <div class="acc-body">
-            <div class="tile-grid-2">
-              <button class="tile-btn" id="btnTestBubble" title="Trigger one-shot sample speech bubble">
-                <span data-i18n="btnBubble">Bubble</span>
-                <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><polygon points="4,2.5 13.5,8 4,13.5"></polygon></svg>
-              </button>
-              <button class="tile-btn" id="btnTestPeek" title="Toggle edge peek preview (click peeking character to test hop-out landing)">
-                <span data-i18n="btnPeek">Peek</span>
-                <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><polygon points="4,2.5 13.5,8 4,13.5"></polygon></svg>
-              </button>
-              <button class="tile-btn" id="btnTestHeat1" title="Toggle Tier 1 mild overheat steam (10m)" data-i18n="btnHeat1">Heat T1</button>
-              <button class="tile-btn" id="btnTestHeat2" title="Toggle Tier 2 medium overheat + sparks (30m)" data-i18n="btnHeat2">Heat T2</button>
-            </div>
-          </div>
-        </details>
-
-        <details class="acc-item" id="secDestruction">
-          <summary class="acc-head">
-            <span data-i18n="secDestruction">Destruction Mode</span>
-            <span class="acc-right">
-              <span class="destruct-dot" id="destructionStatusDot" aria-hidden="true"></span>
-              <span id="destructionStatusLabel">Off</span>
-              <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
-            </span>
-          </summary>
-          <div class="acc-body">
-            <button class="switch-row" id="swDestructionMode" role="switch" aria-checked="false" title="Enable interactive armor destruction and active defense mode (resets cleanly on exit)">
-              <span data-i18n="lblDestructionMode">Enable Destruction</span>
-              <span class="switch-pill" aria-hidden="true"></span>
-            </button>
-            <div class="destruction-controls-wrap dimmed" id="destructionControlsWrap">
-              <div class="destruction-mode-seg" role="group" aria-label="Interaction Mode">
-                <button class="seg-btn" data-dtool="hand" title="Hand (Interact / Pet)" aria-pressed="false">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2"></path>
-                    <path d="M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2"></path>
-                    <path d="M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8"></path>
-                    <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"></path>
+              <div class="audio-row" id="audioRow">
+                <button class="mute-btn" id="btnMuteToggle" title="Mute audio" aria-label="Toggle Mute">
+                  <svg id="iconSpeakerOn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"></polygon>
+                    <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                    <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
                   </svg>
-                  <span data-i18n="btnHandMode">Hand (Pet)</span>
+                  <svg id="iconSpeakerMuted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="display:none" aria-hidden="true">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"></polygon>
+                    <line x1="22" y1="9" x2="16" y2="15"></line>
+                    <line x1="16" y1="9" x2="22" y2="15"></line>
+                  </svg>
                 </button>
-                <button class="seg-btn active" id="btnDestructionWeaponMode" type="button" aria-pressed="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <input type="range" class="graphite-slider" id="slSfxVol" min="0" max="1" step="0.05" value="0.55" />
+                <span class="audio-pct" id="valSfxVol">55%</span>
+              </div>
+              <button class="switch-row" id="swAlertsOnly" role="switch" aria-checked="true" title="Play state alerts only (silence touch &amp; work ticks)">
+                <span data-i18n="lblAlertsOnly">Alerts Only</span>
+                <span class="switch-pill" aria-hidden="true"></span>
+              </button>
+              <button class="switch-row" id="btnUnlockMove" role="switch" aria-checked="false" title="Unlock overlay window drag and edge resize handles">
+                <span data-i18n="btnMoveResize">Move / Resize Window</span>
+                <span class="switch-pill" aria-hidden="true"></span>
+              </button>
+            </div>
+
+            <!-- Category Navigation Menu -->
+            <div class="nav-menu-card" role="navigation" aria-label="Settings Categories">
+              <button type="button" class="nav-menu-row" data-nav="appearance">
+                <span class="nav-row-left">
+                  <svg class="nav-row-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="8" r="4"></circle>
+                    <path d="M5 20a7 7 0 0 1 14 0"></path>
+                  </svg>
+                  <span data-i18n="navAppearance">Character &amp; View</span>
+                </span>
+                <span class="nav-row-right">
+                  <span id="navSumAppearance">Mecha-Shark</span>
+                  <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
+                </span>
+              </button>
+
+              <button type="button" class="nav-menu-row" id="navRowDestruction" data-nav="destruction">
+                <span class="nav-row-left">
+                  <svg class="nav-row-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <circle cx="12" cy="12" r="7"></circle>
                     <line x1="12" y1="2" x2="12" y2="6"></line>
                     <line x1="12" y1="18" x2="12" y2="22"></line>
                     <line x1="2" y1="12" x2="6" y2="12"></line>
                     <line x1="18" y1="12" x2="22" y2="12"></line>
                   </svg>
-                  <span data-i18n="btnWeaponMode">Weapons</span>
-                </button>
-              </div>
-              <div class="destruction-hud-tools" id="destructionHudTools" role="group" aria-label="Destruction Tool">
-                <button class="weapon-tile active" data-dtool="hammer" title="Impact Hammer" aria-pressed="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 12-8.5 8.5a2.12 2.12 0 1 1-3-3L12 9"></path><path d="M17.64 15 22 10.64"></path><path d="m20.91 11.7-1.25-1.25c-.6-.6-.93-1.4-.93-2.25v-.86L16.01 4.6a5.56 5.56 0 0 0-3.94-1.64H9l.92.82A6.18 6.18 0 0 1 12 8.4v1.56l2 2h2.47l2.26 1.91"></path></svg>
-                  <span class="wt-label" data-i18n="toolShortHammer">Hammer</span>
-                </button>
-                <button class="weapon-tile" data-dtool="laser" title="Laser Cutter (Drag)" aria-pressed="false">
-                  <span class="wt-drag" data-i18n="badgeDrag">Drag</span>
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="20" x2="15" y2="9"></line><path d="M15 4v3"></path><path d="M20 9h-3"></path><path d="m18.5 5.5-2 2"></path><path d="m18.5 12.5-2-2"></path></svg>
-                  <span class="wt-label" data-i18n="toolShortLaser">Laser</span>
-                </button>
-                <button class="weapon-tile" data-dtool="railgun" title="Railgun Shot" aria-pressed="false">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"></circle><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><circle cx="12" cy="12" r="1.5" fill="currentColor"></circle></svg>
-                  <span class="wt-label" data-i18n="toolShortRailgun">Railgun</span>
-                </button>
-                <button class="weapon-tile" data-dtool="shock" title="Arc Taser" aria-pressed="false">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2"></polygon></svg>
-                  <span class="wt-label" data-i18n="toolShortShock">Taser</span>
-                </button>
-                <button class="weapon-tile" data-dtool="flamethrower" title="Flamethrower (Drag)" aria-pressed="false">
-                  <span class="wt-drag" data-i18n="badgeDrag">Drag</span>
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22c4.2 0 7-2.9 7-7 0-3.2-2-6.1-4.8-8.7-.3 2-1.3 3.2-2.7 3.7.4-2.8-.6-5.7-3-8C8 5.2 5 8.8 5 14.5 5 19 8.1 22 12 22z"></path></svg>
-                  <span class="wt-label" data-i18n="toolShortFlamethrower">Flamer</span>
-                </button>
-                <button class="weapon-tile" data-dtool="sticky_bomb" title="Sticky Bomb" aria-pressed="false">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="14" r="7"></circle><path d="M14.5 7.5 17 5"></path><path d="M17 5c1.5-1.5 3.5-1 4 .5"></path><circle cx="11" cy="14" r="2" fill="currentColor"></circle></svg>
-                  <span class="wt-label" data-i18n="toolShortStickyBomb">Sticky Bomb</span>
-                </button>
-              </div>
-              <div class="destruction-divider" aria-hidden="true"></div>
-              <div class="destruction-subhead" data-i18n="subOptions">Options</div>
-              <button class="switch-row" id="swAutoGuard" role="switch" aria-checked="true" title="Automatically raise intact left/right arm to guard incoming weapon strikes">
-                <span data-i18n="lblAutoGuard">Auto Guard</span>
-                <span class="switch-pill" aria-hidden="true"></span>
+                  <span data-i18n="secDestruction">Destruction Mode</span>
+                </span>
+                <span class="nav-row-right">
+                  <span class="destruct-dot" id="destructionStatusDot" aria-hidden="true"></span>
+                  <span id="destructionStatusLabel">Off</span>
+                  <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
+                </span>
               </button>
-              <div class="destruction-divider" aria-hidden="true"></div>
-              <div class="destruction-integrity" id="destructionIntegrity">
-                <div class="integrity-row">
-                  <div class="integrity-head">
-                    <span data-i18n="lblOuterArmor">Outer Armor</span>
-                    <span class="integrity-val" id="integrityOuterVal">100%</span>
-                  </div>
-                  <div class="integrity-track"><div class="integrity-fill" id="integrityOuterFill"></div></div>
-                </div>
-                <div class="integrity-row">
-                  <div class="integrity-head">
-                    <span data-i18n="lblInnerArmor">Inner Armor</span>
-                    <span class="integrity-val" id="integrityInnerVal">100%</span>
-                  </div>
-                  <div class="integrity-track"><div class="integrity-fill" id="integrityInnerFill"></div></div>
-                </div>
-              </div>
-              <button class="repair-action-btn" id="btnRepairAll" title="Restore all armor &amp; limbs (R)">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
-                  <path d="M3 3v5h5"></path>
-                </svg>
-                <span data-i18n="btnRepairAll">Repair All</span>
+
+              <button type="button" class="nav-menu-row" id="navRowRetreat" data-nav="retreat">
+                <span class="nav-row-left">
+                  <svg class="nav-row-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="19" y1="5" x2="19" y2="19"></line>
+                    <polyline points="11 8 15 12 11 16"></polyline>
+                    <line x1="5" y1="12" x2="15" y2="12"></line>
+                  </svg>
+                  <span data-i18n="navRetreat">Hide Settings</span>
+                </span>
+                <span class="nav-row-right">
+                  <span id="navSumRetreat">Full Hide</span>
+                  <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
+                </span>
+              </button>
+
+              <button type="button" class="nav-menu-row" data-nav="effects">
+                <span class="nav-row-left">
+                  <svg class="nav-row-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2"></polygon>
+                  </svg>
+                  <span data-i18n="navEffects">Effects &amp; Performance</span>
+                </span>
+                <span class="nav-row-right">
+                  <span id="fpsLabel">-- fps</span>
+                  <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
+                </span>
+              </button>
+
+              <button type="button" class="nav-menu-row" data-nav="system">
+                <span class="nav-row-left">
+                  <svg class="nav-row-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="4" y="4" width="16" height="16" rx="3"></rect>
+                    <rect x="9" y="9" width="6" height="6" rx="1"></rect>
+                  </svg>
+                  <span data-i18n="navSystem">Agent &amp; System</span>
+                </span>
+                <span class="nav-row-right" id="accStateRight" title="LOCAL · -- fps">
+                  <span class="status-dot-flat" id="accStateDot"></span>
+                  <span id="accStateLabel">Idle</span>
+                  <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
+                </span>
+              </button>
+
+              <button type="button" class="nav-menu-row" data-nav="info">
+                <span class="nav-row-left">
+                  <svg class="nav-row-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9"></circle>
+                    <line x1="12" y1="11" x2="12" y2="16"></line>
+                    <circle cx="12" cy="8" r="0.6" fill="currentColor"></circle>
+                  </svg>
+                  <span data-i18n="navInfo">Controls &amp; Info</span>
+                </span>
+                <span class="nav-row-right">
+                  <span class="nav-update-dot" id="navUpdateDot" aria-hidden="true"></span>
+                  <span id="navInfoVer">v2.0.1</span>
+                  <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
+                </span>
               </button>
             </div>
           </div>
-        </details>
-
-        <details class="acc-item" id="secManualRig">
-          <summary class="acc-head">
-            <span data-i18n="secManualRig">Manual Rig Overrides</span>
-            <span class="acc-right">
-              <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
-            </span>
-          </summary>
-          <div class="acc-body">
-            <div class="acc-subbar">
-              <span class="sub-hint" data-i18n="subHintRig">Fine-tune pose &amp; suit shader</span>
-              <button class="ghost-btn" id="btnAutoReset" data-i18n="btnAutoReset">Auto Reset</button>
-            </div>
-
-            <div class="slider-group">
-              <div class="slider-head"><span data-i18n="slGazeX">Gaze X</span><span id="valGazeX">auto</span></div>
-              <input type="range" class="graphite-slider" id="slGazeX" min="-1" max="1" step="0.02" value="0" />
-            </div>
-
-            <div class="slider-group">
-              <div class="slider-head"><span data-i18n="slGazeY">Gaze Y</span><span id="valGazeY">auto</span></div>
-              <input type="range" class="graphite-slider" id="slGazeY" min="-1" max="1" step="0.02" value="0" />
-            </div>
-
-            <div class="slider-group">
-              <div class="slider-head"><span data-i18n="slBlink">Blink</span><span id="valBlink">auto</span></div>
-              <input type="range" class="graphite-slider" id="slBlink" min="0" max="1" step="0.02" value="0" />
-            </div>
-
-            <div class="slider-group">
-              <div class="slider-head"><span data-i18n="slJaw">Jaw Open</span><span id="valJaw">auto</span></div>
-              <input type="range" class="graphite-slider" id="slJaw" min="0" max="1" step="0.02" value="0" />
-            </div>
-
-            <div class="slider-group">
-              <div class="slider-head"><span data-i18n="slBrow">Brow Angle</span><span id="valBrow">auto</span></div>
-              <input type="range" class="graphite-slider" id="slBrow" min="-1" max="1" step="0.02" value="0" />
-            </div>
-
-            <div class="slider-group">
-              <div class="slider-head"><span data-i18n="slTilt">Head Tilt</span><span id="valTilt">auto</span></div>
-              <input type="range" class="graphite-slider" id="slTilt" min="-0.22" max="0.22" step="0.005" value="0" />
-            </div>
-
-            <div class="slider-group">
-              <div class="slider-head"><span data-i18n="slPhys">Physics Strength</span><span id="valPhys">1.00</span></div>
-              <input type="range" class="graphite-slider" id="slPhys" min="0" max="1.6" step="0.05" value="1" />
-            </div>
-
-            <div class="slider-group">
-              <div class="slider-head"><span data-i18n="slGlow">Eye Glow</span><span id="valGlow">1.00</span></div>
-              <input type="range" class="graphite-slider" id="slGlow" min="0.4" max="2.0" step="0.05" value="1" />
-            </div>
-
-            <div class="slider-group" id="suitSmoothGroup">
-              <div class="slider-head"><span data-i18n="slSuitSmooth">Suit Soften</span><span id="valSuitSmooth">78%</span></div>
-              <input type="range" class="graphite-slider" id="slSuitSmooth" min="0" max="1" step="0.02" value="0.78" />
-            </div>
-
-            <div class="slider-group" id="suitPatternGroup">
-              <div class="slider-head"><span data-i18n="slSuitPattern">Suit Pattern</span><span id="valSuitPattern">65%</span></div>
-              <input type="range" class="graphite-slider" id="slSuitPattern" min="0" max="1" step="0.02" value="0.65" />
-            </div>
-          </div>
-        </details>
-
-        <details class="acc-item" id="secControls">
-          <summary class="acc-head">
-            <span data-i18n="secControls">Controls &amp; Shortcuts</span>
-            <span class="acc-right">
-              <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
-            </span>
-          </summary>
-          <div class="acc-body">
-            <div class="controls-list">
-              <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlClickKey">Click / Drag</span><span class="ctrl-desc" data-i18n="ctrlClickDesc">Poke, rub, or pet</span></div>
-              <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlPanKey">Right / Ctrl+Drag</span><span class="ctrl-desc" data-i18n="ctrlPanDesc">Pan viewpoint</span></div>
-              <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlZoomKey">Scroll</span><span class="ctrl-desc" data-i18n="ctrlZoomDesc">Zoom viewpoint</span></div>
-              <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlMoveKey">Shift / Alt+Drag</span><span class="ctrl-desc" data-i18n="ctrlMoveDesc">Move window</span></div>
-              <div class="ctrl-row"><span class="ctrl-key">H · 1-9 · Esc</span><span class="ctrl-desc" data-i18n="ctrlKeysDesc">HUD · States · Lock</span></div>
-              <div class="ctrl-row"><span class="ctrl-key">Ctrl+Alt+H</span><span class="ctrl-desc" data-i18n="ctrlRetreatDesc">Hide / Show (optional)</span></div>
-            </div>
-          </div>
-        </details>
+        </div>
       </div>
 
-      <button class="update-row-btn" id="btnCheckUpdate" title="Check GitHub Releases for a newer version">
-        <span class="update-row-left">
-          <svg id="iconUpdateCheck" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path>
-            <path d="M21 3v5h-5"></path>
-          </svg>
-          <svg id="iconUpdateAvail" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:none" aria-hidden="true">
-            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-            <polyline points="15 3 21 3 21 9"></polyline>
-            <line x1="10" y1="14" x2="21" y2="3"></line>
-          </svg>
-          <span id="lblCheckUpdate">Check for Updates</span>
-        </span>
-        <span class="update-row-ver" id="valUpdateVer">v2.0.1</span>
-      </button>
-    </div>
+      <!-- Subpage View: Sticky Back Header + Scrollable Page Body -->
+      <div class="nav-layer nav-sub" id="navSubLayer" inert>
+        <div class="nav-sub-header">
+          <button type="button" class="nav-back-btn" id="btnNavBack" title="Back" aria-label="Back">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+          </button>
+          <span class="nav-sub-title" id="navSubTitle">Settings</span>
+        </div>
+
+        <div class="panel-scroll-wrap" id="subScrollWrap">
+          <div class="panel-scroll" id="subScroll">
+            <!-- Subpage 1: Character & View -->
+            <section class="nav-page" id="pageAppearance" data-page="appearance">
+              <div class="panel-section" id="secCharacter">
+                <div class="section-header">
+                  <span class="section-title" data-i18n="secCharacter">Character</span>
+                </div>
+                <div class="segmented" id="characterButtons"></div>
+                <select class="skin-select" id="characterSelect" style="display:none" aria-label="Character"></select>
+              </div>
+
+              <div class="panel-section" id="secVariantSection">
+                <div class="section-header">
+                  <span class="section-title" data-i18n="secVariant">Character Skin</span>
+                  <div class="header-actions">
+                    <button class="ghost-icon-btn" id="btnReloadSkins" title="Scan for installed skin packs" aria-label="Reload Skins">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path>
+                        <path d="M21 3v5h-5"></path>
+                      </svg>
+                    </button>
+                    <button class="ghost-icon-btn" id="btnOpenSkins" title="Open Skins Folder" aria-label="Open Skins Folder">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+                <div class="segmented" id="variantButtons"></div>
+                <select class="skin-select" id="variantSelect" style="display:none" aria-label="Character Skin"></select>
+              </div>
+
+              <div class="panel-section">
+                <div class="section-header">
+                  <span class="section-title" data-i18n="secCamera">Camera</span>
+                  <button class="ghost-btn" id="btnResetView" title="Reset camera pan and zoom">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+                      <path d="M3 3v5h5"></path>
+                    </svg>
+                    <span data-i18n="btnReset">Reset</span>
+                  </button>
+                </div>
+                <div class="segmented" id="cameraButtons"></div>
+              </div>
+
+              <!-- Compact Collapsible Visual Tuning (4 sliders, minimized by default) -->
+              <details class="compact-disclosure" id="secVisualTune">
+                <summary>
+                  <span data-i18n="secVisualTune">Visual Tuning</span>
+                  <svg class="acc-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>
+                </summary>
+                <div class="compact-disclosure-body">
+                  <div class="compact-slider-row">
+                    <div class="slider-head"><span data-i18n="slPhys">Physics Strength</span><span id="valPhys">1.00</span></div>
+                    <input type="range" class="graphite-slider" id="slPhys" min="0" max="1.6" step="0.05" value="1" />
+                  </div>
+                  <div class="compact-slider-row">
+                    <div class="slider-head"><span data-i18n="slGlow">Eye Glow</span><span id="valGlow">1.00</span></div>
+                    <input type="range" class="graphite-slider" id="slGlow" min="0.4" max="2.0" step="0.05" value="1" />
+                  </div>
+                  <div class="compact-slider-row" id="suitSmoothGroup">
+                    <div class="slider-head"><span data-i18n="slSuitSmooth">Suit Smoothness</span><span id="valSuitSmooth">78%</span></div>
+                    <input type="range" class="graphite-slider" id="slSuitSmooth" min="0" max="1" step="0.02" value="0.78" />
+                  </div>
+                  <div class="compact-slider-row" id="suitPatternGroup">
+                    <div class="slider-head"><span data-i18n="slSuitPattern">Suit Pattern</span><span id="valSuitPattern">65%</span></div>
+                    <input type="range" class="graphite-slider" id="slSuitPattern" min="0" max="1" step="0.02" value="0.65" />
+                  </div>
+                  <div class="compact-reset-row">
+                    <button class="ghost-btn" id="btnVisualReset" data-i18n="btnReset">Reset</button>
+                  </div>
+                </div>
+              </details>
+            </section>
+
+            <!-- Subpage 2: Destruction Mode -->
+            <section class="nav-page" id="pageDestruction" data-page="destruction">
+              <div class="sub-card">
+                <button class="switch-row" id="swDestructionMode" role="switch" aria-checked="false" title="Enable interactive armor destruction and active defense mode (resets cleanly on exit)">
+                  <span data-i18n="lblDestructionMode">Enable Destruction</span>
+                  <span class="switch-pill" aria-hidden="true"></span>
+                </button>
+              </div>
+              <div class="destruction-controls-wrap dimmed" id="destructionControlsWrap">
+                <div class="destruction-mode-seg" role="group" aria-label="Interaction Mode">
+                  <button class="seg-btn" data-dtool="hand" title="Hand (Interact / Pet)" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2"></path>
+                      <path d="M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2"></path>
+                      <path d="M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8"></path>
+                      <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"></path>
+                    </svg>
+                    <span data-i18n="btnHandMode">Hand (Pet)</span>
+                  </button>
+                  <button class="seg-btn active" id="btnDestructionWeaponMode" type="button" aria-pressed="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="7"></circle>
+                      <line x1="12" y1="2" x2="12" y2="6"></line>
+                      <line x1="12" y1="18" x2="12" y2="22"></line>
+                      <line x1="2" y1="12" x2="6" y2="12"></line>
+                      <line x1="18" y1="12" x2="22" y2="12"></line>
+                    </svg>
+                    <span data-i18n="btnWeaponMode">Weapons</span>
+                  </button>
+                </div>
+                <div class="destruction-hud-tools" id="destructionHudTools" role="group" aria-label="Destruction Tool">
+                  <button class="weapon-tile active" data-dtool="hammer" title="Impact Hammer" aria-pressed="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 12-8.5 8.5a2.12 2.12 0 1 1-3-3L12 9"></path><path d="M17.64 15 22 10.64"></path><path d="m20.91 11.7-1.25-1.25c-.6-.6-.93-1.4-.93-2.25v-.86L16.01 4.6a5.56 5.56 0 0 0-3.94-1.64H9l.92.82A6.18 6.18 0 0 1 12 8.4v1.56l2 2h2.47l2.26 1.91"></path></svg>
+                    <span class="wt-label" data-i18n="toolShortHammer">Hammer</span>
+                  </button>
+                  <button class="weapon-tile" data-dtool="laser" title="Laser Cutter (Drag)" aria-pressed="false">
+                    <span class="wt-drag" data-i18n="badgeDrag">Drag</span>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="20" x2="15" y2="9"></line><path d="M15 4v3"></path><path d="M20 9h-3"></path><path d="m18.5 5.5-2 2"></path><path d="m18.5 12.5-2-2"></path></svg>
+                    <span class="wt-label" data-i18n="toolShortLaser">Laser</span>
+                  </button>
+                  <button class="weapon-tile" data-dtool="railgun" title="Railgun Shot" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"></circle><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><circle cx="12" cy="12" r="1.5" fill="currentColor"></circle></svg>
+                    <span class="wt-label" data-i18n="toolShortRailgun">Railgun</span>
+                  </button>
+                  <button class="weapon-tile" data-dtool="shock" title="Arc Taser" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2"></polygon></svg>
+                    <span class="wt-label" data-i18n="toolShortShock">Taser</span>
+                  </button>
+                  <button class="weapon-tile" data-dtool="flamethrower" title="Flamethrower (Drag)" aria-pressed="false">
+                    <span class="wt-drag" data-i18n="badgeDrag">Drag</span>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22c4.2 0 7-2.9 7-7 0-3.2-2-6.1-4.8-8.7-.3 2-1.3 3.2-2.7 3.7.4-2.8-.6-5.7-3-8C8 5.2 5 8.8 5 14.5 5 19 8.1 22 12 22z"></path></svg>
+                    <span class="wt-label" data-i18n="toolShortFlamethrower">Flamer</span>
+                  </button>
+                  <button class="weapon-tile" data-dtool="sticky_bomb" title="Sticky Bomb" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="14" r="7"></circle><path d="M14.5 7.5 17 5"></path><path d="M17 5c1.5-1.5 3.5-1 4 .5"></path><circle cx="11" cy="14" r="2" fill="currentColor"></circle></svg>
+                    <span class="wt-label" data-i18n="toolShortStickyBomb">Sticky Bomb</span>
+                  </button>
+                </div>
+                <div class="sub-card">
+                  <button class="switch-row" id="swAutoGuard" role="switch" aria-checked="true" title="Automatically raise intact left/right arm to guard incoming weapon strikes">
+                    <span data-i18n="lblAutoGuard">Auto Guard</span>
+                    <span class="switch-pill" aria-hidden="true"></span>
+                  </button>
+                  <div class="destruction-divider" aria-hidden="true"></div>
+                  <div class="destruction-integrity" id="destructionIntegrity">
+                    <div class="integrity-row">
+                      <div class="integrity-head">
+                        <span data-i18n="lblOuterArmor">Outer Armor</span>
+                        <span class="integrity-val" id="integrityOuterVal">100%</span>
+                      </div>
+                      <div class="integrity-track"><div class="integrity-fill" id="integrityOuterFill"></div></div>
+                    </div>
+                    <div class="integrity-row">
+                      <div class="integrity-head">
+                        <span data-i18n="lblInnerArmor">Inner Armor</span>
+                        <span class="integrity-val" id="integrityInnerVal">100%</span>
+                      </div>
+                      <div class="integrity-track"><div class="integrity-fill" id="integrityInnerFill"></div></div>
+                    </div>
+                  </div>
+                  <button class="repair-action-btn" id="btnRepairAll" title="Restore all armor &amp; limbs (R)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+                      <path d="M3 3v5h5"></path>
+                    </svg>
+                    <span data-i18n="btnRepairAll">Repair All</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <!-- Subpage 3: Hide Settings (Separate Auto & Manual Styles + Partial-Hide Exposure) -->
+            <section class="nav-page" id="pageRetreat" data-page="retreat">
+              <div class="sub-card" id="retreatAutoCard">
+                <button class="switch-row" id="swAutoFullscreen" role="switch" aria-checked="true" title="Automatically hide to the monitor edge when a fullscreen video or app occupies this monitor">
+                  <span data-i18n="autoFullscreen">Auto-Hide on Fullscreen</span>
+                  <span class="switch-pill" aria-hidden="true"></span>
+                </button>
+                <div class="slider-group" id="retreatAutoStyleGroup">
+                  <div class="slider-head"><span data-i18n="lblRetreatStyleAuto">Auto-Hide Style</span></div>
+                  <div class="segmented" id="retreatAutoStyleButtons" role="group" aria-label="Auto-Hide Style">
+                    <button class="seg-btn active" data-retreat-auto="hide" data-i18n="retreatStyleHide">Full Hide</button>
+                    <button class="seg-btn" data-retreat-auto="peek" data-i18n="retreatStylePeek">Partial Hide</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="sub-card">
+                <div class="slider-group" id="retreatManualStyleGroup">
+                  <div class="slider-head"><span data-i18n="lblRetreatStyleManual">Manual-Hide Style</span></div>
+                  <div class="segmented" id="retreatManualStyleButtons" role="group" aria-label="Manual-Hide Style">
+                    <button class="seg-btn active" data-retreat-manual="hide" data-i18n="retreatStyleHide">Full Hide</button>
+                    <button class="seg-btn" data-retreat-manual="peek" data-i18n="retreatStylePeek">Partial Hide</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="sub-card">
+                <div class="slider-group" id="peekAmountGroup">
+                  <div class="slider-head">
+                    <span data-i18n="slPeekAmount">Partial-Hide Visibility</span>
+                    <span class="slider-head-right">
+                      <button type="button" class="mini-pill-btn" id="btnPreviewPeek" data-i18n="btnPreviewPeek">Preview</button>
+                      <span id="valRetreatPeekAmount">35%</span>
+                    </span>
+                  </div>
+                  <input type="range" class="graphite-slider" id="slRetreatPeekAmount" min="0.15" max="0.65" step="0.05" value="0.35" />
+                </div>
+                <button class="switch-row" id="swRetreatPeekAlerts" role="switch" aria-checked="true" title="Briefly show from the edge on Waiting, Done, or Error alerts">
+                  <span data-i18n="retreatPeekAlerts">Show on Priority Alerts</span>
+                  <span class="switch-pill" aria-hidden="true"></span>
+                </button>
+              </div>
+
+              <div class="sub-card" id="retreatHotkeyCard">
+                <button class="switch-row" id="swRetreatHotkey" role="switch" aria-checked="false" title="Register global shortcut Ctrl+Alt+H to hide or restore the companion from any app">
+                  <span data-i18n="retreatHotkey">Hide/Show Hotkey (Ctrl+Alt+H)</span>
+                  <span class="switch-pill" aria-hidden="true"></span>
+                </button>
+              </div>
+            </section>
+
+            <!-- Subpage 4: Effects & Performance -->
+            <section class="nav-page" id="pageEffects" data-page="effects">
+              <div class="panel-section">
+                <div class="section-header">
+                  <span class="section-title" data-i18n="secFrameRate">Frame Rate</span>
+                  <span class="sub-hint" id="fpsLabelSub">-- fps</span>
+                </div>
+                <div class="segmented" id="fpsButtons" role="group" aria-label="Frame Rate">
+                  <button class="seg-btn" data-fps="30" data-i18n="fps30">30 Eco</button>
+                  <button class="seg-btn active" data-fps="60" data-i18n="fps60">60 fps</button>
+                  <button class="seg-btn" data-fps="120" data-i18n="fps120">120 Auto</button>
+                </div>
+              </div>
+
+              <div class="sub-card">
+                <button class="switch-row" id="swAmbientRim" role="switch" aria-checked="true" title="Softly tint armor edges with surrounding desktop colors (~3 Hz)">
+                  <span data-i18n="ambientRim">Screen Rim Light</span>
+                  <span class="switch-pill" aria-hidden="true"></span>
+                </button>
+                <div class="slider-group" id="rimIntensityGroup">
+                  <div class="slider-head"><span data-i18n="slRimIntensity">Rim Light Intensity</span><span id="valRimIntensity">35%</span></div>
+                  <input type="range" class="graphite-slider" id="slRimIntensity" min="0" max="1" step="0.05" value="0.35" />
+                </div>
+                <div class="destruction-divider" aria-hidden="true"></div>
+                <button class="switch-row" id="swAudioReactive" role="switch" aria-checked="false" title="React rhythmically (smooth upper-body groove, bass tail bob, eye pulse) to system audio via WASAPI">
+                  <span data-i18n="audioReactive">Audio Reactive</span>
+                  <span class="switch-pill" aria-hidden="true"></span>
+                </button>
+                <div class="slider-group" id="audioSensGroup">
+                  <div class="slider-head"><span data-i18n="slAudioSens">Audio Sensitivity</span><span id="valAudioSens">100%</span></div>
+                  <input type="range" class="graphite-slider" id="slAudioSens" min="0" max="1.5" step="0.05" value="1.0" />
+                </div>
+              </div>
+            </section>
+
+            <!-- Subpage 5: Agent & System -->
+            <section class="nav-page" id="pageSystem" data-page="system">
+              <div class="panel-section">
+                <div class="section-header">
+                  <span class="section-title" data-i18n="secState">Agent State</span>
+                  <span class="agent-mini-bar" id="agentSourceBar" role="group" aria-label="Active Agent">
+                    <span class="agent-mini-pill active" id="btnAgentAgy" data-agent="antigravity" role="button" tabindex="0" aria-pressed="true" title="Antigravity (auto-switches on activity)">Agy</span>
+                    <span class="agent-mini-pill" id="btnAgentCodex" data-agent="codex" role="button" tabindex="0" aria-pressed="false" title="Codex (auto-switches on activity)">Codex</span>
+                  </span>
+                </div>
+                <div class="sub-hint" data-i18n="subHintState">Preview states (keys 1-9)</div>
+                <div class="tile-grid-3" id="stateButtons"></div>
+              </div>
+
+              <div class="sub-card" id="sysTauriCard">
+                <div class="sub-card-title" data-i18n="secSystemGroup">Integration &amp; OS</div>
+                <button class="switch-row" id="swAgyHook" role="switch" aria-checked="false" title="Install or remove Antigravity global hook (~/.gemini/config/hooks.json)">
+                  <span data-i18n="agyHook">Antigravity Global Hook</span>
+                  <span class="switch-pill" aria-hidden="true"></span>
+                </button>
+                <button class="switch-row" id="swCodexHook" role="switch" aria-checked="false" title="Install or remove non-blocking Codex global hook (~/.codex/hooks.json)">
+                  <span data-i18n="codexHook">Codex Global Hook</span>
+                  <span class="switch-pill" aria-hidden="true"></span>
+                </button>
+                <button class="switch-row" id="swAllDesktops" role="switch" aria-checked="false" title="Keep the companion visible across all Windows virtual desktops">
+                  <span data-i18n="allDesktops">Show on All Desktops</span>
+                  <span class="switch-pill" aria-hidden="true"></span>
+                </button>
+                <button class="switch-row" id="swAutostart" role="switch" aria-checked="false" title="Launch Agent Companion automatically when signing in to Windows">
+                  <span data-i18n="autostart">Start with Windows</span>
+                  <span class="switch-pill" aria-hidden="true"></span>
+                </button>
+              </div>
+            </section>
+
+            <!-- Subpage 6: Controls & Info -->
+            <section class="nav-page" id="pageInfo" data-page="info">
+              <div class="sub-card">
+                <div class="sub-card-title" data-i18n="secControls">Controls &amp; Shortcuts</div>
+                <div class="controls-list">
+                  <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlClickKey">Click / Drag</span><span class="ctrl-desc" data-i18n="ctrlClickDesc">Poke, rub, or pet</span></div>
+                  <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlPanKey">Right / Ctrl+Drag</span><span class="ctrl-desc" data-i18n="ctrlPanDesc">Pan viewpoint</span></div>
+                  <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlZoomKey">Scroll</span><span class="ctrl-desc" data-i18n="ctrlZoomDesc">Zoom viewpoint</span></div>
+                  <div class="ctrl-row"><span class="ctrl-key" data-i18n="ctrlMoveKey">Shift / Alt+Drag</span><span class="ctrl-desc" data-i18n="ctrlMoveDesc">Move window</span></div>
+                  <div class="ctrl-row"><span class="ctrl-key">H · 1-9 · Esc</span><span class="ctrl-desc" data-i18n="ctrlKeysDesc">HUD · States · Lock</span></div>
+                  <div class="ctrl-row"><span class="ctrl-key">Ctrl+Alt+H</span><span class="ctrl-desc" data-i18n="ctrlRetreatDesc">Hide / Show (optional)</span></div>
+                </div>
+              </div>
+
+              <button class="update-row-btn" id="btnCheckUpdate" title="Check GitHub Releases for a newer version">
+                <span class="update-row-left">
+                  <svg id="iconUpdateCheck" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path>
+                    <path d="M21 3v5h-5"></path>
+                  </svg>
+                  <svg id="iconUpdateAvail" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:none" aria-hidden="true">
+                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                    <polyline points="15 3 21 3 21 9"></polyline>
+                    <line x1="10" y1="14" x2="21" y2="3"></line>
+                  </svg>
+                  <span id="lblCheckUpdate">Check for Updates</span>
+                </span>
+                <span class="update-row-ver" id="valUpdateVer">v2.0.1</span>
+              </button>
+            </section>
+          </div>
+        </div>
+      </div>
     </div>
 
-    <!-- Order 5: Pinned Footer -->
+    <!-- Pinned Footer -->
     <div class="panel-footer">
       <div class="footer-left">
         <div class="segmented compact">
@@ -670,12 +707,23 @@
     const canvas = document.getElementById("stage");
     const debugCanvas = document.getElementById("debugOverlay");
     const bubbleStackEl = document.getElementById("bubbleStack");
-    const panelScrollWrapEl = document.getElementById("panelScrollWrap");
-    const panelScrollEl = document.getElementById("panelScroll");
+    const rootScrollWrapEl = document.getElementById("rootScrollWrap");
+    const rootScrollEl = document.getElementById("rootScroll");
+    const subScrollWrapEl = document.getElementById("subScrollWrap");
+    const subScrollEl = document.getElementById("subScroll");
+    const navRootLayerEl = document.getElementById("navRootLayer");
+    const navSubLayerEl = document.getElementById("navSubLayer");
+    const navSubTitleEl = document.getElementById("navSubTitle");
+    const btnNavBackEl = document.getElementById("btnNavBack");
+    const navSumAppearanceEl = document.getElementById("navSumAppearance");
+    const navSumRetreatEl = document.getElementById("navSumRetreat");
+    const navUpdateDotEl = document.getElementById("navUpdateDot");
+    const navInfoVerEl = document.getElementById("navInfoVer");
     const accStateRight = document.getElementById("accStateRight");
     const accStateDot = document.getElementById("accStateDot");
     const accStateLabel = document.getElementById("accStateLabel");
     const fpsLabel = document.getElementById("fpsLabel");
+    const fpsLabelSub = document.getElementById("fpsLabelSub");
     const stateButtonsEl = document.getElementById("stateButtons");
     const characterButtonsEl = document.getElementById("characterButtons");
     const characterSelectEl = document.getElementById("characterSelect");
@@ -905,10 +953,12 @@
         engine.setDestructionController(destruction);
         rig.setDestructionController(destruction);
       } else {
-        const secDestructionEl = document.getElementById("secDestruction");
+        const navRowDestr = document.getElementById("navRowDestruction");
+        const pageDestr = document.getElementById("pageDestruction");
         const destructionBarHideEl = document.getElementById("destructionBar");
         const destructArmToastHideEl = document.getElementById("destructArmToast");
-        if (secDestructionEl) secDestructionEl.style.display = "none";
+        if (navRowDestr) navRowDestr.style.display = "none";
+        if (pageDestr) pageDestr.style.display = "none";
         if (destructionBarHideEl) destructionBarHideEl.style.display = "none";
         if (destructArmToastHideEl) destructArmToastHideEl.style.display = "none";
       }
@@ -921,43 +971,49 @@
         en: {
           secAudio: "Audio",
           lblAlertsOnly: "Alerts Only",
+          btnMoveResize: "Move / Resize Window",
+          navAppearance: "Character & View",
+          navRetreat: "Hide Settings",
+          navEffects: "Effects & Performance",
+          navSystem: "Agent & System",
+          navInfo: "Controls & Info",
+          btnBack: "Back",
           secCamera: "Camera",
           btnReset: "Reset",
-          btnPanView: "Pan View",
-          btnMoveResize: "Move / Resize Window",
           secCharacter: "Character",
           secVariant: "Character Skin",
+          secVisualTune: "Visual Tuning",
+          secFrameRate: "Frame Rate",
           secState: "Agent State",
+          secSystemGroup: "Integration & OS",
           subHintState: "Preview states (keys 1-9)",
           tipAgentAgy: "Antigravity (auto-switches on activity)",
           tipAgentCodex: "Codex (auto-switches on activity)",
-          btnBlink: "Blink",
-          secDisplayPerf: "Backdrop & Performance",
-          bgTransparent: "Transparent",
-          bgStudio: "Studio",
-          bgChecker: "Checker",
           fps30: "30 Eco",
           fps60: "60 fps",
           fps120: "120 Auto",
           tipFps30: "Cap frame rate at 30 fps to save GPU/battery",
           tipFps60: "Smooth 60 fps cap with idle power saving",
           tipFps120: "Runs at 60 fps normally and boosts to 120 fps during interaction or big motion",
-          secReactivity: "Screen & Audio",
           ambientRim: "Screen Rim Light",
           slRimIntensity: "Rim Light Intensity",
           audioReactive: "Audio Reactive",
           slAudioSens: "Audio Sensitivity",
-          secSystem: "System & Integration",
           agyHook: "Antigravity Global Hook",
           codexHook: "Codex Global Hook",
           allDesktops: "Show on All Desktops",
           autostart: "Start with Windows",
           autoFullscreen: "Auto-Hide on Fullscreen",
-          lblRetreatStyle: "Retreat Style",
-          retreatStyleHide: "Hide",
-          retreatStylePeek: "Peek",
-          slPeekAmount: "Peek Visibility",
-          retreatPeekAlerts: "Peek on Priority Alerts",
+          lblRetreatStyleAuto: "Auto-Hide Style",
+          lblRetreatStyleManual: "Manual-Hide Style",
+          retreatStyleHide: "Full Hide",
+          retreatStylePeek: "Partial Hide",
+          retreatSumHideShort: "Full",
+          retreatSumPeekShort: "Partial",
+          slPeekAmount: "Partial-Hide Visibility",
+          btnPreviewPeek: "Preview",
+          tipPreviewPeek: "Preview partial-hide posture (click companion to hop back)",
+          retreatPeekAlerts: "Show on Priority Alerts",
           retreatHotkey: "Hide/Show Hotkey (Ctrl+Alt+H)",
           tipAgyHook: "Install or remove Antigravity global hook (~/.gemini/config/hooks.json). Passive log tracking works even when off.",
           tipCodexHook: "Install or remove non-blocking Codex global hook (~/.codex/hooks.json). Passive rollout tracking works even when off.",
@@ -965,8 +1021,8 @@
           tipAutostart: "Launch Agent Companion automatically when signing in to Windows",
           tipAutoFullscreen: "Automatically hide to the monitor edge when a fullscreen video or app occupies this monitor",
           tipRetreatStyleHide: "Hide off-screen with 0% GPU dormancy and edge status bar",
-          tipRetreatStylePeek: "Stay partially peeking from the monitor edge instead of hiding completely",
-          tipRetreatPeekAlerts: "Briefly peek out from the edge on Waiting, Done, or Error states (routine updates stay at 0% GPU)",
+          tipRetreatStylePeek: "Stay partially visible at the monitor edge instead of hiding completely",
+          tipRetreatPeekAlerts: "Briefly show from the edge on Waiting, Done, or Error alerts (routine updates stay at 0% GPU)",
           tipRetreatHotkey: "Register global shortcut Ctrl+Alt+H to hide or restore the companion from any window",
           tipRetreatToggle: "Hide companion to screen edge",
           tipEdgeRetreatBar: "Click to restore companion",
@@ -983,17 +1039,11 @@
           msgAutostartErr: (e) => `Autostart update failed: ${e}`,
           msgAutoFullscreenOn: "Auto-hide on fullscreen enabled.",
           msgAutoFullscreenOff: "Auto-hide on fullscreen disabled.",
-          msgPeekAlertsOn: "Edge peek on priority alerts enabled.",
-          msgPeekAlertsOff: "Edge peek disabled (edge status bar only).",
+          msgPeekAlertsOn: "Edge alert display enabled.",
+          msgPeekAlertsOff: "Edge alert display disabled (status bar only).",
           msgRetreatHotkeyOn: "Global shortcut Ctrl+Alt+H registered.",
           msgRetreatHotkeyOff: "Global shortcut Ctrl+Alt+H unregistered.",
           msgRetreatHotkeyErr: (e) => `Could not register Ctrl+Alt+H: ${e}`,
-          secTests: "Companion Tests",
-          btnBubble: "Bubble",
-          btnPeek: "Peek",
-          tipTestPeek: "Toggle edge peek preview (click peeking character to test hop-out landing)",
-          btnHeat1: "Heat T1",
-          btnHeat2: "Heat T2",
           secDestruction: "Destruction Mode",
           lblDestructionMode: "Enable Destruction",
           destructionOff: "Off",
@@ -1013,7 +1063,6 @@
           toolShortFlamethrower: "Flamer",
           toolShortStickyBomb: "Sticky Bomb",
           badgeDrag: "Drag",
-          subOptions: "Options",
           lblOuterArmor: "Outer Armor",
           lblInnerArmor: "Inner Armor",
           toolHammer: "Impact Hammer",
@@ -1048,15 +1097,6 @@
             core_offline: "Power core offline — total system shutdown.",
             repaired: "Hull integrity restored.",
           },
-          secManualRig: "Manual Pose & Shader",
-          subHintRig: "Fine-tune pose & suit shader",
-          btnAutoReset: "Auto Reset",
-          slGazeX: "Gaze X",
-          slGazeY: "Gaze Y",
-          slBlink: "Blink",
-          slJaw: "Jaw Open",
-          slBrow: "Brow Angle",
-          slTilt: "Head Tilt",
           slPhys: "Physics Strength",
           slGlow: "Eye Glow",
           slSuitSmooth: "Suit Smoothness",
@@ -1086,10 +1126,6 @@
           waitingDefault: "Ready to proceed? Waiting for your confirmation!",
           skinMissing: "Could not load the selected skin assets.",
           skinsFound: (n) => `${n} skin(s) detected`,
-          testBubbles: (name) => [
-            `Hi! I'm ${name}, your interactive desktop companion.`,
-            "Try poking or petting me, or press H to open controls!",
-          ],
           states: {
             idle: "Idle",
             drowsy: "Drowsy",
@@ -1110,52 +1146,58 @@
         ko: {
           secAudio: "효과음 (SFX)",
           lblAlertsOnly: "알림음만 재생",
+          btnMoveResize: "창 이동 / 크기",
+          navAppearance: "캐릭터 · 화면",
+          navRetreat: "숨기기 설정",
+          navEffects: "효과 · 성능",
+          navSystem: "에이전트 · 시스템",
+          navInfo: "조작법 · 정보",
+          btnBack: "뒤로",
           secCamera: "카메라 구도",
           btnReset: "초기화",
-          btnPanView: "시점 이동",
-          btnMoveResize: "창 이동/크기",
           secCharacter: "캐릭터",
           secVariant: "캐릭터 스킨",
+          secVisualTune: "세부 외형",
+          secFrameRate: "프레임 속도",
           secState: "에이전트 상태",
+          secSystemGroup: "연동 및 시스템",
           subHintState: "상태 미리보기 (숫자 1-9)",
           tipAgentAgy: "Antigravity (작업 시작 시 자동 전환)",
           tipAgentCodex: "Codex (작업 시작 시 자동 전환)",
-          btnBlink: "눈 깜빡임",
-          secDisplayPerf: "배경 및 성능",
-          bgTransparent: "투명 배경",
-          bgStudio: "스튜디오",
-          bgChecker: "체커보드",
           fps30: "30 절전",
           fps60: "60 fps",
           fps120: "120 자동",
           tipFps30: "GPU/배터리 절약을 위해 최대 30 fps로 제한",
           tipFps60: "기본 60 fps 제한 + 유휴 시 자동 절전",
           tipFps120: "평소 60 fps로 유지하고 상호작용·큰 움직임 시에만 120 fps로 가변 부스트",
-          secReactivity: "화면 · 사운드 연동",
           ambientRim: "화면 빛 반사",
           slRimIntensity: "빛 반사 강도",
           audioReactive: "사운드 연동",
           slAudioSens: "사운드 민감도",
-          secSystem: "시스템 · 연동",
           agyHook: "Antigravity 전역 훅",
           codexHook: "Codex 전역 훅",
           allDesktops: "모든 가상 데스크톱에 표시",
           autostart: "Windows 시작 시 자동 실행",
           autoFullscreen: "전체화면 시 자동 숨김",
-          lblRetreatStyle: "숨기기 방식",
+          lblRetreatStyleAuto: "자동 숨김 방식",
+          lblRetreatStyleManual: "수동 숨김 방식",
           retreatStyleHide: "완전 숨김",
-          retreatStylePeek: "빼꼼 유지",
-          slPeekAmount: "빼꼼 노출량",
-          retreatPeekAlerts: "중요 알림 시 빼꼼",
+          retreatStylePeek: "부분 숨김",
+          retreatSumHideShort: "완전",
+          retreatSumPeekShort: "부분",
+          slPeekAmount: "부분 숨김 시 노출",
+          btnPreviewPeek: "미리보기",
+          tipPreviewPeek: "부분 숨김 자세 미리보기 (캐릭터 클릭 시 복귀)",
+          retreatPeekAlerts: "중요 알림 시 표시",
           retreatHotkey: "숨기기 단축키 (Ctrl+Alt+H)",
           tipAgyHook: "Antigravity 전역 훅(~/.gemini/config/hooks.json)을 설치하거나 제거합니다. 꺼두어도 로그 감시로 기본 연동됩니다.",
           tipCodexHook: "Codex 전역 훅(~/.codex/hooks.json)을 설치하거나 제거합니다. 꺼두어도 세션 감시로 기본 연동됩니다.",
           tipAllDesktops: "모든 Windows 가상 데스크톱에 컴패니언을 계속 표시합니다.",
           tipAutostart: "Windows 로그인 시 Agent Companion을 자동으로 실행합니다.",
           tipAutoFullscreen: "이 모니터에서 영상·앱이 전체화면이 되면 화면 테두리로 자동 숨김합니다.",
-          tipRetreatStyleHide: "화면 밖으로 숨기고 GPU 0% 절전 + 가장자리 상태 바만 유지합니다.",
-          tipRetreatStylePeek: "완전히 숨기지 않고 설정한 노출량만큼 화면 테두리에서 빼꼼 상태를 유지합니다.",
-          tipRetreatPeekAlerts: "확인 대기·완료·오류 알림 시 숨은 테두리에서 잠깐 빼꼼합니다 (일반 진행은 GPU 0% 유지).",
+          tipRetreatStyleHide: "화면 밖으로 완전히 숨기고 GPU 0% 절전 + 가장자리 상태 바만 유지합니다.",
+          tipRetreatStylePeek: "완전히 숨기지 않고 설정한 노출량만큼 화면 테두리에 일부를 남깁니다.",
+          tipRetreatPeekAlerts: "확인 대기·완료·오류 알림 시 숨은 테두리에서 잠깐 표시합니다 (일반 진행은 GPU 0% 유지).",
           tipRetreatHotkey: "어느 앱에서든 Ctrl+Alt+H로 컴패니언을 숨기거나 복귀할 수 있도록 전역 단축키를 등록합니다.",
           tipRetreatToggle: "화면 테두리로 숨기기",
           tipEdgeRetreatBar: "클릭하여 컴패니언 복귀",
@@ -1172,17 +1214,11 @@
           msgAutostartErr: (e) => `자동 실행 설정 실패: ${e}`,
           msgAutoFullscreenOn: "전체화면 자동 숨김을 켰습니다.",
           msgAutoFullscreenOff: "전체화면 자동 숨김을 껐습니다.",
-          msgPeekAlertsOn: "중요 알림 시 빼꼼 표시를 켰습니다.",
-          msgPeekAlertsOff: "빼꼼 표시를 껐습니다 (상태 바만 유지).",
+          msgPeekAlertsOn: "중요 알림 시 표시를 켰습니다.",
+          msgPeekAlertsOff: "중요 알림 시 표시를 껐습니다 (상태 바만 유지).",
           msgRetreatHotkeyOn: "전역 단축키 Ctrl+Alt+H를 등록했습니다.",
           msgRetreatHotkeyOff: "전역 단축키 Ctrl+Alt+H를 해제했습니다.",
           msgRetreatHotkeyErr: (e) => `Ctrl+Alt+H 단축키 등록 실패: ${e}`,
-          secTests: "테스트 기능",
-          btnBubble: "말풍선",
-          btnPeek: "빼꼼",
-          tipTestPeek: "테두리 빼꼼 미리보기 (빼꼼 캐릭터 클릭 시 점프 착지 테스트)",
-          btnHeat1: "과열 1단계",
-          btnHeat2: "과열 2단계",
           secDestruction: "파괴 모드",
           lblDestructionMode: "파괴 모드 켜기",
           destructionOff: "꺼짐",
@@ -1202,7 +1238,6 @@
           toolShortFlamethrower: "화염방사",
           toolShortStickyBomb: "점착폭탄",
           badgeDrag: "드래그",
-          subOptions: "옵션",
           lblOuterArmor: "외부 장갑",
           lblInnerArmor: "내부 장갑",
           toolHammer: "충격 해머",
@@ -1237,15 +1272,6 @@
             core_offline: "동력 코어 정지 — 전체 시스템 차단.",
             repaired: "외장 및 구동계 수리 완료.",
           },
-          secManualRig: "포즈 · 질감 수동 조정",
-          subHintRig: "표정 · 포즈 · 슈트 질감 미세 조정",
-          btnAutoReset: "자동 복원",
-          slGazeX: "시선 X",
-          slGazeY: "시선 Y",
-          slBlink: "눈꺼풀",
-          slJaw: "입 벌림",
-          slBrow: "눈썹 각도",
-          slTilt: "고개 기울기",
           slPhys: "물리 강도",
           slGlow: "눈 발광",
           slSuitSmooth: "슈트 매끈함",
@@ -1275,10 +1301,6 @@
           waitingDefault: "이대로 진행할까요? 확인을 기다리고 있어요!",
           skinMissing: "선택한 스킨 에셋을 불러올 수 없습니다.",
           skinsFound: (n) => `스킨 ${n}개 감지됨`,
-          testBubbles: (name) => [
-            `안녕하세요! ${name} 데스크톱 컴패니언입니다.`,
-            "클릭하거나 쓰다듬어 보시고, H 키로 설정을 열어보세요!",
-          ],
           states: {
             idle: "대기",
             drowsy: "졸림",
@@ -1339,23 +1361,27 @@
       });
       applyTheme(currentTheme, false);
 
-      function updatePanelScrollAffordance() {
-        if (!panelScrollWrapEl || !panelScrollEl) return;
-        if (document.body.classList.contains("hud-hidden")) return;
-        const hasMoreAbove = panelScrollEl.scrollTop > 2;
-        const hasMoreBelow =
-          panelScrollEl.scrollHeight - panelScrollEl.scrollTop - panelScrollEl.clientHeight > 4;
-        panelScrollWrapEl.classList.toggle("has-overflow-top", hasMoreAbove);
-        panelScrollWrapEl.classList.toggle("has-overflow-bottom", hasMoreBelow);
+      function syncScrollAffordancePair(wrapEl, scrollEl) {
+        if (!wrapEl || !scrollEl) return;
+        const hasMoreAbove = scrollEl.scrollTop > 2;
+        const hasMoreBelow = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight > 4;
+        wrapEl.classList.toggle("has-overflow-top", hasMoreAbove);
+        wrapEl.classList.toggle("has-overflow-bottom", hasMoreBelow);
       }
-      panelScrollEl?.addEventListener("scroll", updatePanelScrollAffordance, { passive: true });
+
+      function updatePanelScrollAffordance() {
+        if (document.body.classList.contains("hud-hidden")) return;
+        syncScrollAffordancePair(rootScrollWrapEl, rootScrollEl);
+        syncScrollAffordancePair(subScrollWrapEl, subScrollEl);
+      }
+      rootScrollEl?.addEventListener("scroll", () => syncScrollAffordancePair(rootScrollWrapEl, rootScrollEl), { passive: true });
+      subScrollEl?.addEventListener("scroll", () => syncScrollAffordancePair(subScrollWrapEl, subScrollEl), { passive: true });
 
       let bridgeConnected = false;
       let currentStatusDetail = "";
       let currentFpsDisplay = "-- fps";
       let invalidateUiRects = () => {};
       let syncClickThroughOnMoveToggle = () => {};
-      let resetManualPoseSlidersUi = () => {};
       let retreatDormant = false;
       let updateEdgeRetreatBarUi = () => {};
       let handleRetreatStateUpdate = () => {};
@@ -1363,6 +1389,11 @@
       let isRetreatHiddenStage = () => false;
       let isRetreatPeekStage = () => false;
       let getRetreatStage = () => "visible";
+      let syncRetreatSummaryUi = () => {};
+      let syncPeekPreviewBtnUi = () => {};
+      let activeNavPage = null;
+      let openNavPage = () => {};
+      let closeNavPage = () => {};
       let lastLiveBubbleSummary = "";
 
       function bumpRenderActivity(boost = false) {
@@ -1687,11 +1718,18 @@
         if (suitSmoothGroupEl) suitSmoothGroupEl.style.display = showSuit ? "" : "none";
         if (suitPatternGroupEl) suitPatternGroupEl.style.display = showSuit ? "" : "none";
         const showDestruction = DESTRUCTION_FEATURE_ENABLED && Boolean(destruction.isSupported?.());
-        const secDestr = document.getElementById("secDestruction");
+        const navRowDestr = document.getElementById("navRowDestruction");
+        const pageDestr = document.getElementById("pageDestruction");
         const barDestr = document.getElementById("destructionBar");
-        if (secDestr) secDestr.style.display = showDestruction ? "" : "none";
+        if (navRowDestr) navRowDestr.style.display = showDestruction ? "" : "none";
+        if (pageDestr) pageDestr.style.display = showDestruction ? "" : "none";
+        if (!showDestruction && activeNavPage === "destruction") closeNavPage();
         if (barDestr && !showDestruction) barDestr.style.display = "none";
         else if (barDestr) barDestr.style.display = "";
+        if (navSumAppearanceEl) {
+          const curEntry = characterList.find((c) => c.id === currentCharId);
+          navSumAppearanceEl.textContent = curEntry?.label || formatDisplayName(currentCharId);
+        }
         if (showDestruction && localStorage.getItem("mechaShark.destructionEnabled") === "1" && !destruction.enabled) {
           destruction.setEnabled(true);
         }
@@ -1830,7 +1868,6 @@
           rig.overrides.eyeGlow = prevOverrides.eyeGlow;
           rig.cumulativeWorkSec = prevWorkSec;
           rig.idleElapsed = prevIdleSec;
-          resetManualPoseSlidersUi();
           const restoredState = prevState === "drowsy" || prevState === "sleeping" ? "idle" : prevState;
           rig.setState(manifest.states[restoredState] ? restoredState : "idle", { forceEffects: false });
 
@@ -2200,7 +2237,8 @@
           ["swRetreatHotkey", "tipRetreatHotkey"],
           ["retreatToggle", "tipRetreatToggle"],
           ["edgeRetreatBar", "tipEdgeRetreatBar"],
-          ["btnTestPeek", "tipTestPeek"],
+          ["btnPreviewPeek", "tipPreviewPeek"],
+          ["btnNavBack", "btnBack"],
         ];
         for (const [id, key] of tipMap) {
           const el = document.getElementById(id);
@@ -2210,10 +2248,24 @@
           const tipKey = b.dataset.fps === "30" ? "tipFps30" : b.dataset.fps === "120" ? "tipFps120" : "tipFps60";
           if (dict[tipKey]) b.title = dict[tipKey];
         });
-        document.querySelectorAll("[data-retreat-style]").forEach((b) => {
-          const tipKey = b.dataset.retreatStyle === "peek" ? "tipRetreatStylePeek" : "tipRetreatStyleHide";
+        document.querySelectorAll("[data-retreat-auto], [data-retreat-manual]").forEach((b) => {
+          const val = b.dataset.retreatAuto || b.dataset.retreatManual;
+          const tipKey = val === "peek" ? "tipRetreatStylePeek" : "tipRetreatStyleHide";
           if (dict[tipKey]) b.title = dict[tipKey];
         });
+        if (activeNavPage && navSubTitleEl) {
+          const titleKeyMap = {
+            appearance: "navAppearance",
+            destruction: "secDestruction",
+            retreat: "navRetreat",
+            effects: "navEffects",
+            system: "navSystem",
+            info: "navInfo",
+          };
+          const tk = titleKeyMap[activeNavPage];
+          if (tk && dict[tk]) navSubTitleEl.textContent = dict[tk];
+        }
+        syncRetreatSummaryUi();
         for (const [k, btn] of stateBtnMap) {
           const lbl = btn.querySelector(".tile-label");
           if (lbl && dict.states[k]) lbl.textContent = dict.states[k];
@@ -2298,6 +2350,8 @@
         btnCheckUpdate.disabled = updateState.status === "checking";
         if (iconUpdateCheck) iconUpdateCheck.style.display = isAvail ? "none" : "block";
         if (iconUpdateAvail) iconUpdateAvail.style.display = isAvail ? "block" : "none";
+        if (navUpdateDotEl) navUpdateDotEl.classList.toggle("visible", isAvail);
+        if (navInfoVerEl) navInfoVerEl.textContent = isAvail ? updateState.latestVersion : `v${updateState.currentVersion}`;
 
         if (isAvail) {
           lblCheckUpdate.textContent = dict.btnUpdateFound;
@@ -2398,21 +2452,13 @@
       syncUpdateUi = renderUpdateUi;
       renderUpdateUi();
 
-      let syncCompanionTestUi = () => {};
-      let bubbleTestReturnTimer = null;
-
       function applyState(key, detail = "", bubble = "", forceEffects = false, bubbles = null) {
         if (!manifest.states[key]) return;
-        if (bubbleTestReturnTimer) {
-          clearTimeout(bubbleTestReturnTimer);
-          bubbleTestReturnTimer = null;
-        }
         const changed = rig.stateName !== key || forceEffects;
         const hiddenNow = isRetreatHiddenStage();
         if (!hiddenNow) bumpRenderActivity(changed);
         rig.setState(key, { forceEffects });
         syncStateBadgeUi(key, detail);
-        syncCompanionTestUi();
         const col = STATUS_COLORS[key] || "var(--accent-active)";
 
         const bubbleList =
@@ -2555,21 +2601,12 @@
         } catch (_) {}
       }
 
-      let panViewMode = false;
-      const btnPanView = document.getElementById("btnPanView");
       const btnResetView = document.getElementById("btnResetView");
       const btnUnlockMove = document.getElementById("btnUnlockMove");
-      if (!isTauri) {
+      if (!isTauri && btnUnlockMove) {
         btnUnlockMove.style.display = "none";
       }
-
-      function setPanViewMode(on) {
-        panViewMode = !!on;
-        document.body.classList.toggle("pan-view-mode", panViewMode);
-        btnPanView.setAttribute("aria-checked", panViewMode ? "true" : "false");
-      }
-      btnPanView.addEventListener("click", () => setPanViewMode(!panViewMode));
-      btnResetView.addEventListener("click", () => {
+      btnResetView?.addEventListener("click", () => {
         applyCamera(currentCamPreset || (isTauri ? "upper" : "full"));
       });
 
@@ -2578,20 +2615,8 @@
         document.body.classList.remove("transparent-mode", "checker-mode");
         if (mode === "transparent") document.body.classList.add("transparent-mode");
         if (mode === "checker") document.body.classList.add("checker-mode");
-        document.querySelectorAll("[data-bg]").forEach((b) => {
-          b.classList.toggle("active", b.dataset.bg === mode);
-        });
       }
 
-      document.querySelectorAll("[data-bg]").forEach((btn) => {
-        btn.addEventListener("click", () => applyBackdrop(btn.dataset.bg));
-      });
-
-      document.getElementById("btnBlink").addEventListener("click", () => {
-        bumpRenderActivity(true);
-        rig.wakeFromSleep({ startle: false, playSfx: false });
-        rig.triggerBlink();
-      });
       function syncHudViewportLayout() {
         const hudVisible = !document.body.classList.contains("hud-hidden");
         const useBottomSheet = hudVisible && window.innerWidth <= 680;
@@ -2611,6 +2636,55 @@
       let refreshSystemToggles = () => {};
       let syncIntegrityPolling = () => {};
 
+      const NAV_TITLE_KEYS = {
+        appearance: "navAppearance",
+        destruction: "secDestruction",
+        retreat: "navRetreat",
+        effects: "navEffects",
+        system: "navSystem",
+        info: "navInfo",
+      };
+      const navPageEls = Array.from(document.querySelectorAll(".nav-page"));
+
+      openNavPage = (pageId) => {
+        const target = navPageEls.find((p) => p.dataset.page === pageId);
+        if (!target || target.style.display === "none") return;
+        activeNavPage = pageId;
+        for (const p of navPageEls) p.classList.toggle("active", p === target);
+        if (navSubTitleEl) {
+          const tk = NAV_TITLE_KEYS[pageId];
+          navSubTitleEl.textContent = (tk && tr()[tk]) || pageId;
+        }
+        if (subScrollEl) subScrollEl.scrollTop = 0;
+        controlPanelRootEl?.classList.add("in-subpage");
+        if (navRootLayerEl) navRootLayerEl.inert = true;
+        if (navSubLayerEl) navSubLayerEl.inert = false;
+        if (pageId === "retreat" || pageId === "system") refreshSystemToggles();
+        syncIntegrityPolling();
+        requestAnimationFrame(updatePanelScrollAffordance);
+      };
+
+      closeNavPage = () => {
+        if (!activeNavPage) return;
+        activeNavPage = null;
+        controlPanelRootEl?.classList.remove("in-subpage");
+        if (navRootLayerEl) navRootLayerEl.inert = false;
+        if (navSubLayerEl) navSubLayerEl.inert = true;
+        syncIntegrityPolling();
+        requestAnimationFrame(updatePanelScrollAffordance);
+      };
+
+      document.querySelectorAll("[data-nav]").forEach((row) => {
+        row.addEventListener("click", () => {
+          if (row.dataset.nav) openNavPage(row.dataset.nav);
+        });
+      });
+      btnNavBackEl?.addEventListener("click", () => closeNavPage());
+
+      document.getElementById("secVisualTune")?.addEventListener("toggle", () => {
+        requestAnimationFrame(updatePanelScrollAffordance);
+      });
+
       function toggleHudVisibility() {
         if (getRetreatStage() !== "visible") {
           restoreFromRetreat("hud_open");
@@ -2618,13 +2692,17 @@
         bumpRenderActivity(true);
         const hidden = document.body.classList.toggle("hud-hidden");
         if (controlPanelRootEl) controlPanelRootEl.inert = hidden;
+        if (hidden) {
+          closeNavPage();
+        }
         invalidateUiRects();
         syncHudViewportLayout();
         syncIntegrityPolling();
         if (!hidden) {
-          fpsLabel.textContent = currentFpsDisplay;
+          if (fpsLabel) fpsLabel.textContent = currentFpsDisplay;
+          if (fpsLabelSub) fpsLabelSub.textContent = currentFpsDisplay;
           refreshStateStatusTooltip();
-          syncCompanionTestUi();
+          syncPeekPreviewBtnUi();
           refreshSystemToggles();
           requestAnimationFrame(updatePanelScrollAffordance);
         }
@@ -2635,23 +2713,11 @@
         controlPanelRootEl.addEventListener("input", () => bumpRenderActivity(true), { passive: true });
       }
 
-      // Keep expanded accordion content visible inside scrollable HUD on small windows
-      document.querySelectorAll("details.acc-item").forEach((det) => {
-        det.addEventListener("toggle", () => {
-          if (det.id === "secDestruction") syncIntegrityPolling();
-          requestAnimationFrame(() => {
-            if (det.open) {
-              det.scrollIntoView({ block: "nearest", behavior: "smooth" });
-            }
-            updatePanelScrollAffordance();
-          });
-        });
-      });
-
-      // Manual override sliders
+      // Compact visual tuning sliders (Physics Strength, Eye Glow, Suit Finish)
       const bindOverride = (slId, valId, prop, fmt = (v) => v.toFixed(2)) => {
         const sl = document.getElementById(slId);
         const lb = document.getElementById(valId);
+        if (!sl || !lb) return;
         paintSliderTrack(sl);
         sl.addEventListener("input", () => {
           const v = parseFloat(sl.value);
@@ -2662,12 +2728,6 @@
         });
       };
 
-      bindOverride("slGazeX", "valGazeX", "gazeX");
-      bindOverride("slGazeY", "valGazeY", "gazeY");
-      bindOverride("slBlink", "valBlink", "blink");
-      bindOverride("slJaw", "valJaw", "jaw");
-      bindOverride("slBrow", "valBrow", "brow");
-      bindOverride("slTilt", "valTilt", "headTilt", (v) => `${(v * 57.3).toFixed(1)}°`);
       bindOverride("slPhys", "valPhys", "physicsStrength");
       bindOverride("slGlow", "valGlow", "eyeGlow");
 
@@ -2683,12 +2743,16 @@
         const pt = Math.max(0, Math.min(1, Number(patternVal)));
         engine.suitSmooth = Number.isNaN(sm) ? DEFAULT_SUIT_SMOOTH : sm;
         engine.suitPattern = Number.isNaN(pt) ? DEFAULT_SUIT_PATTERN : pt;
-        slSuitSmooth.value = engine.suitSmooth;
-        valSuitSmooth.textContent = `${Math.round(engine.suitSmooth * 100)}%`;
-        paintSliderTrack(slSuitSmooth);
-        slSuitPattern.value = engine.suitPattern;
-        valSuitPattern.textContent = `${Math.round(engine.suitPattern * 100)}%`;
-        paintSliderTrack(slSuitPattern);
+        if (slSuitSmooth) {
+          slSuitSmooth.value = engine.suitSmooth;
+          paintSliderTrack(slSuitSmooth);
+        }
+        if (valSuitSmooth) valSuitSmooth.textContent = `${Math.round(engine.suitSmooth * 100)}%`;
+        if (slSuitPattern) {
+          slSuitPattern.value = engine.suitPattern;
+          paintSliderTrack(slSuitPattern);
+        }
+        if (valSuitPattern) valSuitPattern.textContent = `${Math.round(engine.suitPattern * 100)}%`;
         if (persist) {
           try {
             localStorage.setItem("mechaShark.suitSmooth", String(engine.suitSmooth));
@@ -2709,51 +2773,28 @@
         applySuitFinish(initSm, initPt, false);
       }
 
-      slSuitSmooth.addEventListener("input", () => {
+      slSuitSmooth?.addEventListener("input", () => {
         applySuitFinish(parseFloat(slSuitSmooth.value), engine.suitPattern, true);
       });
-      slSuitPattern.addEventListener("input", () => {
+      slSuitPattern?.addEventListener("input", () => {
         applySuitFinish(engine.suitSmooth, parseFloat(slSuitPattern.value), true);
       });
 
-      resetManualPoseSlidersUi = () => {
-        for (const [slId, valId, defVal, label] of [
-          ["slGazeX", "valGazeX", 0, "auto"],
-          ["slGazeY", "valGazeY", 0, "auto"],
-          ["slBlink", "valBlink", 0, "auto"],
-          ["slJaw", "valJaw", 0, "auto"],
-          ["slBrow", "valBrow", 0, "auto"],
-          ["slTilt", "valTilt", 0, "auto"],
-        ]) {
-          const sl = document.getElementById(slId);
-          if (sl) {
-            sl.value = defVal;
-            paintSliderTrack(sl);
-          }
-          const lb = document.getElementById(valId);
-          if (lb) lb.textContent = label;
-        }
-      };
-
-      document.getElementById("btnAutoReset").addEventListener("click", () => {
-        rig.overrides.gazeX = null;
-        rig.overrides.gazeY = null;
-        rig.overrides.blink = null;
-        rig.overrides.jaw = null;
-        rig.overrides.brow = null;
-        rig.overrides.headTilt = null;
+      document.getElementById("btnVisualReset")?.addEventListener("click", () => {
         rig.overrides.physicsStrength = 1.0;
         rig.overrides.eyeGlow = 1.0;
         applySuitFinish(DEFAULT_SUIT_SMOOTH, DEFAULT_SUIT_PATTERN, true);
-        resetManualPoseSlidersUi();
         for (const [slId, valId, defVal, label] of [
           ["slPhys", "valPhys", 1, "1.00"],
           ["slGlow", "valGlow", 1, "1.00"],
         ]) {
           const sl = document.getElementById(slId);
-          sl.value = defVal;
-          paintSliderTrack(sl);
-          document.getElementById(valId).textContent = label;
+          const lb = document.getElementById(valId);
+          if (sl) {
+            sl.value = defVal;
+            paintSliderTrack(sl);
+          }
+          if (lb) lb.textContent = label;
         }
       });
 
@@ -2828,72 +2869,20 @@
         syncSfxUi();
       });
 
-      // Companion Tests
-      const btnTestHeat1 = document.getElementById("btnTestHeat1");
-      const btnTestHeat2 = document.getElementById("btnTestHeat2");
-      const btnTestBubble = document.getElementById("btnTestBubble");
-      const btnTestPeek = document.getElementById("btnTestPeek");
+      // Inline Partial-Hide Preview Button (inside Hide Settings)
+      const btnPreviewPeek = document.getElementById("btnPreviewPeek");
       let togglePeekTest = () => {};
 
-      syncCompanionTestUi = () => {
-        const isResting = rig.stateName === "drowsy" || rig.stateName === "sleeping";
-        btnTestHeat1.classList.toggle("active", !isResting && rig.overheatTier === 1);
-        btnTestHeat2.classList.toggle("active", !isResting && rig.overheatTier === 2);
-        btnTestPeek?.classList.toggle("active", isRetreatPeekStage());
+      syncPeekPreviewBtnUi = () => {
+        btnPreviewPeek?.classList.toggle("active", isRetreatPeekStage());
       };
 
-      btnTestPeek?.addEventListener("click", () => {
+      btnPreviewPeek?.addEventListener("click", () => {
         sfx.unlock();
         togglePeekTest();
       });
 
-      btnTestHeat1.addEventListener("click", () => {
-        const active = btnTestHeat1.classList.contains("active");
-        if (active) {
-          rig.simulateWorkTime(0);
-        } else {
-          if (rig.stateName !== "thinking" && rig.stateName !== "working") {
-            applyState("working");
-          }
-          rig.simulateWorkTime(620);
-        }
-        syncCompanionTestUi();
-      });
-
-      btnTestHeat2.addEventListener("click", () => {
-        const active = btnTestHeat2.classList.contains("active");
-        if (active) {
-          rig.simulateWorkTime(0);
-        } else {
-          if (rig.stateName !== "thinking" && rig.stateName !== "working") {
-            applyState("working");
-          }
-          rig.simulateWorkTime(1860);
-        }
-        syncCompanionTestUi();
-      });
-
-      btnTestBubble.addEventListener("click", () => {
-        sfx.unlock();
-        btnTestBubble.classList.add("active");
-        setTimeout(() => btnTestBubble.classList.remove("active"), 380);
-        if (bubbleTestReturnTimer) clearTimeout(bubbleTestReturnTimer);
-        const prevState = rig.stateName === "responding" ? "idle" : rig.stateName;
-        lastReplyBatchSig = "";
-        recentSentHeads.clear();
-        const charLabel = formatDisplayName(manifest.character || currentCharId);
-        const testLines = typeof tr().testBubbles === "function" ? tr().testBubbles(charLabel) : tr().testBubbles;
-        applyState("responding", "intro", "", true, testLines);
-        bubbleTestReturnTimer = setTimeout(() => {
-          bubbleTestReturnTimer = null;
-          if (rig.stateName === "responding") {
-            applyState(prevState);
-          }
-        }, 6800);
-      });
-
       // Destruction Mode Controls (default OFF; zero overhead when off)
-      const secDestructionEl = document.getElementById("secDestruction");
       const swDestructionMode = document.getElementById("swDestructionMode");
       const swAutoGuard = document.getElementById("swAutoGuard");
       const destructionStatusDot = document.getElementById("destructionStatusDot");
@@ -3152,7 +3141,7 @@
         const shouldPoll = Boolean(
           destruction.enabled &&
           !document.body.classList.contains("hud-hidden") &&
-          secDestructionEl?.open
+          activeNavPage === "destruction"
         );
         if (shouldPoll) {
           refreshIntegrityUi();
@@ -3299,7 +3288,8 @@
           updatePanelScrollAffordance();
         });
         ro.observe(canvas);
-        if (panelScrollEl) ro.observe(panelScrollEl);
+        if (rootScrollEl) ro.observe(rootScrollEl);
+        if (subScrollEl) ro.observe(subScrollEl);
       }
       let winSizeTimer = null;
       window.addEventListener("resize", () => {
@@ -3354,7 +3344,7 @@
         if (!pointerDown && e.target === canvas) {
           lastHoverX = e.clientX;
           lastHoverY = e.clientY;
-          if (destruction.enabled && !destruction.isHandTool?.() && !moveUnlocked && !panViewMode) {
+          if (destruction.enabled && !destruction.isHandTool?.() && !moveUnlocked) {
             const cPt = engine.screenToCanvas(e.clientX, e.clientY);
             destruction.updateThreatPointer(cPt.x, cPt.y, true);
             if (destruction.threat.visionActive) {
@@ -3455,7 +3445,7 @@
         sfx.unlock();
         bumpRenderActivity(true);
 
-        if (e.button === 2 || e.button === 1 || (e.button === 0 && (e.ctrlKey || panViewMode))) {
+        if (e.button === 2 || e.button === 1 || (e.button === 0 && e.ctrlKey)) {
           e.preventDefault();
           pointerDown = true;
           downX = lastX = e.clientX;
@@ -3536,14 +3526,15 @@
         { passive: false }
       );
 
-      // Keyboard shortcuts: H = HUD toggle, 1-9 = states, Esc = lock move/pan mode
+      // Keyboard shortcuts: H = HUD toggle, 1-9 = states, Esc = lock move or pop subpage
       window.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
           if (moveUnlocked) {
             setMoveUnlocked(false);
             if (isTauri) tauriInvoke("sync_move_unlocked", { unlocked: false }).catch(() => {});
+          } else if (!document.body.classList.contains("hud-hidden") && activeNavPage) {
+            closeNavPage();
           }
-          if (panViewMode) setPanViewMode(false);
           return;
         }
         const tag = e.target?.tagName;
@@ -3702,8 +3693,11 @@
         applyAudioReactive(nextOn, v, true, nextOn !== rig.audioReactiveEnabled);
       });
 
-      // System & Integration toggles (Tauri-only; hidden in browser fallback mode)
-      const secSystemEl = document.getElementById("secSystem");
+      // System, Integration & Retreat toggles
+      const sysTauriCardEl = document.getElementById("sysTauriCard");
+      const retreatAutoCardEl = document.getElementById("retreatAutoCard");
+      const retreatHotkeyCardEl = document.getElementById("retreatHotkeyCard");
+      const retreatAutoStyleGroupEl = document.getElementById("retreatAutoStyleGroup");
       const swAgyHook = document.getElementById("swAgyHook");
       const swCodexHook = document.getElementById("swCodexHook");
       const swAllDesktops = document.getElementById("swAllDesktops");
@@ -3711,19 +3705,31 @@
       const swAutoFullscreen = document.getElementById("swAutoFullscreen");
       const swRetreatPeekAlerts = document.getElementById("swRetreatPeekAlerts");
       const swRetreatHotkey = document.getElementById("swRetreatHotkey");
-      const retreatStyleBtns = Array.from(document.querySelectorAll("[data-retreat-style]"));
+      const retreatAutoStyleBtns = Array.from(document.querySelectorAll("[data-retreat-auto]"));
+      const retreatManualStyleBtns = Array.from(document.querySelectorAll("[data-retreat-manual]"));
       const slRetreatPeekAmount = document.getElementById("slRetreatPeekAmount");
       const valRetreatPeekAmount = document.getElementById("valRetreatPeekAmount");
 
-      let initRetreatStyle = bootSettings?.retreatStyle === "peek" ? "peek" : "hide";
+      const legacyBootStyle = bootSettings?.retreatStyle === "peek" ? "peek" : "hide";
+      let initRetreatStyleAuto =
+        bootSettings?.retreatStyleAuto === "peek" || bootSettings?.retreatStyleAuto === "hide"
+          ? bootSettings.retreatStyleAuto
+          : legacyBootStyle;
+      let initRetreatStyleManual =
+        bootSettings?.retreatStyleManual === "peek" || bootSettings?.retreatStyleManual === "hide"
+          ? bootSettings.retreatStyleManual
+          : legacyBootStyle;
       let initRetreatPeekAmt =
         typeof bootSettings?.retreatPeekAmount === "number" && Number.isFinite(bootSettings.retreatPeekAmount)
           ? Math.max(0.15, Math.min(0.65, bootSettings.retreatPeekAmount))
           : 0.35;
       if (!isTauri) {
         try {
-          const savedStyle = localStorage.getItem("mechaShark.retreatStyle");
-          if (savedStyle === "peek" || savedStyle === "hide") initRetreatStyle = savedStyle;
+          const savedLegacy = localStorage.getItem("mechaShark.retreatStyle");
+          const savedAuto = localStorage.getItem("mechaShark.retreatStyleAuto") || savedLegacy;
+          const savedManual = localStorage.getItem("mechaShark.retreatStyleManual") || savedLegacy;
+          if (savedAuto === "peek" || savedAuto === "hide") initRetreatStyleAuto = savedAuto;
+          if (savedManual === "peek" || savedManual === "hide") initRetreatStyleManual = savedManual;
           const savedAmt = parseFloat(localStorage.getItem("mechaShark.retreatPeekAmount"));
           if (!Number.isNaN(savedAmt)) initRetreatPeekAmt = Math.max(0.15, Math.min(0.65, savedAmt));
         } catch (_) {}
@@ -3735,7 +3741,8 @@
         agyHook: false,
         codexHook: false,
         autoHideFullscreen: bootSettings?.autoHideFullscreen !== false,
-        retreatStyle: initRetreatStyle,
+        retreatStyleAuto: initRetreatStyleAuto,
+        retreatStyleManual: initRetreatStyleManual,
         retreatPeekAmount: initRetreatPeekAmt,
         retreatPeekAlerts: bootSettings?.retreatPeekAlerts !== false,
         retreatHotkey: Boolean(bootSettings?.retreatHotkey),
@@ -3750,19 +3757,44 @@
         retreatHotkey: false,
       };
 
+      syncRetreatSummaryUi = () => {
+        if (!navSumRetreatEl) return;
+        const dict = tr();
+        const a = systemState.retreatStyleAuto;
+        const m = systemState.retreatStyleManual;
+        if (!isTauri || !systemState.autoHideFullscreen || a === m) {
+          navSumRetreatEl.textContent = m === "peek" ? dict.retreatStylePeek : dict.retreatStyleHide;
+        } else {
+          const aLbl = a === "peek" ? dict.retreatSumPeekShort : dict.retreatSumHideShort;
+          const mLbl = m === "peek" ? dict.retreatSumPeekShort : dict.retreatSumHideShort;
+          navSumRetreatEl.textContent = `${aLbl} / ${mLbl}`;
+        }
+      };
+
       function syncSystemToggleUi() {
         if (swAgyHook) swAgyHook.setAttribute("aria-checked", systemState.agyHook ? "true" : "false");
         if (swCodexHook) swCodexHook.setAttribute("aria-checked", systemState.codexHook ? "true" : "false");
         if (swAllDesktops) swAllDesktops.setAttribute("aria-checked", systemState.allDesktops ? "true" : "false");
         if (swAutostart) swAutostart.setAttribute("aria-checked", systemState.autostart ? "true" : "false");
         if (swAutoFullscreen) swAutoFullscreen.setAttribute("aria-checked", systemState.autoHideFullscreen ? "true" : "false");
+        if (retreatAutoStyleGroupEl) {
+          retreatAutoStyleGroupEl.classList.toggle("dimmed", !systemState.autoHideFullscreen);
+        }
+        const bothPeek =
+          systemState.retreatStyleManual === "peek" &&
+          (!isTauri || !systemState.autoHideFullscreen || systemState.retreatStyleAuto === "peek");
         if (swRetreatPeekAlerts) {
           swRetreatPeekAlerts.setAttribute("aria-checked", systemState.retreatPeekAlerts ? "true" : "false");
-          swRetreatPeekAlerts.classList.toggle("dimmed", systemState.retreatStyle === "peek");
+          swRetreatPeekAlerts.classList.toggle("dimmed", bothPeek);
         }
         if (swRetreatHotkey) swRetreatHotkey.setAttribute("aria-checked", systemState.retreatHotkey ? "true" : "false");
-        for (const b of retreatStyleBtns) {
-          const active = b.dataset.retreatStyle === systemState.retreatStyle;
+        for (const b of retreatAutoStyleBtns) {
+          const active = b.dataset.retreatAuto === systemState.retreatStyleAuto;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-pressed", active ? "true" : "false");
+        }
+        for (const b of retreatManualStyleBtns) {
+          const active = b.dataset.retreatManual === systemState.retreatStyleManual;
           b.classList.toggle("active", active);
           b.setAttribute("aria-pressed", active ? "true" : "false");
         }
@@ -3773,18 +3805,30 @@
         if (valRetreatPeekAmount) {
           valRetreatPeekAmount.textContent = `${Math.round(systemState.retreatPeekAmount * 100)}%`;
         }
+        syncRetreatSummaryUi();
       }
 
       engine.setRetreatPeekAmount(systemState.retreatPeekAmount);
 
       let peekAmountPersistTimer = null;
-      function applyRetreatStyle(style, persist = true) {
+      function applyRetreatStyleAuto(style, persist = true) {
         const clean = style === "peek" ? "peek" : "hide";
-        systemState.retreatStyle = clean;
+        systemState.retreatStyleAuto = clean;
         syncSystemToggleUi();
         if (persist) {
-          try { localStorage.setItem("mechaShark.retreatStyle", clean); } catch (_) {}
-          if (isTauri) tauriInvoke("set_retreat_style", { style: clean }).catch(() => {});
+          try { localStorage.setItem("mechaShark.retreatStyleAuto", clean); } catch (_) {}
+          if (isTauri) tauriInvoke("set_retreat_style_auto", { style: clean }).catch(() => {});
+        }
+        reconcileRetreatState({ fromFullscreenExit: false });
+      }
+
+      function applyRetreatStyleManual(style, persist = true) {
+        const clean = style === "peek" ? "peek" : "hide";
+        systemState.retreatStyleManual = clean;
+        syncSystemToggleUi();
+        if (persist) {
+          try { localStorage.setItem("mechaShark.retreatStyleManual", clean); } catch (_) {}
+          if (isTauri) tauriInvoke("set_retreat_style_manual", { style: clean }).catch(() => {});
         }
         reconcileRetreatState({ fromFullscreenExit: false });
       }
@@ -3805,8 +3849,11 @@
         }
       }
 
-      for (const b of retreatStyleBtns) {
-        b.addEventListener("click", () => applyRetreatStyle(b.dataset.retreatStyle, true));
+      for (const b of retreatAutoStyleBtns) {
+        b.addEventListener("click", () => applyRetreatStyleAuto(b.dataset.retreatAuto, true));
+      }
+      for (const b of retreatManualStyleBtns) {
+        b.addEventListener("click", () => applyRetreatStyleManual(b.dataset.retreatManual, true));
       }
       slRetreatPeekAmount?.addEventListener("input", () => {
         applyRetreatPeekAmount(parseFloat(slRetreatPeekAmount.value), true);
@@ -3858,6 +3905,17 @@
         );
       }
 
+      function getActiveRetreatStyle() {
+        const autoOn = computeAutoRetreatActive();
+        if (autoOn && manualHidden) {
+          return systemState.retreatStyleAuto === "hide" || systemState.retreatStyleManual === "hide"
+            ? "hide"
+            : "peek";
+        }
+        if (autoOn) return systemState.retreatStyleAuto;
+        return systemState.retreatStyleManual;
+      }
+
       function syncRetreatBodyClasses() {
         const active = retreatStage !== "visible";
         const hidden = retreatStage === "hide";
@@ -3870,7 +3928,7 @@
           edgeRetreatBarEl.classList.toggle("edge-left", retreatEdge === "left");
           edgeRetreatBarEl.classList.toggle("edge-right", retreatEdge !== "left");
         }
-        syncCompanionTestUi();
+        syncPeekPreviewBtnUi();
         invalidateUiRects();
       }
 
@@ -3952,7 +4010,6 @@
           setMoveUnlocked(false);
           if (isTauri) tauriInvoke("sync_move_unlocked", { unlocked: false }).catch(() => {});
         }
-        if (panViewMode) setPanViewMode(false);
         hideBubble();
         destruction.updateThreatPointer(0, 0, false);
         destruction.endDragTool();
@@ -3997,7 +4054,7 @@
 
       async function enterPreferredRetreatStage(opts = {}) {
         const preferPeek =
-          systemState.retreatStyle === "peek" &&
+          getActiveRetreatStyle() === "peek" &&
           !(autoFullscreenActive && autoFullscreenExclusiveD3d);
         if (!preferPeek) {
           return enterHideStage(opts);
@@ -4114,7 +4171,7 @@
       function reconcileRetreatState(opts = {}) {
         const wantRetreat = manualHidden || computeAutoRetreatActive();
         const preferPeek =
-          systemState.retreatStyle === "peek" &&
+          getActiveRetreatStyle() === "peek" &&
           !(autoFullscreenActive && autoFullscreenExclusiveD3d);
         if (wantRetreat) {
           if (retreatStage === "visible" || retreatStage === "peek_exit_check") {
@@ -4183,7 +4240,9 @@
       updateEdgeRetreatBarUi();
 
       if (!isTauri) {
-        if (secSystemEl) secSystemEl.style.display = "none";
+        if (sysTauriCardEl) sysTauriCardEl.style.display = "none";
+        if (retreatAutoCardEl) retreatAutoCardEl.style.display = "none";
+        if (retreatHotkeyCardEl) retreatHotkeyCardEl.style.display = "none";
       } else {
         syncSystemToggleUi();
 
@@ -4199,7 +4258,10 @@
               if (!systemBusy.agyHook && typeof res.agyHook === "boolean") systemState.agyHook = res.agyHook;
               if (!systemBusy.codexHook && typeof res.codexHook === "boolean") systemState.codexHook = res.codexHook;
               if (!systemBusy.autoHideFullscreen && typeof res.autoHideFullscreen === "boolean") systemState.autoHideFullscreen = res.autoHideFullscreen;
-              if (res.retreatStyle === "peek" || res.retreatStyle === "hide") systemState.retreatStyle = res.retreatStyle;
+              if (res.retreatStyleAuto === "peek" || res.retreatStyleAuto === "hide") systemState.retreatStyleAuto = res.retreatStyleAuto;
+              else if (res.retreatStyle === "peek" || res.retreatStyle === "hide") systemState.retreatStyleAuto = res.retreatStyle;
+              if (res.retreatStyleManual === "peek" || res.retreatStyleManual === "hide") systemState.retreatStyleManual = res.retreatStyleManual;
+              else if (res.retreatStyle === "peek" || res.retreatStyle === "hide") systemState.retreatStyleManual = res.retreatStyle;
               if (typeof res.retreatPeekAmount === "number" && Number.isFinite(res.retreatPeekAmount)) {
                 systemState.retreatPeekAmount = Math.max(0.15, Math.min(0.65, res.retreatPeekAmount));
                 engine.setRetreatPeekAmount(systemState.retreatPeekAmount);
@@ -4213,10 +4275,6 @@
               sysRefreshInFlight = false;
             });
         };
-
-        secSystemEl?.addEventListener("toggle", () => {
-          if (secSystemEl.open) refreshSystemToggles();
-        });
 
         async function runSystemToggle(key, el, invokeCmd, onMsg, offMsg, errFmt) {
           if (!el || systemBusy[key]) return;
@@ -4573,10 +4631,6 @@
           if (data.seq <= lastBridgeSeq) return;
           lastBridgeSeq = data.seq;
         }
-        if (bubbleTestReturnTimer) {
-          clearTimeout(bubbleTestReturnTimer);
-          bubbleTestReturnTimer = null;
-        }
         if (typeof data.workSec === "number") {
           rig.syncServerWorkTime(data.workSec);
         }
@@ -4703,7 +4757,7 @@
           }
           // Feed real-time global cursor into Destruction Mode even over transparent desktop margins
           // so working optics anticipate approaching weapons and move arms physically into place!
-          if (retreatStage === "visible" && destruction.enabled && !destruction.isHandTool?.() && !moveUnlocked && !panViewMode && !draggingDestructionBar) {
+          if (retreatStage === "visible" && destruction.enabled && !destruction.isHandTool?.() && !moveUnlocked && !draggingDestructionBar) {
             if (p.insideWindow && !isOverHudChrome(p.clientX, p.clientY)) {
               const cPt = engine.screenToCanvas(p.clientX, p.clientY);
               destruction.updateThreatPointer(cPt.x, cPt.y, true);
@@ -5142,9 +5196,10 @@
         if (fpsAccum >= 0.4) {
           currentFpsDisplay = `${Math.round(fpsFrames / fpsAccum)} fps`;
           if (!document.body.classList.contains("hud-hidden")) {
-            fpsLabel.textContent = currentFpsDisplay;
+            if (fpsLabel) fpsLabel.textContent = currentFpsDisplay;
+            if (fpsLabelSub) fpsLabelSub.textContent = currentFpsDisplay;
             refreshStateStatusTooltip();
-            syncCompanionTestUi();
+            syncPeekPreviewBtnUi();
           }
           fpsFrames = 0;
           fpsAccum = 0;

@@ -2112,8 +2112,11 @@ export class MechaSharkRig {
       : 0;
     const jumpArmLift = jk ? jk.airLift * 0.135 : 0;
     const jumpArmLean = jk ? jk.lean * 0.032 : 0;
-    const armLBase = (-breath * 0.022 - armStateBias + bodySway * 0.010 - grooveBob * 0.019 + grooveSway * 0.014 - jumpArmLift + jumpArmLean) * armScale * (armLHasGuardSprite ? 0.22 : 1.0) + guardLRot;
-    const armRBase = (breath * 0.022 + armStateBias + bodySway * 0.010 + grooveBob * 0.019 + grooveSway * 0.014 + jumpArmLift + jumpArmLean) * armScale * (armRHasGuardSprite ? 0.22 : 1.0) + guardRRot;
+    // Tuck the screen-facing inner arm gently toward the torso while peeking so arms stay hidden behind the border
+    const peekArmLTuck = peekBlend > 0.001 && peekInward > 0 ? 0.16 * peekBlend : 0;
+    const peekArmRTuck = peekBlend > 0.001 && peekInward < 0 ? -0.16 * peekBlend : 0;
+    const armLBase = (-breath * 0.022 - armStateBias + bodySway * 0.010 - grooveBob * 0.019 + grooveSway * 0.014 - jumpArmLift + jumpArmLean) * armScale * (armLHasGuardSprite ? 0.22 : 1.0) + guardLRot + peekArmLTuck;
+    const armRBase = (breath * 0.022 + armStateBias + bodySway * 0.010 + grooveBob * 0.019 + grooveSway * 0.014 + jumpArmLift + jumpArmLean) * armScale * (armRHasGuardSprite ? 0.22 : 1.0) + guardRRot + peekArmRTuck;
 
     // 6. Blink, Smile Eyelid Arch, & Pseudo-Viseme Jaw/Mouth targets (frozen dead-open when coreOffline)
     const reactSquint = coreOffline ? 0 : reactBrowStrength * this.reaction.squintDelta;

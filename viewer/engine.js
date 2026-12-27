@@ -1096,8 +1096,10 @@ export class WebGL2RigEngine {
       edge: "right",   // "left" | "right"
       fromX: 0.0,
       fromY: 0.0,
+      fromRot: 0.0,
       toX: 0.0,
       toY: 0.0,
+      toRot: 0.0,
       elapsed: 0.0,
       duration: 0.28,
       isHopOut: false,
@@ -3583,9 +3585,10 @@ export class WebGL2RigEngine {
     const clamped = Math.max(0.15, Math.min(0.65, Number(amount) || 0.35));
     this.retreatPeekAmount = clamped;
     if (this._retreatAnim.mode === "peek" && !this._retreatAnim.active) {
-      const [tx, ty] = this._computeRetreatTargetNdc("peek", this._retreatAnim.edge);
+      const [tx, ty, tRot] = this._computeRetreatTargetNdc("peek", this._retreatAnim.edge);
       this.retreatOffsetX = tx;
       this.retreatOffsetY = ty;
+      this.retreatRot = tRot;
     }
   }
 
@@ -3607,7 +3610,7 @@ export class WebGL2RigEngine {
   }
 
   _computeRetreatTargetNdc(mode, edge) {
-    if (mode === "visible") return [0.0, 0.0];
+    if (mode === "visible") return [0.0, 0.0, 0.0];
     const [halfW, halfH] = this._getViewHalfExtents();
     const cx = this.camera.centerX * this.canvasWidth;
     const cy = this.camera.centerY * this.canvasHeight;
@@ -3617,11 +3620,12 @@ export class WebGL2RigEngine {
       // Slide fully past the chosen screen border with margin so zero armor/wings clip back in
       const farEdgePx = dir > 0 ? -0.08 * this.canvasWidth : 1.08 * this.canvasWidth;
       const baseNdc = (farEdgePx - cx) / Math.max(1.0, halfW);
-      return [dir * 1.12 - baseNdc, 0.0];
+      return [dir * 1.12 - baseNdc, 0.0, 0.0];
     }
 
     // mode === "peek": expose user-configured fraction (`retreatPeekAmount`: 0.15..0.65)
-    // strictly along the horizontal axis (targetY = 0 unless head is literally off-screen).
+    // with a moderate inward lean at lower visibility so shoulders/torso tuck behind the border
+    // and minimum 15% shows just one eye and cheek without over-tilting.
     const headDef = this.layerMap.get("head_base")?.def;
     const bb = headDef?.bbox || [this.canvasWidth * 0.34, this.canvasHeight * 0.08, this.canvasWidth * 0.66, this.canvasHeight * 0.28];
     const headCenterX = 0.5 * (bb[0] + bb[2]);
@@ -3629,19 +3633,28 @@ export class WebGL2RigEngine {
     const headCenterY = 0.5 * (bb[1] + bb[3]);
 
     const amt = Math.max(0.15, Math.min(0.65, Number(this.retreatPeekAmount) || 0.35));
-    const peekExposeNdc = Math.max(0.20, Math.min(1.38, (headHalfW * (0.45 + 2.35 * amt)) / Math.max(1.0, halfW)));
-    const innerHeadPx = dir > 0 ? headCenterX - headHalfW : headCenterX + headHalfW;
-    const innerHeadBaseNdc = (innerHeadPx - cx) / Math.max(1.0, halfW);
-    const targetInnerNdc = dir > 0 ? 1.0 - peekExposeNdc : -1.0 + peekExposeNdc;
-    const targetX = targetInnerNdc - innerHeadBaseNdc;
+    const normAmt = (amt - 0.15) / 0.50;
+    const inward = -dir;
+    // Moderate whole-body lean: ~11.5 deg at 15% tapering smoothly to ~4.6 deg at 65%
+    const targetRot = inward * (0.20 - 0.12 * normAmt);
 
-    // Pure horizontal motion in all normal presets; only clamp Y if head would be clipped off-screen
-    const headBaseNdcY = -(headCenterY - cy) / Math.max(1.0, halfH);
+    // At 15%, expose ~0.66 * headHalfW (one eye + cheek); at 35% ~1.20 * headHalfW; at 65% ~2.00 * headHalfW
+    const exposePx = headHalfW * (0.26 + 2.68 * amt);
+    const peekExposeNdc = Math.max(0.08, Math.min(1.38, exposePx / Math.max(1.0, halfW)));
+    const innerHeadPx = dir > 0 ? headCenterX - headHalfW : headCenterX + headHalfW;
+    const c = Math.cos(targetRot);
+    const s = Math.sin(targetRot);
+    const innerHeadRotNdc = (c * (innerHeadPx - cx) - s * (headCenterY - cy)) / Math.max(1.0, halfW);
+    const targetInnerNdc = dir > 0 ? 1.0 - peekExposeNdc : -1.0 + peekExposeNdc;
+    const targetX = targetInnerNdc - innerHeadRotNdc;
+
+    // Pure horizontal motion in all normal presets; only clamp Y if rotated head would clip off-screen
+    const headBaseNdcY = -(s * (headCenterX - cx) + c * (headCenterY - cy)) / Math.max(1.0, halfH);
     let targetY = 0.0;
     if (headBaseNdcY > 0.90) targetY = 0.90 - headBaseNdcY;
     else if (headBaseNdcY < -0.90) targetY = -0.90 - headBaseNdcY;
 
-    return [targetX, targetY];
+    return [targetX, targetY, targetRot];
   }
 
   /**
@@ -3654,7 +3667,7 @@ export class WebGL2RigEngine {
   setRetreatPose(mode = "visible", edge = "right", opts = {}) {
     const cleanMode = mode === "hide" || mode === "peek" ? mode : "visible";
     const cleanEdge = edge === "left" ? "left" : "right";
-    const [toX, toY] = this._computeRetreatTargetNdc(cleanMode, cleanEdge);
+    const [toX, toY, toRot] = this._computeRetreatTargetNdc(cleanMode, cleanEdge);
     const anim = this._retreatAnim;
     const immediate = Boolean(opts.immediate);
     const wasVisible = anim.mode === "visible" && Math.abs(this.retreatOffsetX) <= 0.14;
@@ -3666,13 +3679,14 @@ export class WebGL2RigEngine {
     anim.edge = cleanEdge;
     anim.toX = toX;
     anim.toY = toY;
+    anim.toRot = toRot;
     anim.landFired = false;
     anim.settleFired = false;
 
     if (immediate) {
       this.retreatOffsetX = toX;
       this.retreatOffsetY = toY;
-      this.retreatRot = 0.0;
+      this.retreatRot = toRot;
       this._resetJumpKinematics();
       anim.active = false;
       anim.isHopOut = false;
@@ -3686,6 +3700,7 @@ export class WebGL2RigEngine {
 
     anim.fromX = this.retreatOffsetX;
     anim.fromY = this.retreatOffsetY;
+    anim.fromRot = this.retreatRot;
     anim.elapsed = 0.0;
     anim.isHopOut = isHopOut;
     anim.isHideHop = isHideHop;
@@ -3714,12 +3729,10 @@ export class WebGL2RigEngine {
       anim.duration = 0.28;
     } else if (cleanMode === "hide") {
       this._resetJumpKinematics();
-      this.retreatRot = 0.0;
       anim.duration = 0.20;
       anim.hopPeakY = 0.0;
     } else {
       this._resetJumpKinematics();
-      this.retreatRot = 0.0;
       anim.duration = 0.24;
       anim.hopPeakY = 0.0;
     }
@@ -3746,18 +3759,21 @@ export class WebGL2RigEngine {
     if (!anim.active) {
       // Keep peek/hide targets aligned if camera zoom or window aspect changes while settled
       if (anim.mode !== "visible") {
-        const [tx, ty] = this._computeRetreatTargetNdc(anim.mode, anim.edge);
+        const [tx, ty, tRot] = this._computeRetreatTargetNdc(anim.mode, anim.edge);
         this.retreatOffsetX = tx;
         this.retreatOffsetY = ty;
+        this.retreatRot = tRot;
+      } else {
+        this.retreatRot = 0.0;
       }
-      this.retreatRot = 0.0;
       return;
     }
 
     // Recompute live target in case window resized mid-transition
-    const [tx, ty] = this._computeRetreatTargetNdc(anim.mode, anim.edge);
+    const [tx, ty, tRot] = this._computeRetreatTargetNdc(anim.mode, anim.edge);
     anim.toX = tx;
     anim.toY = ty;
+    anim.toRot = tRot;
     anim.elapsed += safeDt;
 
     if (anim.isHopOut) {
@@ -3776,7 +3792,7 @@ export class WebGL2RigEngine {
         const coil = Math.sin(p * Math.PI * 0.5);
         this.retreatOffsetX = anim.fromX - inward * 0.024 * coil;
         this.retreatOffsetY = anim.fromY - 0.026 * coil;
-        this.retreatRot = -inward * 0.042 * coil;
+        this.retreatRot = anim.fromRot * (1.0 - p) - inward * 0.042 * coil;
         jk.phase = "antic";
         jk.u = p;
         jk.lean = -inward * 0.55 * coil;
@@ -3896,18 +3912,20 @@ export class WebGL2RigEngine {
       const easeInOut = t < 0.5 ? 2.0 * t * t : 1.0 - Math.pow(-2.0 * t + 2.0, 2) * 0.5;
       this.retreatOffsetX = anim.fromX + (anim.toX - anim.fromX) * easeInOut;
       this.retreatOffsetY = anim.fromY + (anim.toY - anim.fromY) * easeInOut;
+      this.retreatRot = anim.fromRot + (anim.toRot - anim.fromRot) * easeInOut;
     } else {
-      // Strictly straight-line horizontal ease-out into PEEK (zero vertical dip or X/Y skew)
+      // Smooth ease-out glide into PEEK (matching lean & exposure simultaneously)
       const s = 1.0 - t;
       const easeOut = 1.0 - s * s * s;
       this.retreatOffsetX = anim.fromX + (anim.toX - anim.fromX) * easeOut;
       this.retreatOffsetY = anim.fromY + (anim.toY - anim.fromY) * easeOut;
+      this.retreatRot = anim.fromRot + (anim.toRot - anim.fromRot) * easeOut;
     }
 
     if (t >= 1.0) {
       this.retreatOffsetX = anim.toX;
       this.retreatOffsetY = anim.toY;
-      this.retreatRot = 0.0;
+      this.retreatRot = anim.toRot;
       this._resetJumpKinematics();
       anim.active = false;
       anim.isHopOut = false;
