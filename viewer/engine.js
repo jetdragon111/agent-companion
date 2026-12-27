@@ -4231,6 +4231,8 @@ export class WebGL2RigEngine {
 
     let prevLayerZ = -9999;
     const drawOrder = this._renderLayers.length === this.layers.length ? this._renderLayers : this.layers;
+    const frustumCull = this._retreatAnim.mode === "peek" || Math.abs(this.retreatOffsetX) > 0.05;
+    const vp0 = viewProj[0], vp1 = viewProj[1], vp3 = viewProj[3], vp4 = viewProj[4], vp6 = viewProj[6], vp7 = viewProj[7];
     for (const layer of drawOrder) {
       const layerZ = layer.zOverride !== null && layer.zOverride !== undefined ? layer.zOverride : layer.def.z;
       if (hasDangling && layerZ > prevLayerZ) {
@@ -4239,6 +4241,33 @@ export class WebGL2RigEngine {
       prevLayerZ = Math.max(prevLayerZ, layerZ);
       const p = layer.pose;
       if (p.opacity <= 0.004) continue;
+
+      // Zero-alloc NDC frustum cull while peeking/retreating: skips off-screen limbs/torso/tail draw calls & fragment fill
+      if (frustumCull) {
+        const tr = layer.texRect;
+        const pad = layer.deformMode === 2 ? 160.0 : 64.0;
+        const x0 = (tr ? tr[0] : 0) - pad;
+        const y0 = (tr ? tr[1] : 0) - pad;
+        const x1 = (tr ? tr[0] + tr[2] : this.canvasWidth) + pad;
+        const y1 = (tr ? tr[1] + tr[3] : this.canvasHeight) + pad;
+        const wm = layer.worldMat;
+        const w0 = wm[0], w1 = wm[1], w3 = wm[3], w4 = wm[4], w6 = wm[6], w7 = wm[7];
+        // Compose m = viewProj * worldMat (2D affine)
+        const m0 = vp0 * w0 + vp3 * w1;
+        const m1 = vp1 * w0 + vp4 * w1;
+        const m3 = vp0 * w3 + vp3 * w4;
+        const m4 = vp1 * w3 + vp4 * w4;
+        const m6 = vp0 * w6 + vp3 * w7 + vp6;
+        const m7 = vp1 * w6 + vp4 * w7 + vp7;
+        const ax0 = m0 * x0, ax1 = m0 * x1, bx0 = m3 * y0, bx1 = m3 * y1;
+        const minX = (ax0 < ax1 ? ax0 : ax1) + (bx0 < bx1 ? bx0 : bx1) + m6;
+        const maxX = (ax0 > ax1 ? ax0 : ax1) + (bx0 > bx1 ? bx0 : bx1) + m6;
+        if (maxX < -1.03 || minX > 1.03) continue;
+        const ay0 = m1 * x0, ay1 = m1 * x1, by0 = m4 * y0, by1 = m4 * y1;
+        const minY = (ay0 < ay1 ? ay0 : ay1) + (by0 < by1 ? by0 : by1) + m7;
+        const maxY = (ay0 > ay1 ? ay0 : ay1) + (by0 > by1 ? by0 : by1) + m7;
+        if (maxY < -1.03 || minY > 1.03) continue;
+      }
 
       const isTorso = layer.isTorso;
       const useBakedTorso = isTorso && bakedTorsoTex !== null;

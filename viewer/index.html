@@ -3335,7 +3335,7 @@
 
       window.addEventListener("pointermove", (e) => {
         const rect = engine._getCanvasRect();
-        if (!isTauri) {
+        if (!isTauri && retreatStage === "visible") {
           const nx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
           const ny = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1;
           rig.setPointerNormalized(nx, ny);
@@ -3344,13 +3344,15 @@
         if (!pointerDown && e.target === canvas) {
           lastHoverX = e.clientX;
           lastHoverY = e.clientY;
-          if (destruction.enabled && !destruction.isHandTool?.() && !moveUnlocked) {
+          if (retreatStage === "visible" && destruction.enabled && !destruction.isHandTool?.() && !moveUnlocked) {
             const cPt = engine.screenToCanvas(e.clientX, e.clientY);
             destruction.updateThreatPointer(cPt.x, cPt.y, true);
             if (destruction.threat.visionActive) {
               rig.wakeFromSleep({ startle: true, playSfx: true, onlyIfDrowsy: true });
             }
             bumpRenderActivity(true);
+          } else if (retreatStage !== "visible" && destruction.enabled) {
+            destruction.updateThreatPointer(0, 0, false);
           }
           if (!hoverCheckPending) {
             hoverCheckPending = true;
@@ -3359,7 +3361,7 @@
               if (pointerDown) return;
               const hover = engine.isOpaqueAt(lastHoverX, lastHoverY, 24);
               canvas.classList.toggle("hover-character", hover);
-              if (hover) bumpRenderActivity();
+              if (hover && retreatStage === "visible") bumpRenderActivity();
             });
           }
         } else if (!pointerDown && destruction.enabled && e.target !== canvas) {
@@ -4079,6 +4081,9 @@
         const mySeq = ++retreatOpSeq;
         clearRetreatTimers();
         rig.wakeFromSleep({ startle: false, playSfx: false });
+        rig.pointerActive = false;
+        destruction.updateThreatPointer(0, 0, false);
+        destruction.endDragTool();
         retreatStage = kind; // "peek_retreat" | "peek_alert" | "peek_exit_check" | "peek_test"
         wakeFromRetreatDormancy();
         bumpRenderActivity(true);
@@ -4752,7 +4757,7 @@
         tauriListen("global-cursor", (ev) => {
           const p = ev.payload;
           if (!p) return;
-          if (!retreatDormant) {
+          if (!retreatDormant && retreatStage === "visible") {
             rig.setGlobalPointer(p.dxNorm ?? 0, p.dyNorm ?? 0, p.distPx ?? 0);
           }
           // Feed real-time global cursor into Destruction Mode even over transparent desktop margins
@@ -4772,7 +4777,7 @@
           const interactive = p.insideWindow
             ? isInteractiveAtClient(p.clientX, p.clientY)
             : (moveUnlocked || pointerDown);
-          if (p.insideWindow && interactive && !retreatDormant) bumpRenderActivity();
+          if (p.insideWindow && interactive && !retreatDormant && retreatStage === "visible") bumpRenderActivity();
           const shouldIgnore = !interactive;
           if (shouldIgnore !== lastIgnoreCursor) {
             lastIgnoreCursor = shouldIgnore;
@@ -5113,6 +5118,11 @@
           Math.abs(engine.viewBottomInset - engine.viewBottomInsetTarget) > 0.001 ||
           Math.abs(engine.viewBottomInsetVel) > 0.005 ||
           engine.isRetreatAnimating();
+
+        if (isRetreatPeekStage() && !camSettling) {
+          // Low-power eco cadence while settled in partial-hide (full targetFps resumes on glide/hop transitions)
+          return Math.min(targetFps, 18);
+        }
 
         if (targetFps >= 120) {
           const boostTrigger =

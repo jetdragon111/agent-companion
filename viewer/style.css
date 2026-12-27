@@ -1562,7 +1562,7 @@ body.move-unlocked #stage {
   cursor: move !important;
 }
 
-body.destruction-mode:not(.destruction-hand-mode):not(.move-unlocked) #stage.hover-character {
+body.destruction-mode:not(.destruction-hand-mode):not(.move-unlocked):not(.retreat-active) #stage.hover-character {
   cursor: crosshair;
 }
 

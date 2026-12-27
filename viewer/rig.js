@@ -1814,7 +1814,8 @@ export class MechaSharkRig {
     const grooveHeadFollow = Math.sin(this._audioGroovePhase * 0.5 - 0.38) * musicGroove;
 
     // 3. Continuous phases (wrapped at 4*PI to preserve sin(phase) and sin(phase*0.5) float precision indefinitely)
-    const dmgThreat = dmgCtrl ? dmgCtrl.threat : null;
+    const peekSettled = Boolean(this.retreatPeek.active && this.retreatPeek.blend > 0.96 && !this.engine?.isRetreatAnimating?.());
+    const dmgThreat = dmgCtrl && !this.retreatPeek.active ? dmgCtrl.threat : null;
     const dmgFaults = dmgCtrl ? dmgCtrl.faults : null;
     const coreOffline = Boolean(dmgFaults && dmgFaults.coreOffline);
     const coreConvulse = coreOffline && dmgFaults ? clamp((dmgFaults.coreShutdownConvulseTimer || 0) / 0.65, 0, 1) : 0;
@@ -2284,8 +2285,8 @@ export class MechaSharkRig {
       sp.mouthWidth.stepFixed(mouthWidthGoal, FIXED_PHYSICS_DT, 1.0);
       sp.cornerLift.stepFixed(cornerLiftGoal, FIXED_PHYSICS_DT, 1.0);
 
-      // 5) Full-suit synthetic musculature secondary springs (skip completely when disabled or physicsStrength == 0)
-      if (this.softMuscleEnabled && physStr > 0.001) {
+      // 5) Full-suit synthetic musculature secondary springs (skip completely when disabled, physicsStrength == 0, or settled off-screen in peek)
+      if (this.softMuscleEnabled && physStr > 0.001 && !peekSettled) {
         const headVelX = sp.headX.v;
         const headVelY = sp.headY.v;
         const tiltVel = sp.headTilt.v;

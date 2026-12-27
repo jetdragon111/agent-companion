@@ -603,7 +603,9 @@ fn set_retreat_window_state(
     dormant: bool,
     fullscreen: Option<bool>,
 ) -> Result<String, String> {
-    state.retreat_dormant.store(dormant, Ordering::Release);
+    // Pause background rim-capture & WASAPI audio workers during both Full Hide AND Partial Hide (peek)
+    let workers_paused = dormant || stage != "visible";
+    state.retreat_dormant.store(workers_paused, Ordering::Release);
     sync_workers_active(
         &state.window_visible,
         &state.retreat_dormant,
@@ -1519,8 +1521,11 @@ fn spawn_global_cursor_poller(
 
             loop {
                 let state_code = hub.current_state_code();
+                let is_retreated = retreat_dormant.load(Ordering::Acquire);
                 let sleep_ms = if !last_visible_state {
                     450
+                } else if is_retreated && !last_inside_window {
+                    120
                 } else if state_code == STATE_SLEEPING && !last_inside_window {
                     200
                 } else if state_code == STATE_DROWSY || idle_ticks > 25 {
@@ -1616,9 +1621,9 @@ fn spawn_global_cursor_poller(
                 let was_inside = last_inside_window;
                 last_inside_window = inside;
 
-                // While sleeping with cursor already outside the widget, skip redundant IPC updates
-                // (still emit once on inside -> outside exit so click-through re-engages cleanly)
-                if state_code == STATE_SLEEPING && !inside && !was_inside && !rect_changed {
+                // While sleeping or retreated (Full Hide / Partial Hide) with cursor already outside the widget,
+                // skip redundant IPC updates (still emit once on inside -> outside exit so click-through re-engages cleanly)
+                if (state_code == STATE_SLEEPING || is_retreated) && !inside && !was_inside && !rect_changed {
                     continue;
                 }
 
