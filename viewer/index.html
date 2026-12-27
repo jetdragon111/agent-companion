@@ -335,6 +335,17 @@
               <span data-i18n="autoFullscreen">Auto-Hide on Fullscreen</span>
               <span class="switch-pill" aria-hidden="true"></span>
             </button>
+            <div class="slider-group" id="retreatStyleGroup">
+              <div class="slider-head"><span data-i18n="lblRetreatStyle">Retreat Style</span></div>
+              <div class="segmented" id="retreatStyleButtons" role="group" aria-label="Retreat Style">
+                <button class="seg-btn active" data-retreat-style="hide" data-i18n="retreatStyleHide" title="Hide off-screen with 0% GPU dormancy and edge status bar">Hide</button>
+                <button class="seg-btn" data-retreat-style="peek" data-i18n="retreatStylePeek" title="Stay partially peeking from the screen edge">Peek</button>
+              </div>
+            </div>
+            <div class="slider-group" id="peekAmountGroup">
+              <div class="slider-head"><span data-i18n="slPeekAmount">Peek Visibility</span><span id="valRetreatPeekAmount">35%</span></div>
+              <input type="range" class="graphite-slider" id="slRetreatPeekAmount" min="0.15" max="0.65" step="0.05" value="0.35" />
+            </div>
             <button class="switch-row" id="swRetreatPeekAlerts" role="switch" aria-checked="true" title="Briefly peek from the hidden edge on Waiting, Done, or Error alerts">
               <span data-i18n="retreatPeekAlerts">Peek on Priority Alerts</span>
               <span class="switch-pill" aria-hidden="true"></span>
@@ -942,6 +953,10 @@
           allDesktops: "Show on All Desktops",
           autostart: "Start with Windows",
           autoFullscreen: "Auto-Hide on Fullscreen",
+          lblRetreatStyle: "Retreat Style",
+          retreatStyleHide: "Hide",
+          retreatStylePeek: "Peek",
+          slPeekAmount: "Peek Visibility",
           retreatPeekAlerts: "Peek on Priority Alerts",
           retreatHotkey: "Hide/Show Hotkey (Ctrl+Alt+H)",
           tipAgyHook: "Install or remove Antigravity global hook (~/.gemini/config/hooks.json). Passive log tracking works even when off.",
@@ -949,6 +964,8 @@
           tipAllDesktops: "Keep the companion visible across all Windows virtual desktops",
           tipAutostart: "Launch Agent Companion automatically when signing in to Windows",
           tipAutoFullscreen: "Automatically hide to the monitor edge when a fullscreen video or app occupies this monitor",
+          tipRetreatStyleHide: "Hide off-screen with 0% GPU dormancy and edge status bar",
+          tipRetreatStylePeek: "Stay partially peeking from the monitor edge instead of hiding completely",
           tipRetreatPeekAlerts: "Briefly peek out from the edge on Waiting, Done, or Error states (routine updates stay at 0% GPU)",
           tipRetreatHotkey: "Register global shortcut Ctrl+Alt+H to hide or restore the companion from any window",
           tipRetreatToggle: "Hide companion to screen edge",
@@ -1125,6 +1142,10 @@
           allDesktops: "모든 가상 데스크톱에 표시",
           autostart: "Windows 시작 시 자동 실행",
           autoFullscreen: "전체화면 시 자동 숨김",
+          lblRetreatStyle: "숨기기 방식",
+          retreatStyleHide: "완전 숨김",
+          retreatStylePeek: "빼꼼 유지",
+          slPeekAmount: "빼꼼 노출량",
           retreatPeekAlerts: "중요 알림 시 빼꼼",
           retreatHotkey: "숨기기 단축키 (Ctrl+Alt+H)",
           tipAgyHook: "Antigravity 전역 훅(~/.gemini/config/hooks.json)을 설치하거나 제거합니다. 꺼두어도 로그 감시로 기본 연동됩니다.",
@@ -1132,6 +1153,8 @@
           tipAllDesktops: "모든 Windows 가상 데스크톱에 컴패니언을 계속 표시합니다.",
           tipAutostart: "Windows 로그인 시 Agent Companion을 자동으로 실행합니다.",
           tipAutoFullscreen: "이 모니터에서 영상·앱이 전체화면이 되면 화면 테두리로 자동 숨김합니다.",
+          tipRetreatStyleHide: "화면 밖으로 숨기고 GPU 0% 절전 + 가장자리 상태 바만 유지합니다.",
+          tipRetreatStylePeek: "완전히 숨기지 않고 설정한 노출량만큼 화면 테두리에서 빼꼼 상태를 유지합니다.",
           tipRetreatPeekAlerts: "확인 대기·완료·오류 알림 시 숨은 테두리에서 잠깐 빼꼼합니다 (일반 진행은 GPU 0% 유지).",
           tipRetreatHotkey: "어느 앱에서든 Ctrl+Alt+H로 컴패니언을 숨기거나 복귀할 수 있도록 전역 단축키를 등록합니다.",
           tipRetreatToggle: "화면 테두리로 숨기기",
@@ -1808,7 +1831,8 @@
           rig.cumulativeWorkSec = prevWorkSec;
           rig.idleElapsed = prevIdleSec;
           resetManualPoseSlidersUi();
-          rig.setState(manifest.states[prevState] ? prevState : "idle", { forceEffects: false });
+          const restoredState = prevState === "drowsy" || prevState === "sleeping" ? "idle" : prevState;
+          rig.setState(manifest.states[restoredState] ? restoredState : "idle", { forceEffects: false });
 
           // Restore camera immediately after manifest load (before async skin sync) so
           // custom zoom/pan is preserved with zero 1-frame reset flash.
@@ -1979,6 +2003,7 @@
           for (const [k, b] of variantBtnMap) b.classList.toggle("active", k === res.variant);
           if (variantSelectEl.value !== res.variant) variantSelectEl.value = res.variant;
           if (persist) {
+            rig.wakeFromSleep({ startle: false, playSfx: false });
             writeSavedVariant(currentCharId, res.variant);
             if (isTauri) {
               tauriInvoke("set_active_skin", { skinId: res.variant }).catch(() => {});
@@ -2183,6 +2208,10 @@
         }
         document.querySelectorAll("[data-fps]").forEach((b) => {
           const tipKey = b.dataset.fps === "30" ? "tipFps30" : b.dataset.fps === "120" ? "tipFps120" : "tipFps60";
+          if (dict[tipKey]) b.title = dict[tipKey];
+        });
+        document.querySelectorAll("[data-retreat-style]").forEach((b) => {
+          const tipKey = b.dataset.retreatStyle === "peek" ? "tipRetreatStylePeek" : "tipRetreatStyleHide";
           if (dict[tipKey]) b.title = dict[tipKey];
         });
         for (const [k, btn] of stateBtnMap) {
@@ -2516,6 +2545,7 @@
       function applyCamera(key, immediate = false, clearCustom = true) {
         if (!manifest.cameraPresets[key]) return;
         bumpRenderActivity(!immediate);
+        if (!immediate) rig.wakeFromSleep({ startle: false, playSfx: false });
         currentCamPreset = key;
         engine.setCameraPreset(key, immediate);
         if (clearCustom) clearCustomCameraView();
@@ -2559,6 +2589,7 @@
 
       document.getElementById("btnBlink").addEventListener("click", () => {
         bumpRenderActivity(true);
+        rig.wakeFromSleep({ startle: false, playSfx: false });
         rig.triggerBlink();
       });
       function syncHudViewportLayout() {
@@ -2624,6 +2655,7 @@
         paintSliderTrack(sl);
         sl.addEventListener("input", () => {
           const v = parseFloat(sl.value);
+          rig.wakeFromSleep({ startle: false, playSfx: false });
           rig.overrides[prop] = v;
           lb.textContent = fmt(v);
           paintSliderTrack(sl);
@@ -3177,6 +3209,7 @@
       swDestructionMode?.addEventListener("click", () => {
         sfx.unlock();
         destruction.setEnabled(!destruction.enabled);
+        if (destruction.enabled) rig.wakeFromSleep({ startle: false, playSfx: false });
         try { localStorage.setItem("mechaShark.destructionEnabled", destruction.enabled ? "1" : "0"); } catch (_) {}
         bumpRenderActivity(true);
       });
@@ -3217,6 +3250,7 @@
       }
       const triggerRepair = () => {
         sfx.unlock();
+        rig.wakeFromSleep({ startle: false, playSfx: false });
         destruction.repairAll(true);
         refreshIntegrityUi();
         bumpRenderActivity(true);
@@ -3242,6 +3276,7 @@
       });
       moveBannerEl.addEventListener("pointerdown", (e) => {
         if (e.button === 0 && isTauri) {
+          rig.wakeFromSleep({ startle: false, playSfx: false });
           tauriInvoke("start_window_drag").catch(() => {});
         }
       });
@@ -3322,6 +3357,9 @@
           if (destruction.enabled && !destruction.isHandTool?.() && !moveUnlocked && !panViewMode) {
             const cPt = engine.screenToCanvas(e.clientX, e.clientY);
             destruction.updateThreatPointer(cPt.x, cPt.y, true);
+            if (destruction.threat.visionActive) {
+              rig.wakeFromSleep({ startle: true, playSfx: true, onlyIfDrowsy: true });
+            }
             bumpRenderActivity(true);
           }
           if (!hoverCheckPending) {
@@ -3394,6 +3432,7 @@
             }
           }
         } else if (dragMode === "pan") {
+          rig.wakeFromSleep({ startle: false, playSfx: false });
           const dx = dxPx / Math.max(1, rect.width);
           const dy = dyPx / Math.max(1, rect.height);
           engine.panCamera(dx * 0.9, dy * 0.9);
@@ -3439,6 +3478,7 @@
         }
 
         if (isTauri && (moveUnlocked || e.shiftKey || e.altKey)) {
+          rig.wakeFromSleep({ startle: false, playSfx: false });
           tauriInvoke("start_window_drag").catch(() => {});
           return;
         }
@@ -3489,6 +3529,7 @@
         (e) => {
           e.preventDefault();
           bumpRenderActivity(true);
+          rig.wakeFromSleep({ startle: false, playSfx: false });
           engine.zoomCamera(e.deltaY < 0 ? 1.12 : 0.89);
           saveCustomCameraView();
         },
@@ -3670,6 +3711,23 @@
       const swAutoFullscreen = document.getElementById("swAutoFullscreen");
       const swRetreatPeekAlerts = document.getElementById("swRetreatPeekAlerts");
       const swRetreatHotkey = document.getElementById("swRetreatHotkey");
+      const retreatStyleBtns = Array.from(document.querySelectorAll("[data-retreat-style]"));
+      const slRetreatPeekAmount = document.getElementById("slRetreatPeekAmount");
+      const valRetreatPeekAmount = document.getElementById("valRetreatPeekAmount");
+
+      let initRetreatStyle = bootSettings?.retreatStyle === "peek" ? "peek" : "hide";
+      let initRetreatPeekAmt =
+        typeof bootSettings?.retreatPeekAmount === "number" && Number.isFinite(bootSettings.retreatPeekAmount)
+          ? Math.max(0.15, Math.min(0.65, bootSettings.retreatPeekAmount))
+          : 0.35;
+      if (!isTauri) {
+        try {
+          const savedStyle = localStorage.getItem("mechaShark.retreatStyle");
+          if (savedStyle === "peek" || savedStyle === "hide") initRetreatStyle = savedStyle;
+          const savedAmt = parseFloat(localStorage.getItem("mechaShark.retreatPeekAmount"));
+          if (!Number.isNaN(savedAmt)) initRetreatPeekAmt = Math.max(0.15, Math.min(0.65, savedAmt));
+        } catch (_) {}
+      }
 
       const systemState = {
         allDesktops: Boolean(bootSettings?.allDesktops),
@@ -3677,6 +3735,8 @@
         agyHook: false,
         codexHook: false,
         autoHideFullscreen: bootSettings?.autoHideFullscreen !== false,
+        retreatStyle: initRetreatStyle,
+        retreatPeekAmount: initRetreatPeekAmt,
         retreatPeekAlerts: bootSettings?.retreatPeekAlerts !== false,
         retreatHotkey: Boolean(bootSettings?.retreatHotkey),
       };
@@ -3696,9 +3756,62 @@
         if (swAllDesktops) swAllDesktops.setAttribute("aria-checked", systemState.allDesktops ? "true" : "false");
         if (swAutostart) swAutostart.setAttribute("aria-checked", systemState.autostart ? "true" : "false");
         if (swAutoFullscreen) swAutoFullscreen.setAttribute("aria-checked", systemState.autoHideFullscreen ? "true" : "false");
-        if (swRetreatPeekAlerts) swRetreatPeekAlerts.setAttribute("aria-checked", systemState.retreatPeekAlerts ? "true" : "false");
+        if (swRetreatPeekAlerts) {
+          swRetreatPeekAlerts.setAttribute("aria-checked", systemState.retreatPeekAlerts ? "true" : "false");
+          swRetreatPeekAlerts.classList.toggle("dimmed", systemState.retreatStyle === "peek");
+        }
         if (swRetreatHotkey) swRetreatHotkey.setAttribute("aria-checked", systemState.retreatHotkey ? "true" : "false");
+        for (const b of retreatStyleBtns) {
+          const active = b.dataset.retreatStyle === systemState.retreatStyle;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-pressed", active ? "true" : "false");
+        }
+        if (slRetreatPeekAmount) {
+          slRetreatPeekAmount.value = String(systemState.retreatPeekAmount);
+          paintSliderTrack(slRetreatPeekAmount);
+        }
+        if (valRetreatPeekAmount) {
+          valRetreatPeekAmount.textContent = `${Math.round(systemState.retreatPeekAmount * 100)}%`;
+        }
       }
+
+      engine.setRetreatPeekAmount(systemState.retreatPeekAmount);
+
+      let peekAmountPersistTimer = null;
+      function applyRetreatStyle(style, persist = true) {
+        const clean = style === "peek" ? "peek" : "hide";
+        systemState.retreatStyle = clean;
+        syncSystemToggleUi();
+        if (persist) {
+          try { localStorage.setItem("mechaShark.retreatStyle", clean); } catch (_) {}
+          if (isTauri) tauriInvoke("set_retreat_style", { style: clean }).catch(() => {});
+        }
+        reconcileRetreatState({ fromFullscreenExit: false });
+      }
+
+      function applyRetreatPeekAmount(amount, persist = true) {
+        const clamped = Math.max(0.15, Math.min(0.65, Number(amount) || 0.35));
+        systemState.retreatPeekAmount = clamped;
+        engine.setRetreatPeekAmount(clamped);
+        syncSystemToggleUi();
+        bumpRenderActivity();
+        if (persist) {
+          if (peekAmountPersistTimer) clearTimeout(peekAmountPersistTimer);
+          peekAmountPersistTimer = setTimeout(() => {
+            peekAmountPersistTimer = null;
+            try { localStorage.setItem("mechaShark.retreatPeekAmount", String(systemState.retreatPeekAmount)); } catch (_) {}
+            if (isTauri) tauriInvoke("set_retreat_peek_amount", { amount: systemState.retreatPeekAmount }).catch(() => {});
+          }, 120);
+        }
+      }
+
+      for (const b of retreatStyleBtns) {
+        b.addEventListener("click", () => applyRetreatStyle(b.dataset.retreatStyle, true));
+      }
+      slRetreatPeekAmount?.addEventListener("input", () => {
+        applyRetreatPeekAmount(parseFloat(slRetreatPeekAmount.value), true);
+      });
+      syncSystemToggleUi();
 
       // 3-Stage Auto-Fullscreen & Manual Retreat Controller (VISIBLE <-> PEEK <-> HIDE)
       const retreatToggleEl = document.getElementById("retreatToggle");
@@ -3706,7 +3819,7 @@
       const edgeRetreatDotEl = document.getElementById("edgeRetreatDot");
       const edgeRetreatTextEl = document.getElementById("edgeRetreatText");
 
-      let retreatStage = "visible"; // "visible" | "hide" | "peek_alert" | "peek_exit_check"
+      let retreatStage = "visible"; // "visible" | "hide" | "peek_retreat" | "peek_alert" | "peek_exit_check" | "peek_test"
       let retreatEdge = "right";    // "left" | "right" (monitor vertical half-split)
       let retreatDocked = false;
       let manualHidden = false;
@@ -3721,7 +3834,10 @@
       getRetreatStage = () => retreatStage;
       isRetreatHiddenStage = () => retreatStage === "hide";
       isRetreatPeekStage = () =>
-        retreatStage === "peek_alert" || retreatStage === "peek_exit_check" || retreatStage === "peek_test";
+        retreatStage === "peek_retreat" ||
+        retreatStage === "peek_alert" ||
+        retreatStage === "peek_exit_check" ||
+        retreatStage === "peek_test";
 
       function clearRetreatTimers() {
         if (peekAlertTimer) {
@@ -3824,15 +3940,11 @@
         }
       };
 
-      async function enterHideStage(opts = {}) {
-        const mySeq = ++retreatOpSeq;
-        clearRetreatTimers();
-        const fromVisible = retreatStage === "visible";
-
-        // Close HUD / unlock modes cleanly before retreating
+      function closeOverlayChromeForRetreat() {
         if (!document.body.classList.contains("hud-hidden")) {
           document.body.classList.add("hud-hidden");
           if (controlPanelRootEl) controlPanelRootEl.inert = true;
+          engine.setHudBottomInset(0.0, true);
           syncHudViewportLayout();
           syncIntegrityPolling();
         }
@@ -3844,6 +3956,15 @@
         hideBubble();
         destruction.updateThreatPointer(0, 0, false);
         destruction.endDragTool();
+      }
+
+      async function enterHideStage(opts = {}) {
+        const mySeq = ++retreatOpSeq;
+        clearRetreatTimers();
+        const fromVisible = retreatStage === "visible";
+
+        rig.wakeFromSleep({ startle: false, playSfx: false });
+        closeOverlayChromeForRetreat();
 
         if (fromVisible) {
           if (isTauri) {
@@ -3867,17 +3988,41 @@
           engine.setRetreatPose("hide", retreatEdge, { immediate: true });
           return;
         }
-        // Keep rendering briefly for the ~270ms slide-out; onRetreatSettled("hide") docks & pauses at 0 Hz
+        // Keep rendering briefly for the ~280ms low hop-out / 200ms tuck; onRetreatSettled("hide") docks & pauses at 0 Hz
         wakeFromRetreatDormancy();
         bumpRenderActivity(true);
         syncRustRetreatWindow("hide", retreatEdge, retreatDocked, false);
         engine.setRetreatPose("hide", retreatEdge, { immediate: false });
       }
 
+      async function enterPreferredRetreatStage(opts = {}) {
+        const preferPeek =
+          systemState.retreatStyle === "peek" &&
+          !(autoFullscreenActive && autoFullscreenExclusiveD3d);
+        if (!preferPeek) {
+          return enterHideStage(opts);
+        }
+        const mySeq = ++retreatOpSeq;
+        const fromVisible = retreatStage === "visible";
+        rig.wakeFromSleep({ startle: false, playSfx: false });
+        closeOverlayChromeForRetreat();
+        if (fromVisible) {
+          if (isTauri) {
+            const detected = await tauriInvoke("get_retreat_edge").catch(() => null);
+            if (mySeq !== retreatOpSeq) return;
+            if (detected === "left" || detected === "right") retreatEdge = detected;
+          } else {
+            retreatEdge = opts.edge === "left" ? "left" : "right";
+          }
+        }
+        enterPeekStage("peek_retreat", opts);
+      }
+
       function enterPeekStage(kind, opts = {}) {
         const mySeq = ++retreatOpSeq;
         clearRetreatTimers();
-        retreatStage = kind; // "peek_alert" | "peek_exit_check"
+        rig.wakeFromSleep({ startle: false, playSfx: false });
+        retreatStage = kind; // "peek_retreat" | "peek_alert" | "peek_exit_check" | "peek_test"
         wakeFromRetreatDormancy();
         bumpRenderActivity(true);
         syncRetreatBodyClasses();
@@ -3904,7 +4049,7 @@
             peekAlertTimer = setTimeout(() => {
               peekAlertTimer = null;
               if (retreatStage === "peek_alert" && (manualHidden || computeAutoRetreatActive())) {
-                enterHideStage();
+                enterPreferredRetreatStage();
               }
             }, 4800);
           }
@@ -3923,6 +4068,7 @@
         ++retreatOpSeq;
         clearRetreatTimers();
         const wasRetreated = retreatStage !== "visible";
+        if (wasRetreated) rig.wakeFromSleep({ startle: false, playSfx: false });
         retreatStage = "visible";
         retreatDocked = false;
         wakeFromRetreatDormancy();
@@ -3939,25 +4085,47 @@
       handleRetreatStateUpdate = (stateKey, didChange, bubbleList, accentColor) => {
         if (retreatStage === "visible") return;
         const isPriority = stateKey === "waiting" || stateKey === "done" || stateKey === "error";
+        if (retreatStage === "peek_retreat") {
+          if (isPriority) {
+            const msg =
+              (Array.isArray(bubbleList) && bubbleList[0]) ||
+              (stateKey === "waiting" ? tr().waitingDefault : tr().states?.[stateKey] || stateKey);
+            if (stateKey === "waiting") {
+              pushBubble(msg, { waitingStyle: true, accentColor, durationMs: 0 });
+            } else {
+              pushBubble(msg, { statusStyle: true, accentColor, durationMs: 4600 });
+            }
+          } else {
+            clearStatusBubbles();
+          }
+          return;
+        }
         if (isPriority) {
           const blockedByD3d = autoFullscreenActive && autoFullscreenExclusiveD3d;
           if (systemState.retreatPeekAlerts && !blockedByD3d && (didChange || stateKey === "waiting")) {
             enterPeekStage("peek_alert", { stateKey, bubbleList, accentColor });
           }
         } else if (retreatStage === "peek_alert") {
-          // Routine transition (e.g., waiting -> working/idle) ducks smoothly back to HIDE
-          enterHideStage();
+          // Routine transition (e.g., waiting -> working/idle) returns cleanly to preferred retreated stage
+          enterPreferredRetreatStage();
         }
       };
 
       function reconcileRetreatState(opts = {}) {
         const wantRetreat = manualHidden || computeAutoRetreatActive();
+        const preferPeek =
+          systemState.retreatStyle === "peek" &&
+          !(autoFullscreenActive && autoFullscreenExclusiveD3d);
         if (wantRetreat) {
           if (retreatStage === "visible" || retreatStage === "peek_exit_check") {
+            enterPreferredRetreatStage({ immediate: Boolean(opts.immediate) });
+          } else if (retreatStage === "peek_retreat" && !preferPeek) {
             enterHideStage({ immediate: Boolean(opts.immediate) });
+          } else if (retreatStage === "hide" && preferPeek) {
+            enterPeekStage("peek_retreat", { immediate: Boolean(opts.immediate) });
           }
         } else {
-          if (retreatStage === "hide" || retreatStage === "peek_alert") {
+          if (retreatStage === "hide" || retreatStage === "peek_alert" || retreatStage === "peek_retreat") {
             if (opts.fromFullscreenExit) {
               // Two-stage fullscreen exit: peek right away (~150ms detector + instant peek),
               // hold 1.35s so Alt-Tab / playlist advances never cause full-body flicker.
@@ -3985,7 +4153,7 @@
         if (retreatStage === "visible") {
           manualHidden = true;
           fullscreenOverrideHwnd = null;
-          enterHideStage();
+          enterPreferredRetreatStage();
         } else {
           restoreFromRetreat("toggle");
         }
@@ -3998,20 +4166,8 @@
         }
         const mySeq = ++retreatOpSeq;
         const fromVisible = retreatStage === "visible";
-        if (!document.body.classList.contains("hud-hidden")) {
-          document.body.classList.add("hud-hidden");
-          if (controlPanelRootEl) controlPanelRootEl.inert = true;
-          syncHudViewportLayout();
-          syncIntegrityPolling();
-        }
-        if (moveUnlocked) {
-          setMoveUnlocked(false);
-          if (isTauri) tauriInvoke("sync_move_unlocked", { unlocked: false }).catch(() => {});
-        }
-        if (panViewMode) setPanViewMode(false);
-        hideBubble();
-        destruction.updateThreatPointer(0, 0, false);
-        destruction.endDragTool();
+        rig.wakeFromSleep({ startle: false, playSfx: false });
+        closeOverlayChromeForRetreat();
         if (fromVisible && isTauri) {
           const detected = await tauriInvoke("get_retreat_edge").catch(() => null);
           if (mySeq !== retreatOpSeq) return;
@@ -4043,6 +4199,11 @@
               if (!systemBusy.agyHook && typeof res.agyHook === "boolean") systemState.agyHook = res.agyHook;
               if (!systemBusy.codexHook && typeof res.codexHook === "boolean") systemState.codexHook = res.codexHook;
               if (!systemBusy.autoHideFullscreen && typeof res.autoHideFullscreen === "boolean") systemState.autoHideFullscreen = res.autoHideFullscreen;
+              if (res.retreatStyle === "peek" || res.retreatStyle === "hide") systemState.retreatStyle = res.retreatStyle;
+              if (typeof res.retreatPeekAmount === "number" && Number.isFinite(res.retreatPeekAmount)) {
+                systemState.retreatPeekAmount = Math.max(0.15, Math.min(0.65, res.retreatPeekAmount));
+                engine.setRetreatPeekAmount(systemState.retreatPeekAmount);
+              }
               if (!systemBusy.retreatPeekAlerts && typeof res.retreatPeekAlerts === "boolean") systemState.retreatPeekAlerts = res.retreatPeekAlerts;
               if (!systemBusy.retreatHotkey && typeof res.retreatHotkey === "boolean") systemState.retreatHotkey = res.retreatHotkey;
               syncSystemToggleUi();
@@ -4546,7 +4707,10 @@
             if (p.insideWindow && !isOverHudChrome(p.clientX, p.clientY)) {
               const cPt = engine.screenToCanvas(p.clientX, p.clientY);
               destruction.updateThreatPointer(cPt.x, cPt.y, true);
-              if (destruction.threat.visionActive) bumpRenderActivity(true);
+              if (destruction.threat.visionActive) {
+                rig.wakeFromSleep({ startle: true, playSfx: true, onlyIfDrowsy: true });
+                bumpRenderActivity(true);
+              }
             } else if (!pointerDown) {
               destruction.updateThreatPointer(0, 0, false);
             }

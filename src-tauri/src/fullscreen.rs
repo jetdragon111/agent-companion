@@ -95,6 +95,7 @@ pub struct ForegroundWindowInfo {
     pub cloaked: bool,
     pub zoomed: bool,
     pub has_caption: bool,
+    pub is_overlay: bool,
     pub rect: RectI,
     pub same_monitor: bool,
     pub is_self: bool,
@@ -102,10 +103,28 @@ pub struct ForegroundWindowInfo {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FullscreenEval {
-    /// Transient shell/taskbar peek or our own companion HWND — preserve current fullscreen state.
+    /// Transient shell/taskbar/Alt-Tab/transparent overlay or our own companion HWND — preserve current fullscreen state.
     Ignore,
     NotFullscreen,
     Fullscreen { exclusive_d3d: bool, hwnd: u64 },
+}
+
+/// Pure helper classifying extended Win32 window styles belonging to transparent desktop overlays
+/// (e.g. Bongo Cat, desktop pets, Rainmeter, HUD widgets) that should never trigger fullscreen hide.
+pub fn is_transparent_overlay_ex_style(ex_style: u32) -> bool {
+    const WS_EX_TOPMOST_BIT: u32 = 0x0000_0008;
+    const WS_EX_TRANSPARENT_BIT: u32 = 0x0000_0020;
+    const WS_EX_TOOLWINDOW_BIT: u32 = 0x0000_0080;
+    const WS_EX_LAYERED_BIT: u32 = 0x0008_0000;
+    const WS_EX_NOREDIRECTIONBITMAP_BIT: u32 = 0x0020_0000;
+    const WS_EX_NOACTIVATE_BIT: u32 = 0x0800_0000;
+
+    let tool_or_clickthrough =
+        (ex_style & (WS_EX_TOOLWINDOW_BIT | WS_EX_TRANSPARENT_BIT | WS_EX_NOACTIVATE_BIT)) != 0;
+    let layered = (ex_style & WS_EX_LAYERED_BIT) != 0;
+    let topmost_dcomp_overlay =
+        (ex_style & WS_EX_NOREDIRECTIONBITMAP_BIT) != 0 && (ex_style & WS_EX_TOPMOST_BIT) != 0;
+    tool_or_clickthrough || layered || topmost_dcomp_overlay
 }
 
 fn is_transient_shell_class(class_name: &str) -> bool {
@@ -115,6 +134,13 @@ fn is_transient_shell_class(class_name: &str) -> bool {
             | "Shell_SecondaryTrayWnd"
             | "NotifyIconOverflowWindow"
             | "TopLevelWindowForOverflowXamlIsland"
+            | "MultitaskingViewFrame"
+            | "TaskSwitcherWnd"
+            | "TaskSwitcherOverlayWnd"
+            | "XamlExplorerHostIslandWindow"
+            | "ForegroundStaging"
+            | "Shell_InputSwitchTopLevelWindow"
+            | "Windows.UI.Core.CoreWindow"
     )
 }
 
@@ -123,7 +149,8 @@ fn is_desktop_class(class_name: &str) -> bool {
 }
 
 /// Pure, OS-independent fullscreen classifier covering borderless video/F11/games,
-/// exclusive D3D, presentation mode, multi-monitor isolation, and auto-hide taskbar guards.
+/// exclusive D3D, presentation mode, multi-monitor isolation, Alt-Tab switcher holds,
+/// transparent overlays (Bongo Cat, etc.), and auto-hide taskbar guards.
 pub fn evaluate_fullscreen(
     info: &ForegroundWindowInfo,
     mon_rect: RectI,
@@ -135,6 +162,13 @@ pub fn evaluate_fullscreen(
     if is_desktop_class(&info.class_name) {
         return FullscreenEval::NotFullscreen;
     }
+    let strong_quns = matches!(
+        quns,
+        NotificationState::RunningD3dFullScreen | NotificationState::PresentationMode
+    );
+    if info.is_overlay && !strong_quns {
+        return FullscreenEval::Ignore;
+    }
     if !info.visible || info.minimized || info.cloaked || !info.same_monitor {
         return FullscreenEval::NotFullscreen;
     }
@@ -143,10 +177,6 @@ pub fn evaluate_fullscreen(
     }
 
     let exclusive_d3d = quns == NotificationState::RunningD3dFullScreen;
-    let strong_quns = matches!(
-        quns,
-        NotificationState::RunningD3dFullScreen | NotificationState::PresentationMode
-    );
     let borderless_or_unzoomed = !info.has_caption || !info.zoomed;
 
     // A standard maximized window with Windows auto-hide taskbar keeps both WS_CAPTION and IsZoomed==true
@@ -503,7 +533,7 @@ fn query_os_fullscreen(win: &WebviewWindow) -> Option<FullscreenEval> {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsIconic,
-        IsWindowVisible, IsZoomed, GWL_STYLE, WS_CAPTION,
+        IsWindowVisible, IsZoomed, GWL_EXSTYLE, GWL_STYLE, WS_CAPTION,
     };
 
     let raw_self = win.hwnd().ok()?;
@@ -540,7 +570,9 @@ fn query_os_fullscreen(win: &WebviewWindow) -> Option<FullscreenEval> {
     let minimized = unsafe { IsIconic(fg) }.as_bool();
     let zoomed = unsafe { IsZoomed(fg) }.as_bool();
     let style = unsafe { GetWindowLongPtrW(fg, GWL_STYLE) } as u32;
+    let ex_style = unsafe { GetWindowLongPtrW(fg, GWL_EXSTYLE) } as u32;
     let has_caption = (style & WS_CAPTION.0) == WS_CAPTION.0;
+    let is_overlay = is_transparent_overlay_ex_style(ex_style);
 
     let mut cloaked_val: u32 = 0;
     let cloaked = unsafe {
@@ -587,6 +619,7 @@ fn query_os_fullscreen(win: &WebviewWindow) -> Option<FullscreenEval> {
         cloaked,
         zoomed,
         has_caption,
+        is_overlay,
         rect: RectI {
             left: fg_rect_win.left,
             top: fg_rect_win.top,
@@ -810,6 +843,7 @@ mod tests {
             cloaked: false,
             zoomed: false,
             has_caption: false,
+            is_overlay: false,
             rect: mon_1080p(),
             same_monitor: true,
             is_self: false,
@@ -938,6 +972,52 @@ mod tests {
             evaluate_fullscreen(&cloaked, mon_1080p(), NotificationState::Busy),
             FullscreenEval::NotFullscreen
         );
+    }
+
+    #[test]
+    fn ignores_alt_tab_task_switcher_and_transparent_overlays_like_bongo_cat() {
+        for cls in [
+            "XamlExplorerHostIslandWindow",
+            "MultitaskingViewFrame",
+            "TaskSwitcherWnd",
+            "Windows.UI.Core.CoreWindow",
+        ] {
+            let mut switcher = base_fg();
+            switcher.class_name = cls.to_string();
+            assert_eq!(
+                evaluate_fullscreen(&switcher, mon_1080p(), NotificationState::AcceptsNotifications),
+                FullscreenEval::Ignore
+            );
+        }
+
+        // Bongo Cat / transparent desktop overlays use WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+        // WS_EX_TRANSPARENT, or WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST.
+        assert!(is_transparent_overlay_ex_style(0x0008_0000)); // WS_EX_LAYERED
+        assert!(is_transparent_overlay_ex_style(0x0000_0080)); // WS_EX_TOOLWINDOW
+        assert!(is_transparent_overlay_ex_style(0x0000_0020)); // WS_EX_TRANSPARENT
+        assert!(is_transparent_overlay_ex_style(0x0020_0008)); // NOREDIRECTIONBITMAP | TOPMOST
+        assert!(!is_transparent_overlay_ex_style(0x0000_0100)); // normal window
+
+        let mut overlay = base_fg();
+        overlay.class_name = "UnityWndClass".to_string();
+        overlay.is_overlay = true;
+        assert_eq!(
+            evaluate_fullscreen(&overlay, mon_1080p(), NotificationState::AcceptsNotifications),
+            FullscreenEval::Ignore
+        );
+
+        // Holding Alt-Tab for 2+ seconds while in fullscreen must NOT exit fullscreen
+        let mut d = FullscreenDebouncer::new();
+        let t0 = Instant::now();
+        let fs = FullscreenEval::Fullscreen {
+            exclusive_d3d: false,
+            hwnd: 77,
+        };
+        assert!(d.update(fs, t0).is_none());
+        assert!(d.update(fs, t0 + Duration::from_millis(320)).is_some());
+        assert!(d.update(FullscreenEval::Ignore, t0 + Duration::from_millis(1200)).is_none());
+        assert!(d.update(FullscreenEval::Ignore, t0 + Duration::from_millis(2600)).is_none());
+        assert!(d.current().active);
     }
 
     #[test]

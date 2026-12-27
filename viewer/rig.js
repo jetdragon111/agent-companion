@@ -283,6 +283,7 @@ export class MechaSharkRig {
     this._audioTailBob = 0;
     this._audioBeatCooldown = 0;
     this._audioBeatSign = 1;
+    this._musicWakeTimer = 0;
 
     // Retreat peek posture & landing crouch spring state
     this.retreatPeek = { active: false, edge: "right", blend: 0 };
@@ -654,6 +655,24 @@ export class MechaSharkRig {
   }
 
   /**
+   * Public helper to wake companion from `drowsy` (or both `drowsy` and `sleeping`)
+   * on realistic interactions, retreat/peek motions, music detection, or visual edits.
+   */
+  wakeFromSleep(opts = {}) {
+    const startle = Boolean(opts.startle);
+    const playSfx = Boolean(opts.playSfx);
+    const onlyIfDrowsy = Boolean(opts.onlyIfDrowsy);
+    if (this.destruction?.enabled && this.destruction.faults?.coreOffline) return false;
+    if (onlyIfDrowsy && this.stateName === "sleeping") return false;
+    if (this.stateName === "drowsy" || this.stateName === "sleeping") {
+      this._wakeFromDrowsy(startle, true, this.stateName, playSfx);
+      return true;
+    }
+    this.idleElapsed = 0;
+    return false;
+  }
+
+  /**
    * Toggle inquisitive edge-peeking posture (inward head tilt, subtle lean, inward gaze).
    */
   setRetreatPeek(active, edge = "right") {
@@ -701,8 +720,12 @@ export class MechaSharkRig {
       this.springs.pelvisSoftY.impulse(38 * s);
     }
     if (this.engine?.vfx?.burstLandingDust) {
-      const floorY = typeof this.engine.getVisibleFloorY === "function" ? this.engine.getVisibleFloorY() : null;
-      this.engine.vfx.burstLandingDust(floorY, inward, s);
+      const footContact = typeof this.engine.getLandingFootContact === "function"
+        ? this.engine.getLandingFootContact()
+        : null;
+      if (footContact) {
+        this.engine.vfx.burstLandingDust(footContact, inward, s);
+      }
     }
     this.onSfx("retreat_land", { happiness: this._happiness });
   }
@@ -1698,6 +1721,25 @@ export class MechaSharkRig {
       this.stateName !== "sleeping" &&
       this.stateName !== "error" &&
       this.audioEnergy.timer > 0;
+
+    // Sustained music wakes companion from `drowsy`, while `sleeping` stays sound asleep!
+    const musicHearingSignal =
+      audioActive &&
+      this.audioEnergy.rhythm >= 0.30 &&
+      this.audioEnergy.bass + this.audioEnergy.mid + this.audioEnergy.beat >= 0.24;
+    if (this.stateName === "drowsy" && musicHearingSignal) {
+      this._musicWakeTimer += safeDt;
+      if (this._musicWakeTimer >= 0.35) {
+        this._musicWakeTimer = 0;
+        this._wakeFromDrowsy(false, true, "drowsy", false);
+      }
+    } else {
+      this._musicWakeTimer = Math.max(0, this._musicWakeTimer - safeDt * 2.0);
+    }
+    // Keep companion awake while actively listening to music in `idle` (never fall asleep mid-song)
+    if (this.stateName === "idle" && musicHearingSignal) {
+      this.idleElapsed = 0;
+    }
     const audioStateScale =
       this.stateName === "drowsy" || this.stateName === "thinking" ? 0.35 : 1.0;
     const audioGate = audioActive

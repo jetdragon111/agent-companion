@@ -110,6 +110,10 @@ struct PersistedSettings {
     character: String,
     #[serde(rename = "autoHideFullscreen")]
     auto_hide_fullscreen: bool,
+    #[serde(rename = "retreatStyle")]
+    retreat_style: String,
+    #[serde(rename = "retreatPeekAmount")]
+    retreat_peek_amount: f32,
     #[serde(rename = "retreatPeekAlerts")]
     retreat_peek_alerts: bool,
     #[serde(rename = "retreatHotkey")]
@@ -125,6 +129,8 @@ impl Default for PersistedSettings {
             audio_reactive: false,
             character: "mecha_shark".to_string(),
             auto_hide_fullscreen: true,
+            retreat_style: "hide".to_string(),
+            retreat_peek_amount: 0.35,
             retreat_peek_alerts: true,
             retreat_hotkey: false,
         }
@@ -143,6 +149,10 @@ struct FrontendSettingsPayload {
     audio_reactive: bool,
     #[serde(rename = "autoHideFullscreen")]
     auto_hide_fullscreen: bool,
+    #[serde(rename = "retreatStyle")]
+    retreat_style: String,
+    #[serde(rename = "retreatPeekAmount")]
+    retreat_peek_amount: f32,
     #[serde(rename = "retreatPeekAlerts")]
     retreat_peek_alerts: bool,
     #[serde(rename = "retreatHotkey")]
@@ -162,6 +172,10 @@ struct SystemTogglesPayload {
     codex_hook: bool,
     #[serde(rename = "autoHideFullscreen")]
     auto_hide_fullscreen: bool,
+    #[serde(rename = "retreatStyle")]
+    retreat_style: String,
+    #[serde(rename = "retreatPeekAmount")]
+    retreat_peek_amount: f32,
     #[serde(rename = "retreatPeekAlerts")]
     retreat_peek_alerts: bool,
     #[serde(rename = "retreatHotkey")]
@@ -296,6 +310,16 @@ fn load_persisted_settings() -> PersistedSettings {
                 "en".to_string()
             };
             parsed.character = sanitize_char_id(&parsed.character);
+            parsed.retreat_style = if parsed.retreat_style.eq_ignore_ascii_case("peek") {
+                "peek".to_string()
+            } else {
+                "hide".to_string()
+            };
+            parsed.retreat_peek_amount = if parsed.retreat_peek_amount.is_finite() {
+                parsed.retreat_peek_amount.clamp(0.15, 0.65)
+            } else {
+                0.35
+            };
             return parsed;
         }
     }
@@ -357,6 +381,8 @@ fn get_settings(state: State<'_, AppState>) -> FrontendSettingsPayload {
         ambient_rim: s.ambient_rim,
         audio_reactive: s.audio_reactive,
         auto_hide_fullscreen: s.auto_hide_fullscreen,
+        retreat_style: s.retreat_style,
+        retreat_peek_amount: s.retreat_peek_amount,
         retreat_peek_alerts: s.retreat_peek_alerts,
         retreat_hotkey: s.retreat_hotkey && state.fullscreen_ctrl.is_hotkey_registered(),
         ambient_rim_rgba: ambient_rim::AmbientRimPayload {
@@ -371,11 +397,18 @@ fn get_settings(state: State<'_, AppState>) -> FrontendSettingsPayload {
 #[tauri::command]
 async fn get_system_toggles(state: State<'_, AppState>) -> Result<SystemTogglesPayload, String> {
     let all_desktops = state.all_desktops.load(Ordering::Relaxed);
-    let (auto_hide_fullscreen, retreat_peek_alerts) = state
+    let (auto_hide_fullscreen, retreat_style, retreat_peek_amount, retreat_peek_alerts) = state
         .settings
         .lock()
-        .map(|g| (g.auto_hide_fullscreen, g.retreat_peek_alerts))
-        .unwrap_or((true, true));
+        .map(|g| {
+            (
+                g.auto_hide_fullscreen,
+                g.retreat_style.clone(),
+                g.retreat_peek_amount,
+                g.retreat_peek_alerts,
+            )
+        })
+        .unwrap_or((true, "hide".to_string(), 0.35, true));
     let retreat_hotkey = state.fullscreen_ctrl.is_hotkey_registered();
     let (autostart, agy_hook, codex_hook) = tokio::task::spawn_blocking(|| {
         (
@@ -392,6 +425,8 @@ async fn get_system_toggles(state: State<'_, AppState>) -> Result<SystemTogglesP
         agy_hook,
         codex_hook,
         auto_hide_fullscreen,
+        retreat_style,
+        retreat_peek_amount,
         retreat_peek_alerts,
         retreat_hotkey,
     })
@@ -402,6 +437,28 @@ fn set_auto_hide_fullscreen(state: State<'_, AppState>, enabled: bool) -> bool {
     update_persisted_settings(&state, |s| s.auto_hide_fullscreen = enabled);
     state.fullscreen_ctrl.set_auto_hide_enabled(enabled);
     enabled
+}
+
+#[tauri::command]
+fn set_retreat_style(state: State<'_, AppState>, style: String) -> String {
+    let clean = if style.eq_ignore_ascii_case("peek") {
+        "peek".to_string()
+    } else {
+        "hide".to_string()
+    };
+    update_persisted_settings(&state, |s| s.retreat_style = clean.clone());
+    clean
+}
+
+#[tauri::command]
+fn set_retreat_peek_amount(state: State<'_, AppState>, amount: f32) -> f32 {
+    let clamped = if amount.is_finite() {
+        amount.clamp(0.15, 0.65)
+    } else {
+        0.35
+    };
+    update_persisted_settings(&state, |s| s.retreat_peek_amount = clamped);
+    clamped
 }
 
 #[tauri::command]
@@ -1620,6 +1677,8 @@ pub fn run() {
             set_agy_hook,
             set_codex_hook,
             set_auto_hide_fullscreen,
+            set_retreat_style,
+            set_retreat_peek_amount,
             set_retreat_peek_alerts,
             set_retreat_hotkey,
             get_fullscreen_state,
