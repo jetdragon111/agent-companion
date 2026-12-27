@@ -994,7 +994,7 @@
           fps120: "120 Auto",
           tipFps30: "Cap frame rate at 30 fps to save GPU/battery",
           tipFps60: "Smooth 60 fps cap with idle power saving",
-          tipFps120: "Runs smoothly at 120 fps while awake, with automatic power saving when drowsy, sleeping, or partially hidden",
+          tipFps120: "Runs at 60 fps normally and boosts to 120 fps on nearby gaze tracking, interaction, or motion",
           ambientRim: "Screen Rim Light",
           slRimIntensity: "Rim Light Intensity",
           audioReactive: "Audio Reactive",
@@ -1150,7 +1150,7 @@
           navAppearance: "캐릭터 · 화면",
           navRetreat: "숨기기 설정",
           navEffects: "효과 · 성능",
-          navSystem: "에이전트 · 시스템",
+          navSystem: "에이전트 연동 · 시스템",
           navInfo: "조작법 · 정보",
           btnBack: "뒤로",
           secCamera: "카메라 구도",
@@ -1169,7 +1169,7 @@
           fps120: "120 자동",
           tipFps30: "GPU/배터리 절약을 위해 최대 30 fps로 제한",
           tipFps60: "기본 60 fps 제한 + 유휴 시 자동 절전",
-          tipFps120: "깨어 있을 때 120 fps로 부드럽게 유지하고 졸림·수면·부분 숨김 시 자동 절전",
+          tipFps120: "평소 60 fps로 유지하고 근접 시선 추적·상호작용·큰 움직임 시에만 120 fps로 가변 부스트",
           ambientRim: "화면 빛 반사",
           slRimIntensity: "빛 반사 강도",
           audioReactive: "사운드 연동",
@@ -2707,7 +2707,10 @@
           requestAnimationFrame(updatePanelScrollAffordance);
         }
       }
-      document.getElementById("hudToggle").addEventListener("click", toggleHudVisibility);
+      const hudToggleBtn = document.getElementById("hudToggle");
+      hudToggleBtn?.addEventListener("pointerenter", () => bumpRenderActivity(true), { passive: true });
+      hudToggleBtn?.addEventListener("pointerdown", () => bumpRenderActivity(true), { passive: true });
+      hudToggleBtn?.addEventListener("click", toggleHudVisibility);
       if (controlPanelRootEl) {
         controlPanelRootEl.addEventListener("pointerdown", () => bumpRenderActivity(false), { passive: true });
         controlPanelRootEl.addEventListener("input", () => bumpRenderActivity(true), { passive: true });
@@ -3338,7 +3341,7 @@
         if (!isTauri && retreatStage === "visible") {
           const nx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
           const ny = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1;
-          rig.setPointerNormalized(nx, ny);
+          if (rig.setPointerNormalized(nx, ny)) bumpRenderActivity(true);
         }
 
         if (!pointerDown && e.target === canvas) {
@@ -4263,6 +4266,7 @@
         enterPeekStage("peek_test");
       };
 
+      retreatToggleEl?.addEventListener("pointerenter", () => bumpRenderActivity(true), { passive: true });
       retreatToggleEl?.addEventListener("pointerdown", () => bumpRenderActivity(true), { passive: true });
       retreatToggleEl?.addEventListener("click", () => toggleManualRetreat());
       edgeRetreatBarEl?.addEventListener("pointerenter", () => setPeekRestoreHover(true), { passive: true });
@@ -4785,7 +4789,9 @@
           const p = ev.payload;
           if (!p) return;
           if (!retreatDormant && retreatStage === "visible") {
-            rig.setGlobalPointer(p.dxNorm ?? 0, p.dyNorm ?? 0, p.distPx ?? 0);
+            if (rig.setGlobalPointer(p.dxNorm ?? 0, p.dyNorm ?? 0, p.distPx ?? 0)) {
+              bumpRenderActivity(true);
+            }
           }
           // Feed real-time global cursor into Destruction Mode even over transparent desktop margins
           // so working optics anticipate approaching weapons and move arms physically into place!
@@ -5157,14 +5163,25 @@
           if (peekRestoreHover && targetFps >= 60) {
             return targetFps;
           }
-          // Low-power eco cadence while settled in partial-hide (full targetFps resumes on glide/hop transitions)
-          return Math.min(targetFps, 18);
+          // Smooth 30 fps eco cadence while settled in partial-hide (full targetFps resumes on glide/hop transitions)
+          return Math.min(targetFps, 30);
         }
 
         if (targetFps >= 120) {
-          if (rig.stateName === "sleeping" && !pointerDown && !camSettling) return 15;
-          if (rig.stateName === "drowsy" && !pointerDown && !camSettling && now - lastBoostAt >= 650) return 30;
-          return 120;
+          const boostTrigger =
+            pointerDown ||
+            camSettling ||
+            now - lastBoostAt < 650 ||
+            rig.isHighMotion();
+          if (boostTrigger) {
+            boostHoldUntil = Math.max(boostHoldUntil, now + 550);
+          }
+          if (boostTrigger || now < boostHoldUntil) {
+            return 120;
+          }
+          if (rig.stateName === "sleeping") return 15;
+          if (rig.stateName === "drowsy") return 30;
+          return 60;
         }
 
         const activeState =

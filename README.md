@@ -90,7 +90,7 @@
   <img src="assets/preview/destruction_mode.webp" width="320" alt="Mecha-Shark Destruction Mode preview">
 </p>
 
-An optional 2.5D mechanical damage sandbox for **Mecha-Shark** (`Agent-Companion-Destruction-windows-x64.zip`), inspired by *Mechanical Destruction Simulation*. It is **OFF by default** (using zero extra VRAM until enabled in HUD > **Destruction Mode**) and can be restored instantly with 1-click **Repair All** (or <kbd>R</kbd>).
+An optional 2.5D mechanical damage sandbox for **Mecha-Shark** (`Agent-Companion-Destruction-windows-x64.zip`). It is **OFF by default** (using zero extra VRAM until enabled in HUD > **Destruction Mode**) and can be restored instantly with 1-click **Repair All** (or <kbd>R</kbd>).
 
 - **6 Tools + Hand Mode**: Switch between normal petting (`Hand`) and `Hammer`, `Laser`, `Railgun`, `Shock`, `Flamethrower`, and `Sticky Bomb` from a draggable, collapsible floating toolbar.
 - **Active Defense & Self-Aid**: Mecha-Shark physically guards incoming threats with 3-height arm poses, reacts to damaged optics or resting states, peels off sticky bombs, pats out fires, and covers leaking fuel tanks.
@@ -102,7 +102,7 @@ An optional 2.5D mechanical damage sandbox for **Mecha-Shark** (`Agent-Companion
 
 1. Download **`Agent-Companion-windows-x64.zip`** (lightweight companion-only Lite edition) or **`Agent-Companion-Destruction-windows-x64.zip`** (Full edition adding an opt-in 2.5D Mechanical Destruction Mode for Mecha-Shark) from [Releases](../../releases/latest).
 2. Extract the zip and run **`Agent-Companion.exe`**.
-3. Passive log watching works automatically for Antigravity and Codex. For instant turn/approval notifications, press <kbd>H</kbd> (or click the gear icon) > **System & Integration**, and optionally enable **Antigravity Global Hook** and/or **Codex Global Hook** (no Python required).
+3. Passive log watching works automatically for Antigravity and Codex. For instant turn/approval notifications, press <kbd>H</kbd> (or click the gear icon) > **Agent & System**, and optionally enable **Antigravity Global Hook** and/or **Codex Global Hook** (no Python required).
 
 Because this is an unsigned open-source build, Windows SmartScreen may warn on first launch. Click **More info > Run anyway**, or build from source below.
 
@@ -111,16 +111,16 @@ Because this is an unsigned open-source build, Windows SmartScreen may warn on f
 | Action | Control |
 |---|---|
 | Poke, rub, or pet | <kbd>Click</kbd> / <kbd>Drag</kbd> on character |
-| Pan viewpoint | <kbd>Right-Drag</kbd>, <kbd>Middle-Drag</kbd>, <kbd>Ctrl</kbd> + <kbd>Drag</kbd>, or HUD **Pan View** |
+| Pan viewpoint | <kbd>Right-Drag</kbd>, <kbd>Middle-Drag</kbd>, or <kbd>Ctrl</kbd> + <kbd>Drag</kbd> |
 | Zoom viewpoint | <kbd>Scroll</kbd> (**Reset** restores the current preset) |
 | Move / resize window | <kbd>Shift</kbd> + <kbd>Drag</kbd> or <kbd>Alt</kbd> + <kbd>Drag</kbd>; toggle HUD **Move / Resize Window** (or tray **Unlock Move & Resize**) |
-| Shortcuts | <kbd>H</kbd> toggle HUD, <kbd>1</kbd>-<kbd>9</kbd> preview states, <kbd>Esc</kbd> lock move/pan |
+| Shortcuts | <kbd>H</kbd> toggle HUD, <kbd>1</kbd>-<kbd>9</kbd> preview states, <kbd>Esc</kbd> lock move / go back |
 
 Open the HUD gear menu (`⚙` / <kbd>H</kbd>) to switch characters (`Mecha-Shark` / `Quasar`), language (`EN` / `한국어`), HUD theme (`Light` / `Dark`), skins, camera presets, SFX, FPS mode (`30 Eco` / `60 fps` / `120 Auto`), screen rim light, audio reactivity, agent hooks, startup/virtual-desktop toggles, and update checks. Right-click the system tray icon for quick recovery actions (`Toggle HUD`, `Unlock Move & Resize`, `Reset Position & Size`, `Quit`).
 
 ## Custom Skins
 
-1. Open the HUD (`⚙` / <kbd>H</kbd>) > **Character Skin** > click the folder icon (`%APPDATA%\AgentCompanion\skins\`, or `./skins/` next to a portable `.exe`).
+1. Open the HUD (`⚙` / <kbd>H</kbd>) > **Character & View** > **Character Skin** > click the folder icon (`%APPDATA%\AgentCompanion\skins\`, or `./skins/` next to a portable `.exe`).
 2. Add a folder containing transparent RGBA PNG or WebP layers aligned to the target canvas (`1752x2336` for Mecha-Shark, `1784x2240` for Quasar; for example `skins/my-skin/torso_base.png` or `.webp` and an optional `skin.json` such as `{"label": "my-skin", "character": "mecha_shark"}`).
 3. New or updated files reload automatically, or you can refresh manually using the HUD reload icon.
 
@@ -148,8 +148,8 @@ Yes. It runs standalone as a desktop companion out of the box. You can preview a
 <summary><b>Agent Integration, Local API &amp; Architecture</b></summary>
 
 ### Antigravity &amp; Codex Global Hooks, Watchers &amp; UIA
-- Enabling **System & Integration > Antigravity Global Hook** in the HUD adds `Agent-Companion.exe --hook` to `~/.gemini/config/hooks.json` (backing up the existing file to `hooks.json.bak`). During active Antigravity turns only, a read-only Windows UI Automation watcher captures live streaming replies (`responding`) and approval/choice prompts (`waiting`), and sleeps at 0% CPU while idle.
-- Enabling **System & Integration > Codex Global Hook** in the HUD merges non-blocking (`async: true`) `Agent-Companion.exe --hook-codex` entries into `~/.codex/hooks.json`, paired with a tiered `~/.codex/sessions/**/rollout-*.jsonl` watcher for live commentary, tool status, waiting prompts, and final replies.
+- Enabling **Agent & System > Antigravity Global Hook** in the HUD adds `Agent-Companion.exe --hook` to `~/.gemini/config/hooks.json` (backing up the existing file to `hooks.json.bak`). During active Antigravity turns only, a read-only Windows UI Automation watcher captures live streaming replies (`responding`) and approval/choice prompts (`waiting`), and sleeps at 0% CPU while idle.
+- Enabling **Agent & System > Codex Global Hook** in the HUD merges non-blocking (`async: true`) `Agent-Companion.exe --hook-codex` entries into `~/.codex/hooks.json`, paired with a tiered `~/.codex/sessions/**/rollout-*.jsonl` watcher for live commentary, tool status, waiting prompts, and final replies.
 - When both agents run together, Last-Active-Wins arbitration protects the currently active agent from passive `idle`/`done` events from the other agent. See [docs/STATE_BRIDGE.md](docs/STATE_BRIDGE.md) for the full state transition specification.
 
 ### Local HTTP / SSE API (`http://127.0.0.1:8765`)

@@ -102,7 +102,7 @@
 
 1. [Releases](../../releases/latest)에서 **`Agent-Companion-windows-x64.zip`**(가벼운 컴패니언 전용 Lite 에디션) 또는 **`Agent-Companion-Destruction-windows-x64.zip`**(Mecha-Shark 전용 선택형 2.5D 파괴 모드 포함 Full 에디션)을 받습니다.
 2. 압축을 풀고 **`Agent-Companion.exe`**를 실행합니다.
-3. Antigravity와 Codex는 로그 감시로 자동 연동됩니다. 즉시 반응/승인 알림까지 원하면 <kbd>H</kbd> 키(또는 우측 상단 톱니) > **시스템 · 연동**에서 **Antigravity 전역 훅** 및/또는 **Codex 전역 훅**을 선택적으로 켤 수 있습니다(Python 불필요).
+3. Antigravity와 Codex는 로그 감시로 자동 연동됩니다. 즉시 반응/승인 알림까지 원하면 <kbd>H</kbd> 키(또는 우측 상단 톱니) > **에이전트 연동 · 시스템**에서 **Antigravity 전역 훅** 및/또는 **Codex 전역 훅**을 선택적으로 켤 수 있습니다(Python 불필요).
 
 코드 서명이 없는 오픈소스 빌드라 첫 실행 시 Windows SmartScreen 경고가 뜰 수 있습니다. 이 경우 **추가 정보 > 실행**을 누르거나 아래 안내대로 직접 빌드해 사용하시면 됩니다.
 
@@ -111,16 +111,16 @@
 | 동작 | 조작 |
 |---|---|
 | 찌르기 · 문지르기 · 쓰다듬기 | 캐릭터 위에서 <kbd>클릭</kbd> / <kbd>드래그</kbd> |
-| 시점 이동 (팬) | <kbd>우클릭 드래그</kbd>, <kbd>가운데 버튼 드래그</kbd>, <kbd>Ctrl</kbd> + <kbd>드래그</kbd>, 또는 HUD **시점 이동** |
+| 시점 이동 (팬) | <kbd>우클릭 드래그</kbd>, <kbd>가운데 버튼 드래그</kbd>, 또는 <kbd>Ctrl</kbd> + <kbd>드래그</kbd> |
 | 확대 / 축소 | <kbd>마우스 휠</kbd> (**초기화**로 프리셋 복귀) |
-| 창 이동 / 크기 조절 | <kbd>Shift</kbd> + <kbd>드래그</kbd> 또는 <kbd>Alt</kbd> + <kbd>드래그</kbd> / HUD **창 이동/크기** (또는 트레이 **창 이동/크기 잠금 해제**) |
-| 단축키 | <kbd>H</kbd> HUD 열기/닫기, <kbd>1</kbd>-<kbd>9</kbd> 상태 미리보기, <kbd>Esc</kbd> 이동·팬 잠금 |
+| 창 이동 / 크기 조절 | <kbd>Shift</kbd> + <kbd>드래그</kbd> 또는 <kbd>Alt</kbd> + <kbd>드래그</kbd> / HUD **창 이동 / 크기** (또는 트레이 **창 이동/크기 잠금 해제**) |
+| 단축키 | <kbd>H</kbd> HUD 열기/닫기, <kbd>1</kbd>-<kbd>9</kbd> 상태 미리보기, <kbd>Esc</kbd> 창 이동 잠금 / 뒤로가기 |
 
 우측 상단 톱니(`⚙` / <kbd>H</kbd>) 메뉴에서 캐릭터(`Mecha-Shark` / `Quasar`), 언어(`EN` / `한국어`), HUD 테마(`라이트` / `다크`), 스킨, 카메라 구도, 효과음, FPS 모드(`30 절전` / `60 fps` / `120 자동`), 화면 빛 반사, 사운드 연동, 전역 훅, 자동 실행/가상 데스크톱 표시, 업데이트 확인을 설정할 수 있습니다. 시스템 트레이 우클릭 메뉴는 복구용 기본 동작(`Toggle HUD`, `Unlock Move & Resize`, `Reset Position & Size`, `Quit`)을 제공합니다.
 
 ## 커스텀 스킨
 
-1. HUD(`⚙` / <kbd>H</kbd>) > **캐릭터 스킨**의 폴더 아이콘을 눌러 스킨 폴더를 엽니다 (`%APPDATA%\AgentCompanion\skins\` 또는 포터블 `.exe` 옆 `./skins/`).
+1. HUD(`⚙` / <kbd>H</kbd>) > **캐릭터 · 화면** > **캐릭터 스킨**의 폴더 아이콘을 눌러 스킨 폴더를 엽니다 (`%APPDATA%\AgentCompanion\skins\` 또는 포터블 `.exe` 옆 `./skins/`).
 2. 대상 캐릭터 캔버스 크기에 맞춘 투명 RGBA PNG 또는 WebP 폴더를 넣습니다 (Mecha-Shark `1752x2336`, Quasar `1784x2240`; 예: `skins/my-skin/torso_base.png` 또는 `.webp`, 선택 `skin.json`: `{"label": "my-skin", "character": "mecha_shark"}`).
 3. 실행 중인 앱이 파일 변경을 감지해 바로 반영하며, HUD 새로고침 아이콘으로 수동 새로고침도 가능합니다.
 
@@ -148,8 +148,8 @@
 <summary><b>에이전트 연동 · 로컬 API · 아키텍처</b></summary>
 
 ### Antigravity 및 Codex 전역 훅 · 로그 감시기 · UIA
-- HUD의 **시스템 · 연동 > Antigravity 전역 훅**을 켜면 `~/.gemini/config/hooks.json`에 `Agent-Companion.exe --hook` 항목이 등록되며, 기존 파일은 `hooks.json.bak`으로 백업됩니다. Antigravity 턴이 진행 중일 때만 읽기 전용 Windows UI Automation 감시기가 동작해 실시간 응답 말풍선(`responding`)과 승인/선택 대기(`waiting`)를 표시하고, 유휴 상태에서는 CPU 0%로 대기합니다.
-- HUD의 **시스템 · 연동 > Codex 전역 훅**을 켜면 `~/.codex/hooks.json`에 비동기(`async: true`) `Agent-Companion.exe --hook-codex` 항목이 안전하게 병합되며, `~/.codex/sessions/**/rollout-*.jsonl` 감시기와 함께 중간 안내(commentary), 도구 상태, 승인 대기, 최종 응답을 실시간으로 반영합니다.
+- HUD의 **에이전트 연동 · 시스템 > Antigravity 전역 훅**을 켜면 `~/.gemini/config/hooks.json`에 `Agent-Companion.exe --hook` 항목이 등록되며, 기존 파일은 `hooks.json.bak`으로 백업됩니다. Antigravity 턴이 진행 중일 때만 읽기 전용 Windows UI Automation 감시기가 동작해 실시간 응답 말풍선(`responding`)과 승인/선택 대기(`waiting`)를 표시하고, 유휴 상태에서는 CPU 0%로 대기합니다.
+- HUD의 **에이전트 연동 · 시스템 > Codex 전역 훅**을 켜면 `~/.codex/hooks.json`에 비동기(`async: true`) `Agent-Companion.exe --hook-codex` 항목이 안전하게 병합되며, `~/.codex/sessions/**/rollout-*.jsonl` 감시기와 함께 중간 안내(commentary), 도구 상태, 승인 대기, 최종 응답을 실시간으로 반영합니다.
 - 두 에이전트를 동시에 켜두면 최근 활성 에이전트 우선(Last-Active-Wins) 규칙으로 작업 중인 에이전트의 상태를 보호합니다. 전체 상태 전환 구조는 [docs/STATE_BRIDGE.md](docs/STATE_BRIDGE.md)를 참고하세요.
 
 ### 로컬 HTTP / SSE API (`http://127.0.0.1:8765`)

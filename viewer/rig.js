@@ -987,7 +987,9 @@ export class MechaSharkRig {
       const distGain = 1.0 / (1.0 + Math.pow(Math.max(0, this.pointerDistNorm - 0.55) * 0.65, 2));
       this.gazeAttention = clamp(this.gazeAttention + Math.min(1.0, move * 5.0) * distGain, 0, 1);
       this.gazeStillTimer = 0;
+      return this.stateName !== "sleeping";
     }
+    return false;
   }
 
   /**
@@ -995,7 +997,7 @@ export class MechaSharkRig {
    */
   setGlobalPointer(dxNorm, dyNorm, distPx = 0) {
     const distNorm = distPx / 520.0;
-    this.setPointerNormalized(dxNorm, dyNorm, distNorm);
+    return this.setPointerNormalized(dxNorm, dyNorm, distNorm);
   }
 
   /**
