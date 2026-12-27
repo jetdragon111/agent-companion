@@ -323,10 +323,17 @@ fn normalize_inline_chips(raw_lines: &[&str]) -> Vec<String> {
             continue;
         }
 
-        let cleaned = cur.replace('\u{FFFC}', "");
-        let cleaned = cleaned.trim();
-        if !cleaned.is_empty() {
-            out.push(cleaned.to_string());
+        if cur.contains('\u{FFFC}') {
+            let owned = cur.replace('\u{FFFC}', "");
+            let cleaned = owned.trim();
+            if !cleaned.is_empty() {
+                out.push(cleaned.to_string());
+            }
+        } else {
+            let cleaned = cur.trim();
+            if !cleaned.is_empty() {
+                out.push(cleaned.to_string());
+            }
         }
         i += 1;
     }
@@ -690,16 +697,41 @@ mod win_uia {
         }
     }
 
-    fn window_class_name(hwnd: HWND) -> String {
+    fn is_chrome_widget_class(hwnd: HWND) -> bool {
+        const EXPECTED: &[u16] = &[
+            b'C' as u16, b'h' as u16, b'r' as u16, b'o' as u16, b'm' as u16, b'e' as u16,
+            b'_' as u16, b'W' as u16, b'i' as u16, b'd' as u16, b'g' as u16, b'e' as u16,
+            b't' as u16, b'W' as u16, b'i' as u16, b'n' as u16, b'_' as u16, b'1' as u16,
+        ];
         unsafe {
-            let mut buf = [0u16; 128];
+            let mut buf = [0u16; 32];
             let n = GetClassNameW(hwnd, &mut buf);
-            if n <= 0 {
-                return String::new();
+            n == EXPECTED.len() as i32 && &buf[..EXPECTED.len()] == EXPECTED
+        }
+    }
+
+    fn is_antigravity_hwnd(hwnd: HWND) -> bool {
+        if hwnd.0.is_null() {
+            return false;
+        }
+        unsafe {
+            if !IsWindow(Some(hwnd)).as_bool()
+                || !IsWindowVisible(hwnd).as_bool()
+                || IsIconic(hwnd).as_bool()
+            {
+                return false;
             }
-            OsString::from_wide(&buf[..n as usize])
-                .to_string_lossy()
-                .into_owned()
+            if !is_chrome_widget_class(hwnd) {
+                return false;
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == 0 || pid == std::process::id() {
+                return false;
+            }
+            process_exe_name(pid)
+                .map(|exe| exe.contains("antigravity"))
+                .unwrap_or(false)
         }
     }
 
@@ -708,8 +740,7 @@ mod win_uia {
             if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
                 return BOOL(1);
             }
-            let cls = window_class_name(hwnd);
-            if cls != "Chrome_WidgetWin_1" {
+            if !is_chrome_widget_class(hwnd) {
                 return BOOL(1);
             }
             let mut pid: u32 = 0;
@@ -819,22 +850,30 @@ mod win_uia {
 
         /// Read the active Antigravity chat document text via cached `IUIAutomationTextPattern`.
         pub fn read_chat_document_text(&mut self) -> Option<String> {
-            // Fast-path: reuse cached HWND while still valid, visible, and unminimized
-            // to avoid EnumWindows + OpenProcess across all desktop windows every 380ms.
+            // Fast-path: reuse cached HWND while still valid, visible, and unminimized,
+            // but follow focus immediately if the user switches to a different Antigravity window.
+            let fg = unsafe { GetForegroundWindow() };
             let hwnd = if let Some(cached) = self.cached_hwnd {
-                let still_valid = unsafe {
-                    IsWindow(Some(cached)).as_bool()
-                        && IsWindowVisible(cached).as_bool()
-                        && !IsIconic(cached).as_bool()
-                };
-                if still_valid {
-                    cached
-                } else {
-                    self.cached_hwnd = None;
+                let switched_fg = fg != cached && is_antigravity_hwnd(fg);
+                if switched_fg {
+                    self.cached_hwnd = Some(fg);
                     self.cached_tp = None;
-                    let found = find_antigravity_hwnd()?;
-                    self.cached_hwnd = Some(found);
-                    found
+                    fg
+                } else {
+                    let still_valid = unsafe {
+                        IsWindow(Some(cached)).as_bool()
+                            && IsWindowVisible(cached).as_bool()
+                            && !IsIconic(cached).as_bool()
+                    };
+                    if still_valid {
+                        cached
+                    } else {
+                        self.cached_hwnd = None;
+                        self.cached_tp = None;
+                        let found = find_antigravity_hwnd()?;
+                        self.cached_hwnd = Some(found);
+                        found
+                    }
                 }
             } else {
                 let found = find_antigravity_hwnd()?;

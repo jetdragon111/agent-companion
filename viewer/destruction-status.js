@@ -53,7 +53,7 @@ export const PART_ADJACENCY = Object.freeze({
   tail_back: Object.freeze(["pelvis_base", "legs_base"]),
 });
 
-export const PART_IGNITION_HEAT_THRESHOLD = 100;
+const PART_IGNITION_HEAT_THRESHOLD = 100;
 const PART_HEAT_COOL_PER_SEC = 11.5;
 
 function clamp(v, lo, hi) {
@@ -225,16 +225,24 @@ registerStatusEffect({
         inst.cookoff += 28.0 * inst.intensity * dt;
         if (inst.cookoff >= 100) {
           inst.cookoff = 0;
+          const prevFuel = tank.fuel;
           tank.hp = 0;
           tank.broken = true;
           tank.ruptured = true;
+          tank.fuel = Math.min(tank.fuel, 0.06);
+          mgr.ctrl.faults.fuelLevel = tank.fuel;
           const worldPt = mgr.resolveWorldPoint(inst);
           if (worldPt && mgr.ctrl.engine?.vfx?.spawnOilRupture) {
-            mgr.ctrl.engine.vfx.spawnOilRupture(worldPt.x, worldPt.y, {
-              layerId: inst.partId,
-              lx: inst.lx,
-              ly: inst.ly,
-            });
+            mgr.ctrl.engine.vfx.spawnOilRupture(
+              worldPt.x,
+              worldPt.y,
+              {
+                layerId: inst.partId,
+                lx: inst.lx,
+                ly: inst.ly,
+              },
+              prevFuel
+            );
           }
           if (worldPt && mgr.ctrl.engine?.vfx?.spawnFirePlume) {
             for (let k = 0; k < 6; k++) {
@@ -242,6 +250,13 @@ registerStatusEffect({
             }
           }
           mgr.ctrl.onSfx("dmg_breach", {});
+          if (mgr.ctrl._bubbleCooldown <= 0) {
+            mgr.ctrl.onBubble("fuel_rupture");
+            mgr.ctrl._bubbleCooldown = 4.5;
+          }
+          if (typeof mgr.ctrl.onStateChange === "function") {
+            mgr.ctrl.onStateChange();
+          }
         }
       }
       // Keep flame alive while fuel feeds it

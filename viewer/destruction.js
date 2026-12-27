@@ -369,6 +369,7 @@ export class DestructionController {
       if (this._canPlayToolSfx(sfxKey, 0.16)) this.onSfx(sfxKey, meta);
     };
     this._tmpOilAnchor = { layerId: "", lx: 0, ly: 0 };
+    this._guardSolveOut = { rot: 0, tx: 0, ty: 0 };
     this._bfsVisBuf = null;
     this._bfsIntBuf = null;
     this._bfsSeenBuf = null;
@@ -965,7 +966,12 @@ export class DestructionController {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      if (typeof gl.texStorage2D === "function") {
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      } else {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      }
       gl.bindTexture(gl.TEXTURE_2D, null);
     }
 
@@ -1054,23 +1060,26 @@ export class DestructionController {
   _addArmorWear(surf, lx, ly, radiusPx, delta) {
     if (!surf || !surf.wear || delta <= 0) return 0;
     const { mx, my, scaleX, scaleY } = this._localToMask(surf, lx, ly);
-    const r = Math.max(2.0, (radiusPx || 64) * ((scaleX + scaleY) * 0.5));
-    const maxR = Math.ceil(r);
+    const rPx = Math.max(8.0, radiusPx || 64);
+    const invMaskW = 1.0 / Math.max(1e-6, scaleX);
+    const invMaskH = 1.0 / Math.max(1e-6, scaleY);
+    const maxRx = Math.ceil(rPx * scaleX);
+    const maxRy = Math.ceil(rPx * scaleY);
     const { wear, w, h } = surf;
-    const ix0 = Math.max(0, Math.floor(mx - maxR));
-    const ix1 = Math.min(w - 1, Math.ceil(mx + maxR));
-    const iy0 = Math.max(0, Math.floor(my - maxR));
-    const iy1 = Math.min(h - 1, Math.ceil(my + maxR));
+    const ix0 = Math.max(0, Math.floor(mx - maxRx));
+    const ix1 = Math.min(w - 1, Math.ceil(mx + maxRx));
+    const iy0 = Math.max(0, Math.floor(my - maxRy));
+    const iy1 = Math.min(h - 1, Math.ceil(my + maxRy));
     const addPeak = delta * 255.0;
     for (let py = iy0; py <= iy1; py++) {
-      const dy = py - my;
+      const dyPx = (py - my) * invMaskH;
       const row = py * w;
       for (let px = ix0; px <= ix1; px++) {
-        const dx = px - mx;
-        const dist = Math.hypot(dx, dy);
-        if (dist > r) continue;
+        const dxPx = (px - mx) * invMaskW;
+        const distPx = Math.hypot(dxPx, dyPx);
+        if (distPx > rPx) continue;
         // Flat tough core (0..0.55r) with smooth falloff to edge so nearby follow-up hits build fatigue cleanly
-        const t = dist / r;
+        const t = distPx / rPx;
         const fall = t <= 0.55 ? 1.0 : Math.max(0, 1.0 - (t - 0.55) / 0.45);
         const add = Math.round(addPeak * fall);
         if (add > 0) {
@@ -1094,7 +1103,9 @@ export class DestructionController {
     const bb = layer?.activeBbox || layer?.def?.bbox;
     const bw = bb ? Math.max(40, bb[2] - bb[0]) : surf.texRect[2];
     const bh = bb ? Math.max(40, bb[3] - bb[1]) : surf.texRect[3];
-    const refMaskArea = Math.max(60, Math.round((bw * bh * 0.42) / (MASK_SCALE * MASK_SCALE)));
+    const cellArea =
+      (surf.texRect[2] / Math.max(1, surf.w)) * (surf.texRect[3] / Math.max(1, surf.h));
+    const refMaskArea = Math.max(60, Math.round((bw * bh * 0.42) / Math.max(1, cellArea)));
     const weighted = surf.breachPx * 1.0 + surf.wearPx * 0.85 + surf.crackPx * 0.24;
     return clamp(weighted / refMaskArea, 0, 1);
   }
@@ -1130,7 +1141,6 @@ export class DestructionController {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, surf.w, surf.h, gl.RGBA, gl.UNSIGNED_BYTE, surf.data);
     }
 
-    gl.bindTexture(gl.TEXTURE_2D, null);
     surf.dirty = false;
     surf.dMinX = surf.w;
     surf.dMinY = surf.h;
@@ -1192,18 +1202,18 @@ export class DestructionController {
     }
   }
 
-  _paintSpiderwebCracks(surf, mx, my, radiusMask, rays, seed, strength = 0.92) {
+  _paintSpiderwebCracks(surf, mx, my, radiusPx, rays, seed, strength = 0.92, scaleX = 1 / MASK_SCALE, scaleY = 1 / MASK_SCALE) {
     for (let i = 0; i < rays; i++) {
       let ang = (i / rays) * Math.PI * 2 + (hash2(i, seed, 1.3) - 0.5) * 0.55;
       let px = mx;
       let py = my;
-      const totalLen = radiusMask * (0.65 + hash2(i, seed, 4.7) * 0.65);
+      const totalLenPx = radiusPx * (0.65 + hash2(i, seed, 4.7) * 0.65);
       const segs = 4;
       for (let k = 0; k < segs; k++) {
         ang += (hash2(i * 11 + k, seed, 7.1) - 0.5) * 0.58;
-        const segLen = (totalLen / segs) * (0.75 + hash2(k, i + seed, 2.9) * 0.5);
-        const nx = px + Math.cos(ang) * segLen;
-        const ny = py + Math.sin(ang) * segLen;
+        const segLenPx = (totalLenPx / segs) * (0.75 + hash2(k, i + seed, 2.9) * 0.5);
+        const nx = px + Math.cos(ang) * segLenPx * scaleX;
+        const ny = py + Math.sin(ang) * segLenPx * scaleY;
         this._paintCrackLine(surf, px, py, nx, ny, strength * (1.0 - k * 0.16), k === 0 ? 1.45 : 1.05);
         if (k === 1 && hash2(i, k, seed + 13) > 0.48) {
           const forkAng = ang + (hash2(i, seed, 19.2) > 0.5 ? 0.68 : -0.68);
@@ -1211,8 +1221,8 @@ export class DestructionController {
             surf,
             nx,
             ny,
-            nx + Math.cos(forkAng) * segLen * 0.85,
-            ny + Math.sin(forkAng) * segLen * 0.85,
+            nx + Math.cos(forkAng) * segLenPx * 0.85 * scaleX,
+            ny + Math.sin(forkAng) * segLenPx * 0.85 * scaleY,
             strength * 0.62,
             0.9
           );
@@ -1265,26 +1275,27 @@ export class DestructionController {
    */
   _stampSurface(surf, lx, ly, spec) {
     const { mx, my, scaleX, scaleY } = this._localToMask(surf, lx, ly);
-    const scale = (scaleX + scaleY) * 0.5;
-    const breachR = (spec.breachRadiusPx || 0) * scale;
-    const internalR = (spec.internalRadiusPx || breachR * 0.92) * scale;
-    const scorchR = (spec.scorchRadiusPx || 0) * scale;
-    const heatR = (spec.heatRadiusPx || 0) * scale;
-    const crackR = (spec.crackRadiusPx || 0) * scale;
+    const breachRPx = spec.breachRadiusPx || 0;
+    const internalRPx = spec.internalRadiusPx || breachRPx * 0.92;
+    const scorchRPx = spec.scorchRadiusPx || 0;
+    const heatRPx = spec.heatRadiusPx || 0;
+    const crackRPx = spec.crackRadiusPx || 0;
     const seed = spec.seed || ++this._stampSeq;
     const internalDelta = spec.internalDamageDelta || 0;
 
-    const maxR = Math.ceil(Math.max(breachR * 1.48, internalR * 1.35, scorchR, heatR, 2));
+    const maxRPx = Math.max(breachRPx * 1.48, internalRPx * 1.35, scorchRPx, heatRPx, 8);
     const { data, w, h } = surf;
     const isNeckGuardedLayer = surf.layerId === "torso_base" || surf.layerId === "neck_collar";
     const neckIntMap = isNeckGuardedLayer ? (this.engine?.layerMap?.get(surf.layerId)?.internalSampleMap || null) : null;
     const [srx, sry, srw, srh] = surf.texRect;
     const invMaskW = srw / Math.max(1, w);
     const invMaskH = srh / Math.max(1, h);
-    const ix0 = Math.max(0, Math.floor(mx - maxR));
-    const ix1 = Math.min(w - 1, Math.ceil(mx + maxR));
-    const iy0 = Math.max(0, Math.floor(my - maxR));
-    const iy1 = Math.min(h - 1, Math.ceil(my + maxR));
+    const maxRx = Math.ceil(maxRPx * scaleX);
+    const maxRy = Math.ceil(maxRPx * scaleY);
+    const ix0 = Math.max(0, Math.floor(mx - maxRx));
+    const ix1 = Math.min(w - 1, Math.ceil(mx + maxRx));
+    const iy0 = Math.max(0, Math.floor(my - maxRy));
+    const iy1 = Math.min(h - 1, Math.ceil(my + maxRy));
 
     const tilt = hash2(seed, lx * 0.013, ly * 0.017) * Math.PI * 2;
     const cosT = Math.cos(tilt);
@@ -1292,36 +1303,38 @@ export class DestructionController {
     const aspect = 0.78 + hash2(seed + 5.1, ly * 0.011, lx * 0.019) * 0.44;
     const invAspect = 1.0 / aspect;
     const jagAmp = spec.jaggedness ?? 0.46;
-    const noiseFreq = 2.1 / Math.max(4.0, breachR || internalR || 8.0);
+    const noiseFreqPx = 2.1 / Math.max(16.0, breachRPx || internalRPx || 32.0);
     const chipAng1 = hash2(seed, 3.7, 9.1) * Math.PI * 2;
     const chipAng2 = chipAng1 + 1.4 + hash2(seed, 8.3, 2.4) * 2.1;
 
     for (let py = iy0; py <= iy1; py++) {
-      const dy = py - my;
+      const dyPx = (py - my) * invMaskH;
+      const cy = sry + (py + 0.5) * invMaskH;
       for (let px = ix0; px <= ix1; px++) {
-        const dx = px - mx;
-        const dist = Math.hypot(dx, dy);
-        if (dist > maxR) continue;
+        const dxPx = (px - mx) * invMaskW;
+        const distPx = Math.hypot(dxPx, dyPx);
+        if (distPx > maxRPx) continue;
         const idx = (py * w + px) * 4;
         const prevR = data[idx];
 
-        const rx = (dx * cosT + dy * sinT) * aspect;
-        const ry = (-dx * sinT + dy * cosT) * invAspect;
-        const ellipDist = Math.hypot(rx, ry);
-        const fbm = fbmNoise2D(px * noiseFreq, py * noiseFreq, seed) - 0.5;
-        const ang = Math.atan2(dy, dx);
+        const rx = (dxPx * cosT + dyPx * sinT) * aspect;
+        const ry = (-dxPx * sinT + dyPx * cosT) * invAspect;
+        const ellipDistPx = Math.hypot(rx, ry);
+        const cx = srx + (px + 0.5) * invMaskW;
+        const fbm = fbmNoise2D(cx * noiseFreqPx, cy * noiseFreqPx, seed) - 0.5;
+        const ang = Math.atan2(dyPx, dxPx);
         const chip =
           Math.max(0, Math.cos(ang - chipAng1) - 0.62) * 0.34 +
           Math.max(0, Math.cos(ang - chipAng2) - 0.68) * 0.28;
 
-        if (breachR > 0.5) {
+        if (breachRPx > 2.0) {
           const canBreachCell =
             !isNeckGuardedLayer ||
-            !this._isProtectedNeckSocket(surf.layerId, srx + (px + 0.5) * invMaskW, sry + (py + 0.5) * invMaskH, neckIntMap);
+            !this._isProtectedNeckSocket(surf.layerId, cx, cy, neckIntMap);
           if (canBreachCell) {
-            const effR = breachR * (1.0 + fbm * jagAmp * 2.0 + chip);
-            if (ellipDist < effR * 1.22) {
-              const norm = ellipDist / Math.max(0.5, effR);
+            const effRPx = breachRPx * (1.0 + fbm * jagAmp * 2.0 + chip);
+            if (ellipDistPx < effRPx * 1.22) {
+              const norm = ellipDistPx / Math.max(2.0, effRPx);
               const bVal = clamp(1.0 - (norm - 0.74) / 0.36, 0, 1) * (spec.breachStrength ?? 1.0);
               const bByte = clampByte(Math.round(bVal * EXT_BREACH_CAP_BYTE));
               if (bByte > data[idx]) data[idx] = bByte;
@@ -1329,9 +1342,9 @@ export class DestructionController {
           }
         }
 
-        if (internalDelta > 0.01 && internalR > 0.5 && prevR >= EXT_BREACH_CAP_BYTE - 18) {
-          const effIR = internalR * (1.0 + fbm * 0.22);
-          const normI = ellipDist / Math.max(0.5, effIR);
+        if (internalDelta > 0.01 && internalRPx > 2.0 && prevR >= EXT_BREACH_CAP_BYTE - 18) {
+          const effIRPx = internalRPx * (1.0 + fbm * 0.22);
+          const normI = ellipDistPx / Math.max(2.0, effIRPx);
           if (normI < 1.0) {
             // C1-smooth cubic bell ((1 - r^2)^2) + asymptotic accumulation so repeated hits deepen
             // the 3D concave bowl smoothly without hard puddle edges or flat 255 plateaus
@@ -1348,15 +1361,15 @@ export class DestructionController {
         if (prevR < 115 && nextR >= 115) surf.breachPx++;
         if (prevR < 175 && nextR >= 175) surf.wearPx++;
 
-        if (scorchR > 0.5 && dist < scorchR) {
+        if (scorchRPx > 2.0 && distPx < scorchRPx) {
           const sNoise = 0.82 + (fbm + 0.5) * 0.36;
-          const fall = Math.pow(1.0 - dist / scorchR, 1.35) * sNoise;
+          const fall = Math.pow(1.0 - distPx / scorchRPx, 1.35) * sNoise;
           const sByte = clampByte(Math.round(fall * (spec.scorchStrength ?? 0.75) * 255));
           data[idx + 2] = clampByte(Math.max(data[idx + 2], sByte));
         }
 
-        if (heatR > 0.5 && dist < heatR) {
-          const hNorm = dist / heatR;
+        if (heatRPx > 2.0 && distPx < heatRPx) {
+          const hNorm = distPx / heatRPx;
           const hFall = spec.heatRing
             ? Math.exp(-Math.pow((hNorm - 0.78) * 3.4, 2))
             : Math.pow(1.0 - hNorm, 1.2);
@@ -1375,13 +1388,14 @@ export class DestructionController {
 
     this._markDirtyRect(surf, ix0, iy0, ix1, iy1);
 
-    if (crackR > 1.0 && (spec.crackRays || 0) > 0) {
-      this._paintSpiderwebCracks(surf, mx, my, crackR, spec.crackRays, seed, spec.crackStrength ?? 0.9);
-      const crPad = Math.ceil(crackR * 1.55) + 2;
-      this._markDirtyRect(surf, Math.floor(mx - crPad), Math.floor(my - crPad), Math.ceil(mx + crPad), Math.ceil(my + crPad));
+    if (crackRPx > 4.0 && (spec.crackRays || 0) > 0) {
+      this._paintSpiderwebCracks(surf, mx, my, crackRPx, spec.crackRays, seed, spec.crackStrength ?? 0.9, scaleX, scaleY);
+      const crPadX = Math.ceil(crackRPx * 1.55 * scaleX) + 2;
+      const crPadY = Math.ceil(crackRPx * 1.55 * scaleY) + 2;
+      this._markDirtyRect(surf, Math.floor(mx - crPadX), Math.floor(my - crPadY), Math.ceil(mx + crPadX), Math.ceil(my + crPadY));
     }
 
-    if (breachR > 0.5 && !spec.skipIslandPrune) {
+    if (breachRPx > 2.0 && !spec.skipIslandPrune) {
       if (this._pruneFloatingArmorIslands(surf) > 0) {
         this._markDirtyRect(surf, 0, 0, w - 1, h - 1);
       }
@@ -1898,8 +1912,12 @@ export class DestructionController {
    * bombs without revealing outer shoulder sockets) and subtle vertical shoulder shrug.
    */
   _solveArmRigidGuard(side, poseName, aimX, aimY) {
+    const out = this._guardSolveOut;
     const sideCalib = this._guardCalib[side];
-    if (!sideCalib) return { rot: 0, tx: 0, ty: 0 };
+    if (!sideCalib) {
+      out.rot = 0; out.tx = 0; out.ty = 0;
+      return out;
+    }
     const cfg = sideCalib[poseName] || sideCalib.normal;
     const sideSign = side === "left" ? 1 : -1;
     const [px, py] = sideCalib.pivot;
@@ -1934,7 +1952,10 @@ export class DestructionController {
     const maxShrug = clamp(cfg.shrugMaxPx ?? 0, 0, 4);
     const shrugY = maxShrug > 0 ? clamp((aimY - rotShieldY) * 0.12, -maxShrug, maxShrug) : 0;
 
-    return { rot, tx: compTx + protractX, ty: compTy + shrugY };
+    out.rot = rot;
+    out.tx = compTx + protractX;
+    out.ty = compTy + shrugY;
+    return out;
   }
 
   _chooseGuardPoseForY(currentPose, aimY, H) {
@@ -2552,14 +2573,8 @@ export class DestructionController {
         this._blindReaction.x = blindBodyPt.x;
         this._blindReaction.y = blindBodyPt.y;
         this._blindReaction.holdTimer = BLIND_GUARD_HOLD_SEC;
-        if (!this._blindReaction.active) {
-          this._blindReaction.pending = true;
-          this._blindReaction.delayTimer = BLIND_REACTION_LATENCY_SEC;
-        } else {
-          // Shift belatedly from old guard spot to newly struck spot after reaction beat
-          this._blindReaction.pending = true;
-          this._blindReaction.delayTimer = BLIND_REACTION_LATENCY_SEC;
-        }
+        this._blindReaction.pending = true;
+        this._blindReaction.delayTimer = BLIND_REACTION_LATENCY_SEC;
       }
     }
 
@@ -3039,7 +3054,7 @@ export class DestructionController {
     if (!toolDef || (toolDef.mode !== "drag" && toolDef.mode !== "hybrid")) return null;
 
     const target = this._resolveTargetLayer(hit);
-    if (!target) {
+    if (!target || this.debris?.isSevered(target.layerId)) {
       this._dragLast = null;
       return null;
     }
@@ -3061,6 +3076,7 @@ export class DestructionController {
           (target.layerId === "arm_left" && this._isArmPhysicallyGuarding("left")) ||
           (target.layerId === "arm_right" && this._isArmPhysicallyGuarding("right"));
         const stepWearDelta = isGuardedArm ? armorDmgCfg.guarded : armorDmgCfg.normal;
+        let anyBreach = false;
         for (let i = 1; i <= steps; i++) {
           const u = i / steps;
           const sx = prev.lx + (target.lx - prev.lx) * u;
@@ -3071,8 +3087,8 @@ export class DestructionController {
             stepWear = this._addArmorWear(surf, sx, sy, armorRadPx, stepWearDelta);
           }
           const stepShouldBreach = alreadyBreached || stepWear >= 0.995;
-          const stepSpec = {
-            ...(typeof toolDef.buildStamp === "function"
+          const rawSpec =
+            typeof toolDef.buildStamp === "function"
               ? toolDef.buildStamp({
                   shouldBreach: stepShouldBreach,
                   isInternalHit: alreadyBreached,
@@ -3080,11 +3096,37 @@ export class DestructionController {
                   isDragStep: true,
                   localWear: stepWear,
                 })
-              : toolDef.stamp),
+              : toolDef.stamp;
+          let stepBreachR = rawSpec.breachRadiusPx || 0;
+          let stepCrackR = rawSpec.crackRadiusPx || 0;
+          let stepScorchR = rawSpec.scorchRadiusPx || 0;
+          if (target.layerId === "dorsal_fin") {
+            if (surf.breachPx >= 110) {
+              stepBreachR = 0;
+            } else if (stepBreachR > 0) {
+              const finMaxR = toolDef.damageType === "shear" ? 11 : 17;
+              const finScale = toolDef.damageType === "shear" ? 0.48 : 0.30;
+              stepBreachR = Math.min(finMaxR, stepBreachR * finScale);
+            }
+            stepCrackR = Math.min(stepCrackR, 72);
+            stepScorchR = Math.min(stepScorchR, 68);
+          }
+          const stepSpec = {
+            ...rawSpec,
+            breachRadiusPx: stepBreachR,
+            breachStrength: stepBreachR > 0 ? rawSpec.breachStrength : 0,
+            crackRadiusPx: stepCrackR,
+            scorchRadiusPx: stepScorchR,
             seed: ++this._stampSeq,
+            skipIslandPrune: true,
           };
+          if (stepBreachR > 2.0) anyBreach = true;
           this._stampSurface(surf, sx, sy, stepSpec);
           if (i === steps) this._recordArmSleeveStamp(target.layerId, sx, sy, stepSpec, stepWearDelta, armorRadPx);
+        }
+        // Run island pruning ONCE after the entire drag interpolation burst instead of per step (up to 10x faster)
+        if (anyBreach && this._pruneFloatingArmorIslands(surf) > 0) {
+          this._markDirtyRect(surf, 0, 0, surf.w - 1, surf.h - 1);
         }
         skipPrimaryStamp = true;
       }
@@ -3748,12 +3790,15 @@ export class DestructionController {
     // 2. Fuel tank active draining while leaking (suppressed 70% while `plug_leak` hand covers abdomen!)
     const tank = this.components.fuel_tank;
     const plugScale = this.selfAid.plugActive ? 0.30 : 1.0;
-    if (tank.leaking && tank.fuel > 0) {
-      const drainRate = (0.010 + (1.0 - tank.hp) * 0.022) * plugScale;
-      tank.fuel = Math.max(0, tank.fuel - drainRate * safeDt);
-      this.faults.fuelLevel = tank.fuel;
+    if (tank.leaking) {
+      if (tank.fuel > 0.001) {
+        const drainRate = (0.010 + (1.0 - tank.hp) * 0.022) * plugScale;
+        tank.fuel = Math.max(0, tank.fuel - drainRate * safeDt);
+        this.faults.fuelLevel = tank.fuel;
+      }
       if (tank.fuel <= 0.001) {
         tank.fuel = 0;
+        this.faults.fuelLevel = 0;
         tank.leaking = false;
         this.faults.oilLeakActive = false;
       }

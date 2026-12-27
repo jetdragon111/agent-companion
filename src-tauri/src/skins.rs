@@ -229,6 +229,9 @@ pub fn discover_skins(url_prefix: &str) -> Vec<ExternalSkin> {
     let mut map: BTreeMap<String, ExternalSkin> = BTreeMap::new();
 
     for root in candidate_skin_roots() {
+        let Ok(canon_root) = fs::canonicalize(&root) else {
+            continue;
+        };
         let Ok(entries) = fs::read_dir(&root) else {
             continue;
         };
@@ -239,6 +242,13 @@ pub fn discover_skins(url_prefix: &str) -> Vec<ExternalSkin> {
                 continue;
             };
             let path = entry.path();
+            if let Ok(canon) = fs::canonicalize(&path) {
+                if !canon.starts_with(&canon_root) {
+                    continue;
+                }
+            } else {
+                continue;
+            }
             if meta.is_dir() {
                 folders.push(path);
             } else if meta.is_file() {
@@ -246,7 +256,17 @@ pub fn discover_skins(url_prefix: &str) -> Vec<ExternalSkin> {
             }
         }
         folders.sort();
-        files.sort_by(|a, b| a.0.cmp(&b.0));
+        // Sort single-file skins so `.webp` precedes `.png` for the same stem (matching folder skin precedence)
+        files.sort_by(|a, b| {
+            let ext_a = normalized_skin_ext(&a.0).unwrap_or("");
+            let ext_b = normalized_skin_ext(&b.0).unwrap_or("");
+            let rank_a = if ext_a == "webp" { 0u8 } else { 1u8 };
+            let rank_b = if ext_b == "webp" { 0u8 } else { 1u8 };
+            a.0.file_stem()
+                .cmp(&b.0.file_stem())
+                .then(rank_a.cmp(&rank_b))
+                .then(a.0.cmp(&b.0))
+        });
 
         // Pass 1: Folder skins always take deterministic precedence over single-file skins (matches resolve_skin_png)
         for path in folders {

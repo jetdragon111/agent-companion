@@ -482,8 +482,10 @@ vec3 applySuitPattern(vec3 baseRgb, vec4 rawTex, vec2 uv, vec2 localPos, float p
 }
 
 void main() {
-  // Evaluate screen-space footprint in uniform control flow before any conditional discard/branch
-  float pxFootprint = max(fwidth(vLocalPos.x), fwidth(vLocalPos.y));
+  // Evaluate screen-space footprint in uniform control flow only when suit weave or fallback rim needs it
+  float pxFootprint = (uSuitPattern > 0.001 || (uRimIntensity > 0.002 && uUseRimMask == 0))
+    ? max(fwidth(vLocalPos.x), fwidth(vLocalPos.y))
+    : 1.0;
 
   vec4 tex = texture(uTex, vTexCoord);
   if (tex.a < 0.004) discard;
@@ -1033,6 +1035,7 @@ export class WebGL2RigEngine {
     this.canvas = canvas;
     this.gl = canvas.getContext("webgl2", {
       alpha: true,
+      depth: false,
       antialias: false,
       premultipliedAlpha: false,
       preserveDrawingBuffer: false,
@@ -1138,6 +1141,10 @@ export class WebGL2RigEngine {
     this._tmpLocalMat = mat3Identity();
     this._tmpBloomLocal = mat3Identity();
     this._tmpBloomWorld = mat3Identity();
+    this._tailF = [0, 0];
+    this._tailFx = [0, 0];
+    this._tailFy = [0, 0];
+    this._tailUnw = [0, 0];
     this._scratchCanvas = null;
     this._scratchCtx = null;
     this._canvasRect = null;
@@ -1466,7 +1473,12 @@ export class WebGL2RigEngine {
       this._disposeBakedTorso();
       outTex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, outTex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      if (typeof gl.texStorage2D === "function") {
+        const levels = Math.floor(Math.log2(Math.max(w, h))) + 1;
+        gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, w, h);
+      } else {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      }
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -1590,7 +1602,7 @@ export class WebGL2RigEngine {
         !isMaskLayer &&
         !isBakedTorsoSource &&
         (Boolean(def.mesh?.softMuscle) || Math.max(texRect[2], texRect[3]) >= 160);
-      const texture = this._createTexture(source, needMipmap);
+      const texture = this._createTexture(source, needMipmap, isBakedTorsoSource);
       const rimMeta = this._layerRimMeta(def);
       const rimMaskTex = rimMeta.canHaveRim
         ? this._bakeLayerRimMask(texture, texRect, rimMeta.rimRadius)
@@ -2594,14 +2606,14 @@ export class WebGL2RigEngine {
           this._disposeBakedTorso();
         }
       });
-      // Evict inactive external skin assets so switching between multiple skins never accumulates VRAM
+      // Evict inactive cached layer assets (both external skins and overridden base layers) so swapping skins never accumulates VRAM
       const activeTextures = new Set();
       for (const l of this.layers) {
         if (l.texture) activeTextures.add(l.texture);
         if (l.basePoseAsset?.texture) activeTextures.add(l.basePoseAsset.texture);
       }
       for (const [key, asset] of [...this._layerAssetCache.entries()]) {
-        if (this._isExternalCacheKey(key) && !activeTextures.has(asset.texture)) {
+        if (!activeTextures.has(asset.texture)) {
           this._layerAssetCache.delete(key);
           this._disposeAsset(asset);
         }
@@ -2748,12 +2760,20 @@ export class WebGL2RigEngine {
     });
   }
 
-  _createTexture(source, needMipmap = true) {
+  _createTexture(source, needMipmap = true, allowLazyMipmap = false) {
     const gl = this.gl;
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    const sw = source.width || source.naturalWidth || 0;
+    const sh = source.height || source.naturalHeight || 0;
+    if (!allowLazyMipmap && typeof gl.texStorage2D === "function" && sw > 0 && sh > 0) {
+      const levels = needMipmap ? Math.floor(Math.log2(Math.max(sw, sh))) + 1 : 1;
+      gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, sw, sh);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    }
     if (needMipmap) {
       gl.generateMipmap(gl.TEXTURE_2D);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -3141,7 +3161,7 @@ export class WebGL2RigEngine {
    * Exact CPU mirror of VERT_SRC `tail_bend` (uDeformMode == 2): optional bottom-belly bulge
    * followed by 3-segment spine FK + smooth LBS so hit-testing and VFX match the visually curled tail.
    */
-  _evalTailBendLocal(layer, lx, ly) {
+  _evalTailBendLocalInto(layer, lx, ly, out) {
     let py = ly;
     if (this.tailBellyBulge[0] > 0.01) {
       const [bulgePx, cx, rx, sy] = this.tailBellyBulge;
@@ -3160,7 +3180,9 @@ export class WebGL2RigEngine {
 
     const dp = layer.pose?.deformParams;
     if (!dp || (Math.abs(dp[0]) < 1e-4 && Math.abs(dp[1]) < 1e-4 && Math.abs(dp[2]) < 1e-4)) {
-      return [lx, py];
+      out[0] = lx;
+      out[1] = py;
+      return out;
     }
 
     const aLen = Math.hypot(this.tailAxis[0], this.tailAxis[1]) || 1.0;
@@ -3208,7 +3230,13 @@ export class WebGL2RigEngine {
     bx = bx + (q2x - bx) * t2;
     by = by + (q2y - by) * t2;
 
-    return [pivX + ax * bx + px * by, pivY + ay * bx + pyAxis * by];
+    out[0] = pivX + ax * bx + px * by;
+    out[1] = pivY + ay * bx + pyAxis * by;
+    return out;
+  }
+
+  _evalTailBendLocal(layer, lx, ly) {
+    return this._evalTailBendLocalInto(layer, lx, ly, this._tailF);
   }
 
   /**
@@ -3218,20 +3246,26 @@ export class WebGL2RigEngine {
   _unwarpTailBendLocal(layer, targetX, targetY) {
     const dp = layer.pose?.deformParams;
     const hasBend = Boolean(dp && (Math.abs(dp[0]) >= 1e-4 || Math.abs(dp[1]) >= 1e-4 || Math.abs(dp[2]) >= 1e-4));
+    const out = this._tailUnw;
     if (!hasBend) {
-      return [targetX, this._unwarpLocalY(layer, targetX, targetY)];
+      out[0] = targetX;
+      out[1] = this._unwarpLocalY(layer, targetX, targetY);
+      return out;
     }
 
     let x = targetX;
     let y = targetY;
     const eps = 1.0;
+    const f = this._tailF;
+    const fx = this._tailFx;
+    const fy = this._tailFy;
     for (let iter = 0; iter < 6; iter++) {
-      const f = this._evalTailBendLocal(layer, x, y);
+      this._evalTailBendLocalInto(layer, x, y, f);
       const ex = targetX - f[0];
       const ey = targetY - f[1];
       if (ex * ex + ey * ey < 0.04) break;
-      const fx = this._evalTailBendLocal(layer, x + eps, y);
-      const fy = this._evalTailBendLocal(layer, x, y + eps);
+      this._evalTailBendLocalInto(layer, x + eps, y, fx);
+      this._evalTailBendLocalInto(layer, x, y + eps, fy);
       const j00 = (fx[0] - f[0]) / eps;
       const j10 = (fx[1] - f[1]) / eps;
       const j01 = (fy[0] - f[0]) / eps;
@@ -3243,7 +3277,9 @@ export class WebGL2RigEngine {
       x += Math.max(-240, Math.min(240, dx));
       y += Math.max(-240, Math.min(240, dy));
     }
-    return [x, y];
+    out[0] = x;
+    out[1] = y;
+    return out;
   }
 
   /**
@@ -4134,8 +4170,11 @@ export class WebGL2RigEngine {
         gl.uniform4f(u.tailBellyBulge, 0.0, 0.5, 0.25, 0.7);
         gl.uniform2f(u.pivotPx, 0.0, 0.0);
         gl.uniform1i(u.deformMode, 2);
+        state.lastDeformMode = 2;
         gl.uniform3f(u.tint, 1.0, 1.0, 1.0);
+        state.lastTintR = 1.0; state.lastTintG = 1.0; state.lastTintB = 1.0;
         gl.uniform1f(u.intensity, 1.0);
+        state.lastIntensity = 1.0;
       }
 
       const sx = (c.flipX ? -1.0 : 1.0) * (c.width / strip.baseW);
@@ -4145,7 +4184,11 @@ export class WebGL2RigEngine {
       gl.bindTexture(gl.TEXTURE_2D, asset.texture);
       gl.uniform2f(u.texelSize, 1.0 / Math.max(1, asset.width), 1.0 / Math.max(1, asset.height));
       gl.uniformMatrix3fv(u.worldMat, false, cMat);
-      gl.uniform1f(u.opacity, c.opacity ?? 1.0);
+      const cOp = c.opacity ?? 1.0;
+      if (cOp !== state.lastOpacity) {
+        gl.uniform1f(u.opacity, cOp);
+        state.lastOpacity = cOp;
+      }
       gl.uniform4f(u.deformParams, c.a0, c.a1, c.a2, 0.0);
       gl.drawElements(gl.TRIANGLES, strip.count, gl.UNSIGNED_SHORT, 0);
     }
@@ -4259,6 +4302,7 @@ export class WebGL2RigEngine {
     const rState = this._renderState || (this._renderState = {
       blendMode: -1,
       lastUseMask: -1,
+      lastMaskLayer: null,
       lastUseRimMask: -1,
       lastUseDamage: -1,
       lastHasInternal: -1,
@@ -4269,9 +4313,16 @@ export class WebGL2RigEngine {
       lastCableFade: -1,
       lastRimInt: -1,
       lastRimRad: -1,
+      lastDeformMode: -1,
+      lastTintR: -1,
+      lastTintG: -1,
+      lastTintB: -1,
+      lastIntensity: -1,
+      lastOpacity: -1,
     });
     rState.blendMode = -1;
     rState.lastUseMask = -1;
+    rState.lastMaskLayer = null;
     rState.lastUseRimMask = -1;
     rState.lastUseDamage = -1;
     rState.lastHasInternal = -1;
@@ -4282,6 +4333,13 @@ export class WebGL2RigEngine {
     rState.lastCableFade = -1;
     rState.lastRimInt = -1;
     rState.lastRimRad = -1;
+    rState.lastDeformMode = -1;
+    rState.lastTintR = -1;
+    rState.lastTintG = -1;
+    rState.lastTintB = -1;
+    rState.lastIntensity = -1;
+    rState.lastOpacity = -1;
+    const destructionOn = Boolean(this.destruction?.enabled);
 
     const danglingList = this.destruction?.getDanglingCables?.();
     const hasDangling = Boolean(danglingList && danglingList.length > 0 && this._danglingStripMesh);
@@ -4349,21 +4407,24 @@ export class WebGL2RigEngine {
 
       const maskLayer = layer.clipMaskLayer;
       if (maskLayer) {
-        gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, maskLayer.texture);
+        if (rState.lastMaskLayer !== maskLayer) {
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, maskLayer.texture);
+          gl.uniformMatrix3fv(u.invMaskMat, false, maskLayer.invWorldMat);
+          const mRect = maskLayer.texRect;
+          gl.uniform4f(
+            u.maskRect,
+            mRect ? mRect[0] : 0,
+            mRect ? mRect[1] : 0,
+            mRect ? mRect[2] : this.canvasWidth,
+            mRect ? mRect[3] : this.canvasHeight
+          );
+          rState.lastMaskLayer = maskLayer;
+        }
         if (rState.lastUseMask !== 1) {
           gl.uniform1i(u.useMask, 1);
           rState.lastUseMask = 1;
         }
-        gl.uniformMatrix3fv(u.invMaskMat, false, maskLayer.invWorldMat);
-        const mRect = maskLayer.texRect;
-        gl.uniform4f(
-          u.maskRect,
-          mRect ? mRect[0] : 0,
-          mRect ? mRect[1] : 0,
-          mRect ? mRect[2] : this.canvasWidth,
-          mRect ? mRect[3] : this.canvasHeight
-        );
       } else if (rState.lastUseMask !== 0) {
         gl.uniform1i(u.useMask, 0);
         rState.lastUseMask = 0;
@@ -4371,7 +4432,10 @@ export class WebGL2RigEngine {
 
       gl.uniformMatrix3fv(u.worldMat, false, layer.worldMat);
       gl.uniform2f(u.pivotPx, layer.pivotPx[0], layer.pivotPx[1]);
-      gl.uniform1i(u.deformMode, dMode);
+      if (dMode !== rState.lastDeformMode) {
+        gl.uniform1i(u.deformMode, dMode);
+        rState.lastDeformMode = dMode;
+      }
 
       if (dMode !== 0) {
         gl.uniform4f(u.deformParams, p.deformParams[0], p.deformParams[1], p.deformParams[2], p.deformParams[3]);
@@ -4392,9 +4456,19 @@ export class WebGL2RigEngine {
         gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
         rState.blendMode = 0;
       }
-      gl.uniform3f(u.tint, p.tint[0], p.tint[1], p.tint[2]);
-      gl.uniform1f(u.intensity, p.intensity);
-      gl.uniform1f(u.opacity, p.opacity);
+      const tr = p.tint[0], tg = p.tint[1], tb = p.tint[2];
+      if (tr !== rState.lastTintR || tg !== rState.lastTintG || tb !== rState.lastTintB) {
+        gl.uniform3f(u.tint, tr, tg, tb);
+        rState.lastTintR = tr; rState.lastTintG = tg; rState.lastTintB = tb;
+      }
+      if (p.intensity !== rState.lastIntensity) {
+        gl.uniform1f(u.intensity, p.intensity);
+        rState.lastIntensity = p.intensity;
+      }
+      if (p.opacity !== rState.lastOpacity) {
+        gl.uniform1f(u.opacity, p.opacity);
+        rState.lastOpacity = p.opacity;
+      }
       if (rState.lastIsBloom !== 0) {
         gl.uniform1i(u.isBloom, 0);
         rState.lastIsBloom = 0;
@@ -4449,28 +4523,32 @@ export class WebGL2RigEngine {
         }
       }
 
-      // Bind damage slot TEXTURE3 BEFORE querying/uploading dirty damage mask so _uploadSurface
-      // never clobbers TEXTURE0 (uTex) on layers without clipMask or rimMask (e.g. jaw_lower)!
-      gl.activeTexture(gl.TEXTURE3);
-      const dmgTex = this.destruction ? this.destruction.getLayerDamageTexture(layer.id) : null;
-      if (dmgTex) {
-        gl.bindTexture(gl.TEXTURE_2D, dmgTex);
-        if (rState.lastUseDamage !== 1) {
-          gl.uniform1i(u.useDamage, 1);
-          rState.lastUseDamage = 1;
-        }
-        const internalMode = layer.internalTexture
-          ? 1
-          : layer.id === "brow_l" || layer.id === "brow_r" || layer.id === "dorsal_fin" || layer.def?.breachCutout
-          ? 2
-          : 0;
-        if (internalMode === 1) {
-          gl.activeTexture(gl.TEXTURE4);
-          gl.bindTexture(gl.TEXTURE_2D, layer.internalTexture);
-        }
-        if (rState.lastHasInternal !== internalMode) {
-          gl.uniform1i(u.hasInternalTex, internalMode);
-          rState.lastHasInternal = internalMode;
+      // Bind damage slot TEXTURE3 only when Destruction Mode is active (avoids 20 redundant activeTexture calls/frame when OFF)
+      if (destructionOn) {
+        gl.activeTexture(gl.TEXTURE3);
+        const dmgTex = this.destruction.getLayerDamageTexture(layer.id);
+        if (dmgTex) {
+          gl.bindTexture(gl.TEXTURE_2D, dmgTex);
+          if (rState.lastUseDamage !== 1) {
+            gl.uniform1i(u.useDamage, 1);
+            rState.lastUseDamage = 1;
+          }
+          const internalMode = layer.internalTexture
+            ? 1
+            : layer.id === "brow_l" || layer.id === "brow_r" || layer.id === "dorsal_fin" || layer.def?.breachCutout
+            ? 2
+            : 0;
+          if (internalMode === 1) {
+            gl.activeTexture(gl.TEXTURE4);
+            gl.bindTexture(gl.TEXTURE_2D, layer.internalTexture);
+          }
+          if (rState.lastHasInternal !== internalMode) {
+            gl.uniform1i(u.hasInternalTex, internalMode);
+            rState.lastHasInternal = internalMode;
+          }
+        } else if (rState.lastUseDamage !== 0) {
+          gl.uniform1i(u.useDamage, 0);
+          rState.lastUseDamage = 0;
         }
       } else if (rState.lastUseDamage !== 0) {
         gl.uniform1i(u.useDamage, 0);
@@ -4501,9 +4579,12 @@ export class WebGL2RigEngine {
           rState.blendMode = 1;
         }
         gl.uniformMatrix3fv(u.worldMat, false, bloomWorld);
-        gl.uniform3f(u.tint, p.tint[0], p.tint[1], p.tint[2]);
-        gl.uniform1f(u.intensity, p.intensity * 0.95);
-        gl.uniform1f(u.opacity, p.opacity * p.bloom);
+        const bInt = p.intensity * 0.95;
+        const bOp = p.opacity * p.bloom;
+        gl.uniform1f(u.intensity, bInt);
+        gl.uniform1f(u.opacity, bOp);
+        rState.lastIntensity = bInt;
+        rState.lastOpacity = bOp;
         gl.uniform1i(u.isBloom, 1);
         rState.lastIsBloom = 1;
         if (rState.lastSuitPattern !== 0.0) {

@@ -32,6 +32,7 @@ const ALERT_EVENTS = new Set([
   "dmg_explosion",
   "dmg_sever",
   "dmg_repair",
+  "retreat_land",
 ]);
 
 export class MechaSharkSFX {
@@ -432,6 +433,7 @@ export class MechaSharkSFX {
     g.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.105);
+    this._lastEndTime = Math.max(this._lastEndTime, now + 0.11);
   }
 
   _playTailWhoosh(now) {

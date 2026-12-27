@@ -1072,23 +1072,6 @@ impl StateHub {
         snap
     }
 
-    fn apply_and_broadcast(
-        &self,
-        state: &str,
-        source: &str,
-        detail: &str,
-        camera: Option<String>,
-        bubble: &str,
-        bubbles: Vec<String>,
-    ) -> WidgetStateSnapshot {
-        let snap = {
-            let mut g = self.lock_inner();
-            self.apply_locked(&mut g, state, source, detail, camera, bubble, bubbles)
-        };
-        self.emit_snapshot(&snap);
-        snap
-    }
-
     fn apply_if_gen_and_broadcast(
         &self,
         expected_gen: u64,
@@ -1307,7 +1290,21 @@ impl StateHub {
         if should_broadcast {
             let first = filtered.first().cloned().unwrap_or_default();
             let detail = if is_final { "replying" } else { "streaming" };
-            self.apply_and_broadcast("responding", "uia-stream", detail, None, &first, filtered);
+            if self
+                .apply_if_gen_and_broadcast(
+                    gen,
+                    None,
+                    "responding",
+                    "uia-stream",
+                    detail,
+                    None,
+                    &first,
+                    filtered,
+                )
+                .is_none()
+            {
+                return;
+            }
         }
 
         // Short safety auto-decay so `responding` never lingers if streaming pauses or `Stop` hook is disabled
@@ -1620,16 +1617,6 @@ impl StateHub {
         }
     }
 
-    pub fn is_preserving_recent_tool_error(&self) -> bool {
-        let g = self.lock_inner();
-        g.current.state == "error"
-            && matches!(
-                g.current.source.as_str(),
-                "hook:PostToolUse" | "watcher" | "codex:hook:PostToolUse" | "codex:watcher"
-            )
-            && (now_secs() - g.current.updated_at) < 2.2
-    }
-
     pub fn is_preserving_recent_tool_error_for(&self, kind: AgentKind) -> bool {
         let g = self.lock_inner();
         g.current.state == "error"
@@ -1651,19 +1638,18 @@ impl StateHub {
         if clean.is_empty() {
             return false;
         }
-        let meta = {
-            let g = self.lock_inner();
+        let snap = {
+            let mut g = self.lock_inner();
             if g.current.state != "responding" || !g.current.bubbles.is_empty() {
                 return false;
             }
-            (
-                g.current.source.clone(),
-                g.current.detail.clone(),
-                g.current.camera.clone(),
-            )
+            let src = g.current.source.clone();
+            let det = g.current.detail.clone();
+            let cam = g.current.camera.clone();
+            let first = clean[0].clone();
+            self.apply_locked(&mut g, "responding", &src, &det, cam, &first, clean)
         };
-        let first = clean[0].clone();
-        self.apply_and_broadcast("responding", &meta.0, &meta.1, meta.2, &first, clean);
+        self.emit_snapshot(&snap);
         true
     }
 
@@ -1744,14 +1730,18 @@ impl StateHub {
         } else {
             &first.detail
         };
-        let first_payload = self.apply_and_broadcast(
+        let Some(first_payload) = self.apply_if_gen_and_broadcast(
+            gen,
+            None,
             &first.state,
             source,
             first_detail,
             first.camera.clone(),
             &first_b,
             first_bubbles.clone(),
-        );
+        ) else {
+            return Ok(self.snapshot());
+        };
 
         if steps.len() > 1 || (first_need_extract && first_bubbles.is_empty()) {
             let hub = Arc::clone(self);
@@ -3286,21 +3276,17 @@ fn parse_codex_delta_event(path: &Path, chunk: &str) -> Option<CodexEvent> {
                             .unwrap_or("");
                         let reply_key = build_codex_reply_key(&norm_path, turn_id, &text);
                         if phase == "commentary" {
-                            if commentary.is_none() {
-                                commentary = Some(CodexEvent::Commentary {
-                                    reply_key,
-                                    text,
-                                    sig: format!("codex|msg_commentary|{ord}|{msg_id}|{ts}"),
-                                });
-                            }
+                            commentary = Some(CodexEvent::Commentary {
+                                reply_key,
+                                text,
+                                sig: format!("codex|msg_commentary|{ord}|{msg_id}|{ts}"),
+                            });
                         } else if phase == "final_answer" || phase == "final" {
-                            if final_reply.is_none() {
-                                final_reply = Some(CodexEvent::FinalReply {
-                                    reply_key,
-                                    text,
-                                    sig: format!("codex|msg_final|{ord}|{msg_id}|{ts}"),
-                                });
-                            }
+                            final_reply = Some(CodexEvent::FinalReply {
+                                reply_key,
+                                text,
+                                sig: format!("codex|msg_final|{ord}|{msg_id}|{ts}"),
+                            });
                         }
                     } else if role == "user" && !text.trim_start().starts_with("<environment_context>") {
                         final_reply = None;
@@ -3506,7 +3492,7 @@ fn dispatch_codex_watcher_event(hub: &Arc<StateHub>, path: &Path, ev: CodexEvent
     match ev {
         CodexEvent::UserPrompt { .. } => {
             hub.mark_codex_turn_activity(true);
-            if !hub.is_preserving_recent_tool_error() {
+            if !hub.is_preserving_recent_tool_error_for(AgentKind::Codex) {
                 let (cur_state, cur_source, _, _) = hub.state_and_source();
                 if cur_state != "thinking" || AgentKind::from_source(&cur_source) != AgentKind::Codex {
                     let _ = hub.set_state(
@@ -3646,7 +3632,7 @@ fn dispatch_codex_watcher_event(hub: &Arc<StateHub>, path: &Path, ev: CodexEvent
         }
         CodexEvent::AnalyzingResults { tool_name, .. } => {
             hub.mark_codex_turn_activity(true);
-            if !hub.is_preserving_recent_tool_error() {
+            if !hub.is_preserving_recent_tool_error_for(AgentKind::Codex) {
                 let (cur_state, _, _, _) = hub.state_and_source();
                 if cur_state != "thinking" && cur_state != "responding" && cur_state != "done" {
                     let _ = hub.set_state(
@@ -3715,14 +3701,18 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
         let mut seen_keys: HashMap<PathBuf, String> = HashMap::new();
         let mut hot_paths: Vec<PathBuf> = Vec::new();
         let mut initial_seeded = false;
-        let mut last_full_scan = Instant::now() - ACTIVE_FULL_SCAN_INTERVAL;
+        let mut last_full_scan = Instant::now()
+            .checked_sub(ACTIVE_FULL_SCAN_INTERVAL)
+            .unwrap_or_else(Instant::now);
 
         let mut codex_mtimes: HashMap<PathBuf, f64> = HashMap::new();
         let mut codex_offsets: HashMap<PathBuf, u64> = HashMap::new();
         let mut codex_seen_keys: HashMap<PathBuf, String> = HashMap::new();
         let mut codex_hot_paths: Vec<PathBuf> = Vec::new();
         let mut codex_initial_seeded = false;
-        let mut codex_last_full_scan = Instant::now() - ACTIVE_FULL_SCAN_INTERVAL;
+        let mut codex_last_full_scan = Instant::now()
+            .checked_sub(ACTIVE_FULL_SCAN_INTERVAL)
+            .unwrap_or_else(Instant::now);
 
         // Seed initial latest reply key asynchronously off the UI thread so startup never blocks on disk I/O
         let init_key = tokio::task::spawn_blocking(|| {
@@ -3785,7 +3775,7 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                             match ev {
                                 TranscriptEvent::UserPrompt { .. } => {
                                     hub.mark_turn_activity(true, false);
-                                    if !hub.is_preserving_recent_tool_error() {
+                                    if !hub.is_preserving_recent_tool_error_for(AgentKind::Antigravity) {
                                         let (cur_state, _, _, _) = hub.state_and_source();
                                         if cur_state != "thinking" {
                                             let _ = hub.set_state(
@@ -3803,7 +3793,7 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                                 }
                                 TranscriptEvent::SystemWake { .. } => {
                                     hub.mark_turn_activity(false, true);
-                                    if !hub.is_preserving_recent_tool_error() {
+                                    if !hub.is_preserving_recent_tool_error_for(AgentKind::Antigravity) {
                                         let (cur_state, _, _, _) = hub.state_and_source();
                                         if cur_state != "thinking" && cur_state != "responding" && cur_state != "done" {
                                             let _ = hub.set_state(
@@ -3902,7 +3892,7 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                                             if !sentences.is_empty() {
                                                 hub.record_announced_reply_key(build_reply_key(&path, &latest, &sentences[0]));
                                             }
-                                            if !hub.is_preserving_recent_tool_error() {
+                                            if !hub.is_preserving_recent_tool_error_for(AgentKind::Antigravity) {
                                                 let (cur_state, _, _, _) = hub.state_and_source();
                                                 if cur_state != "thinking" && cur_state != "responding" && cur_state != "done" {
                                                     let _ = hub.set_state(

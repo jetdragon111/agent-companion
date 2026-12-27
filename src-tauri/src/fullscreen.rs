@@ -545,6 +545,20 @@ impl FullscreenController {
         }
     }
 
+    pub fn shutdown(&self) {
+        #[cfg(windows)]
+        {
+            use windows::Win32::Foundation::{LPARAM, WPARAM};
+            use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+            let tid = self.thread_id.load(Ordering::Acquire);
+            if tid != 0 {
+                unsafe {
+                    let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+    }
+
     fn post_reconfigure(&self) {
         #[cfg(windows)]
         {
@@ -826,7 +840,9 @@ pub fn spawn_fullscreen_and_hotkey_worker(
             .stack_size(512 * 1024)
             .spawn(move || {
                 use windows::Win32::System::Threading::GetCurrentThreadId;
-                use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
+                use windows::Win32::UI::Accessibility::{
+                    SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK,
+                };
                 use windows::Win32::UI::Input::KeyboardAndMouse::{
                     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL,
                     MOD_NOREPEAT,
@@ -849,16 +865,25 @@ pub fn spawn_fullscreen_and_hotkey_worker(
                 let mut debouncer = FullscreenDebouncer::new();
                 let mut timer_id: usize = 0;
                 let mut current_interval_ms: u32 = 0;
-                let mut win_hook = unsafe {
-                    SetWinEventHook(
-                        EVENT_SYSTEM_FOREGROUND,
-                        EVENT_SYSTEM_FOREGROUND,
-                        None,
-                        Some(win_event_foreground_proc),
-                        0,
-                        0,
-                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-                    )
+                let mut win_hook: HWINEVENTHOOK = Default::default();
+
+                let sync_win_hook = |hook: &mut HWINEVENTHOOK, want: bool| {
+                    if want && hook.is_invalid() {
+                        *hook = unsafe {
+                            SetWinEventHook(
+                                EVENT_SYSTEM_FOREGROUND,
+                                EVENT_SYSTEM_FOREGROUND,
+                                None,
+                                Some(win_event_foreground_proc),
+                                0,
+                                0,
+                                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                            )
+                        };
+                    } else if !want && !hook.is_invalid() {
+                        let _ = unsafe { UnhookWinEvent(*hook) };
+                        *hook = Default::default();
+                    }
                 };
 
                 let apply_hotkey = |want: bool| {
@@ -933,10 +958,12 @@ pub fn spawn_fullscreen_and_hotkey_worker(
 
                 // Apply initial config
                 apply_hotkey(ctrl.hotkey_desired.load(Ordering::Acquire));
+                sync_win_hook(&mut win_hook, ctrl.auto_hide_enabled.load(Ordering::Acquire));
                 update_timer(&mut timer_id, &mut current_interval_ms, desired_interval());
+                ctrl.mark_reconfigured();
 
                 let mut msg = MSG::default();
-                while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+                while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
                     match msg.message {
                         WM_HOTKEY => {
                             if msg.wParam.0 as i32 == HOTKEY_ID_RETREAT {
@@ -951,6 +978,7 @@ pub fn spawn_fullscreen_and_hotkey_worker(
                         WM_APP_RECONFIGURE => {
                             apply_hotkey(ctrl.hotkey_desired.load(Ordering::Acquire));
                             let auto_on = ctrl.auto_hide_enabled.load(Ordering::Acquire);
+                            sync_win_hook(&mut win_hook, auto_on);
                             if !auto_on {
                                 if let Some(cleared) = debouncer.reset() {
                                     emit_if_changed(cleared);

@@ -923,6 +923,14 @@
           ? "../assets/"
           : `../assets/${initEntry.assetsBase}`;
 
+      // Hydrate saved suit finish before loadManifest() so torso_base mipmap generation matches user setting
+      try {
+        const savedSm = parseFloat(localStorage.getItem("mechaShark.suitSmooth"));
+        if (!Number.isNaN(savedSm)) engine.suitSmooth = Math.max(0, Math.min(1, savedSm));
+        const savedPt = parseFloat(localStorage.getItem("mechaShark.suitPattern"));
+        if (!Number.isNaN(savedPt)) engine.suitPattern = Math.max(0, Math.min(1, savedPt));
+      } catch (_) {}
+
       let manifest = await engine.loadManifest(initManifestUrl, initAssetsBase);
 
       let rig = new MechaSharkRig(engine, manifest, {
@@ -980,7 +988,7 @@
           btnBack: "Back",
           tipHudToggle: "Toggle HUD (H)",
           tipMuteToggle: "Toggle mute",
-          tipAlertsOnly: "Play state alerts only (silence touch & work ticks)",
+          tipAlertsOnly: "Play alerts and interaction sounds only (silence ambient state cues)",
           tipUnlockMove: "Unlock overlay window drag and edge resize handles",
           tipReloadSkins: "Scan for installed skin packs",
           tipOpenSkins: "Open Skins Folder",
@@ -1064,7 +1072,6 @@
           toastDestructionOn: "Destruction Mode ON",
           lblAutoGuard: "Auto Guard",
           btnRepairAll: "Repair All",
-          btnRepairShort: "Repair",
           tipRepairAll: "Repair All (R)",
           toolHand: "Hand (Interact / Pet)",
           btnHandMode: "Hand (Pet)",
@@ -1169,7 +1176,7 @@
           btnBack: "뒤로",
           tipHudToggle: "설정 창 열기 / 닫기 (H)",
           tipMuteToggle: "효과음 음소거 전환",
-          tipAlertsOnly: "상태 알림음만 재생 (터치·작업 효과음 끄기)",
+          tipAlertsOnly: "알림음과 상호작용 효과음만 재생 (대기·작업 상태음 끄기)",
           tipUnlockMove: "오버레이 창 이동 및 테두리 크기 조절 잠금 해제",
           tipReloadSkins: "설치된 스킨 팩 다시 스캔",
           tipOpenSkins: "스킨 폴더 열기",
@@ -1253,7 +1260,6 @@
           toastDestructionOn: "파괴 모드 켜짐",
           lblAutoGuard: "자동 방어 (가드)",
           btnRepairAll: "전체 수리",
-          btnRepairShort: "수리",
           tipRepairAll: "전체 수리 (R)",
           toolHand: "손 (쓰다듬기 · 일반 조작)",
           btnHandMode: "손 (쓰다듬기)",
@@ -1758,8 +1764,17 @@
           const curEntry = characterList.find((c) => c.id === currentCharId);
           navSumAppearanceEl.textContent = curEntry?.label || formatDisplayName(currentCharId);
         }
-        if (showDestruction && localStorage.getItem("mechaShark.destructionEnabled") === "1" && !destruction.enabled) {
+        let savedDestrOn = false;
+        try {
+          savedDestrOn = localStorage.getItem("mechaShark.destructionEnabled") === "1";
+        } catch (_) {}
+        if (showDestruction && savedDestrOn && !destruction.enabled) {
+          const prevCueReady = armCueReady;
+          armCueReady = false;
           destruction.setEnabled(true);
+          syncDestructionUi();
+          armCueReady = prevCueReady;
+          return;
         }
         syncDestructionUi();
       }
@@ -2656,9 +2671,7 @@
 
       function applyBackdrop(mode) {
         document.documentElement.classList.toggle("transparent-mode", mode === "transparent");
-        document.body.classList.remove("transparent-mode", "checker-mode");
-        if (mode === "transparent") document.body.classList.add("transparent-mode");
-        if (mode === "checker") document.body.classList.add("checker-mode");
+        document.body.classList.toggle("transparent-mode", mode === "transparent");
       }
 
       function syncHudViewportLayout() {
@@ -3265,11 +3278,13 @@
         bumpRenderActivity();
       });
       if (DESTRUCTION_FEATURE_ENABLED) {
-        const savedAutoGuard = localStorage.getItem("mechaShark.destructionAutoGuard");
-        if (savedAutoGuard === "0") destruction.setAutoGuard(false);
-        if (destruction.isSupported?.() && localStorage.getItem("mechaShark.destructionEnabled") === "1") {
-          destruction.setEnabled(true);
-        }
+        try {
+          const savedAutoGuard = localStorage.getItem("mechaShark.destructionAutoGuard");
+          if (savedAutoGuard === "0") destruction.setAutoGuard(false);
+          if (destruction.isSupported?.() && localStorage.getItem("mechaShark.destructionEnabled") === "1") {
+            destruction.setEnabled(true);
+          }
+        } catch (_) {}
       }
       armCueReady = true;
       for (const btn of allDtoolBtns) {
@@ -4117,7 +4132,6 @@
           edge,
           dock,
           dormant,
-          fullscreen: autoFullscreenActive,
         }).catch(() => edge);
       }
 
@@ -4574,6 +4588,9 @@
       if (params.get("transparent") === "1") applyBackdrop("transparent");
       if (params.get("hud") === "0") document.body.classList.add("hud-hidden");
       if (params.get("hud") === "1") document.body.classList.remove("hud-hidden");
+      if (controlPanelRootEl) {
+        controlPanelRootEl.inert = document.body.classList.contains("hud-hidden");
+      }
       if (params.get("fps")) applyFpsCap(Number(params.get("fps")));
 
       // Phase C (P3-8): ?debugSeams=1 live socket/seam marker overlay (URL query or console API only)
@@ -5410,7 +5427,6 @@
             if (fpsLabel) fpsLabel.textContent = currentFpsDisplay;
             if (fpsLabelSub) fpsLabelSub.textContent = currentFpsDisplay;
             refreshStateStatusTooltip();
-            syncPeekPreviewBtnUi();
           }
           fpsFrames = 0;
           fpsAccum = 0;

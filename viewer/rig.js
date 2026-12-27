@@ -2627,22 +2627,18 @@ export class MechaSharkRig {
       const pivY = pelvisLayer.pivotPx[1];
       const cosR = Math.cos(pr);
       const sinR = Math.sin(pr);
-      const hipSocketDisp = (hx, hy) => {
-        const dx = hx - pivX;
-        const dy = hy - pivY;
-        return [
-          px + (dx * cosR - dy * sinR - dx),
-          py + (dx * sinR + dy * cosR - dy),
-        ];
-      };
 
       if (legLLayer) {
         const p = legLLayer.pose;
         p.opacity = legLSev ? 0.0 : 1.0;
         const hl = sockets?.hipLeft || [1140, 1472];
-        const [hlDx, hlDy] = hipSocketDisp(hl[0], hl[1]);
+        const dx = hl[0] - pivX;
+        const dy = hl[1] - pivY;
         p.tx = 0; p.ty = 0; p.rot = 0;
-        p.deformParams[0] = hlDx; p.deformParams[1] = hlDy; p.deformParams[2] = this.legExtendPx; p.deformParams[3] = 1.0;
+        p.deformParams[0] = px + (dx * cosR - dy * sinR - dx);
+        p.deformParams[1] = py + (dx * sinR + dy * cosR - dy);
+        p.deformParams[2] = this.legExtendPx;
+        p.deformParams[3] = 1.0;
         p.softJiggle[0] = 0; p.softJiggle[1] = 0; p.softJiggle[2] = thighLSX; p.softJiggle[3] = thighLSY;
         this._writePokeImpulse(p.softImpulse, "leg_left", physStr);
       }
@@ -2650,9 +2646,13 @@ export class MechaSharkRig {
         const p = legRLayer.pose;
         p.opacity = legRSev ? 0.0 : 1.0;
         const hr = sockets?.hipRight || [612, 1472];
-        const [hrDx, hrDy] = hipSocketDisp(hr[0], hr[1]);
+        const dx = hr[0] - pivX;
+        const dy = hr[1] - pivY;
         p.tx = 0; p.ty = 0; p.rot = 0;
-        p.deformParams[0] = hrDx; p.deformParams[1] = hrDy; p.deformParams[2] = this.legExtendPx; p.deformParams[3] = 1.0;
+        p.deformParams[0] = px + (dx * cosR - dy * sinR - dx);
+        p.deformParams[1] = py + (dx * sinR + dy * cosR - dy);
+        p.deformParams[2] = this.legExtendPx;
+        p.deformParams[3] = 1.0;
         p.softJiggle[0] = 0; p.softJiggle[1] = 0; p.softJiggle[2] = thighRSX; p.softJiggle[3] = thighRSY;
         this._writePokeImpulse(p.softImpulse, "leg_right", physStr);
       }
@@ -2712,19 +2712,17 @@ export class MechaSharkRig {
     const selfAidAction = dmgFaults?.selfAidAction || "none";
     const selfAidSide = dmgFaults?.selfAidSide || null;
     const selfAidPhase = dmgFaults?.selfAidPhase || 0;
-    const selfAidRotFor = (side) => {
-      if (selfAidSide !== side || selfAidAction === "none") return 0;
-      if (selfAidAction === "brush_off") return Math.sin(selfAidPhase) * 0.095;
-      if (selfAidAction === "pat_fire") return Math.sin(selfAidPhase) * 0.070;
-      if (selfAidAction === "plug_leak") return Math.sin(selfAidPhase) * 0.015;
-      return 0;
-    };
-    const selfAidTyFor = (side) => {
-      if (selfAidSide !== side || selfAidAction === "none") return 0;
-      if (selfAidAction === "pat_fire") return Math.abs(Math.sin(selfAidPhase)) * 7.5;
-      if (selfAidAction === "brush_off") return Math.cos(selfAidPhase) * 5.0;
-      return 0;
-    };
+    let selfAidRot = 0;
+    let selfAidTy = 0;
+    if (selfAidAction === "brush_off") {
+      selfAidRot = Math.sin(selfAidPhase) * 0.095;
+      selfAidTy = Math.cos(selfAidPhase) * 5.0;
+    } else if (selfAidAction === "pat_fire") {
+      selfAidRot = Math.sin(selfAidPhase) * 0.070;
+      selfAidTy = Math.abs(Math.sin(selfAidPhase)) * 7.5;
+    } else if (selfAidAction === "plug_leak") {
+      selfAidRot = Math.sin(selfAidPhase) * 0.015;
+    }
 
     const armLLayer = L.armL;
     if (armLLayer) {
@@ -2734,10 +2732,10 @@ export class MechaSharkRig {
       // Clean distortion-free rigid guard rotation anchored to collarbone seam (0px collarbone gap, 0% warp)
       const armLDroopY = dmgFaults?.armLDisabled || coreOffline || headSevered ? 12.0 : 0.0;
       p.tx = shLX + (canSteerL ? dmgThreat.armLTx : 0);
-      p.ty = shLY + this._smoothArmLiftY + armLDroopY + (canSteerL ? dmgThreat.armLTy + selfAidTyFor("left") : 0);
+      p.ty = shLY + this._smoothArmLiftY + armLDroopY + (canSteerL ? dmgThreat.armLTy + (selfAidSide === "left" ? selfAidTy : 0) : 0);
       p.rot = clamp(
         (armLHasGuardSprite ? clamp(armLRot * 0.45, -0.05, 0.05) : armLRot) +
-          (canSteerL ? dmgThreat.armLRot + selfAidRotFor("left") : 0),
+          (canSteerL ? dmgThreat.armLRot + (selfAidSide === "left" ? selfAidRot : 0) : 0),
         -0.32,
         0.32
       );
@@ -2753,10 +2751,10 @@ export class MechaSharkRig {
       const canSteerR = Boolean(dmgThreat && !dmgFaults?.armRDisabled && !dmgFaults?.armRSevered && !coreOffline && !headSevered && !armRShorted);
       const armRDroopY = dmgFaults?.armRDisabled || coreOffline || headSevered ? 12.0 : 0.0;
       p.tx = shRX + (canSteerR ? dmgThreat.armRTx : 0);
-      p.ty = shRY + this._smoothArmLiftY + armRDroopY + (canSteerR ? dmgThreat.armRTy + selfAidTyFor("right") : 0);
+      p.ty = shRY + this._smoothArmLiftY + armRDroopY + (canSteerR ? dmgThreat.armRTy + (selfAidSide === "right" ? selfAidTy : 0) : 0);
       p.rot = clamp(
         (armRHasGuardSprite ? clamp(armRRot * 0.45, -0.05, 0.05) : armRRot) +
-          (canSteerR ? dmgThreat.armRRot + selfAidRotFor("right") : 0),
+          (canSteerR ? dmgThreat.armRRot + (selfAidSide === "right" ? selfAidRot : 0) : 0),
         -0.32,
         0.32
       );
@@ -3166,8 +3164,6 @@ export class MechaSharkRig {
         ? Math.max(coreConvulse > 0 ? 3 : 1, Math.min(2, dmgHeat))
         : Math.max(this.overheatTier, dmgHeat);
       vc.overheatScale = coreOffline ? (coreConvulse > 0 ? 1.0 : 0.55) : dmgHeat > this.overheatTier ? 0.85 : this.overheatVfxScale;
-      vc.sleepy = coreOffline ? 0 : this.sleepyFactor;
-      vc.happiness = coreOffline ? 0 : this._happiness;
       this.engine.vfx.update(safeDt, vc);
     }
   }

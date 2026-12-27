@@ -968,7 +968,7 @@ for (const name of fs.readdirSync(VIEWER_SRC)) {
 const pythonWebpBin = detectPythonWebp();
 const useOxipng = pythonWebpBin ? false : hasOxipng();
 const stats = [];
-// Stage all characters registered in `assets/characters/registry.json` (plus legacy root fallback if present)
+// Stage all characters registered in `assets/characters/registry.json`
 const regSrc = path.join(ASSETS_SRC, "characters", "registry.json");
 if (fs.existsSync(regSrc)) {
   const distChars = path.join(distAssets, "characters");
@@ -977,20 +977,12 @@ if (fs.existsSync(regSrc)) {
   const reg = JSON.parse(fs.readFileSync(regSrc, "utf-8"));
   for (const entry of reg.characters || []) {
     if (!entry || !entry.id) continue;
-    const isRoot = entry.manifest === "manifest.json" || entry.assetsBase === "./";
-    const charSrc = isRoot ? ASSETS_SRC : path.join(ASSETS_SRC, "characters", entry.id);
-    const charDst = isRoot ? distAssets : path.join(distChars, entry.id);
+    const charSrc = path.join(ASSETS_SRC, "characters", entry.id);
+    const charDst = path.join(distChars, entry.id);
     if (fs.existsSync(path.join(charSrc, "manifest.json"))) {
       stats.push(stageCharacterDir(charSrc, charDst, "manifest.json", useOxipng, pythonWebpBin));
     }
   }
-} else if (fs.existsSync(path.join(ASSETS_SRC, "manifest.json"))) {
-  stats.push(stageCharacterDir(ASSETS_SRC, distAssets, "manifest.json", useOxipng, pythonWebpBin));
-}
-
-const sfxSrc = path.join(ASSETS_SRC, "sfx");
-if (fs.existsSync(sfxSrc) && fs.statSync(sfxSrc).isDirectory()) {
-  fs.cpSync(sfxSrc, path.join(DIST, "assets", "sfx"), { recursive: true });
 }
 
 fs.writeFileSync(

@@ -204,7 +204,7 @@ impl RimAccum {
 }
 
 /// Extract soft chroma-weighted ambient rim color + strength (0..1) from a BGRA buffer.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn extract_ambient_rim(bgra: &[u8]) -> Option<[f32; 4]> {
     let mut acc = RimAccum::default();
     acc.push_bgra(bgra);
@@ -387,7 +387,7 @@ pub fn spawn_ambient_rim_sampler(
             let mut last_emitted = [-1.0f32; 4];
             let mut initialized = false;
             let mut static_streak: u32 = 0;
-            let mut last_capture_at = std::time::Instant::now() - Duration::from_secs(1);
+            let mut last_capture_at: Option<std::time::Instant> = None;
 
             loop {
                 if !enabled.load(Ordering::Acquire) || !window_visible.load(Ordering::Acquire) {
@@ -399,14 +399,16 @@ pub fn spawn_ambient_rim_sampler(
                 }
 
                 // Enforce minimum capture cooldown (150ms) so window drags never trigger 30 Hz GDI storms
-                let elapsed_ms = last_capture_at.elapsed().as_millis() as u64;
-                if elapsed_ms < 150 {
-                    std::thread::sleep(Duration::from_millis(150 - elapsed_ms));
-                    if !enabled.load(Ordering::Acquire) || !window_visible.load(Ordering::Acquire) {
-                        continue;
+                if let Some(prev_at) = last_capture_at {
+                    let elapsed_ms = prev_at.elapsed().as_millis() as u64;
+                    if elapsed_ms < 150 {
+                        std::thread::sleep(Duration::from_millis(150 - elapsed_ms));
+                        if !enabled.load(Ordering::Acquire) || !window_visible.load(Ordering::Acquire) {
+                            continue;
+                        }
                     }
                 }
-                last_capture_at = std::time::Instant::now();
+                last_capture_at = Some(std::time::Instant::now());
 
                 let mut changed = false;
                 if let Some(win) = app.get_webview_window("main") {

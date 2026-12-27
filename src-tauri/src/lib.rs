@@ -357,6 +357,11 @@ fn load_persisted_settings() -> PersistedSettings {
 }
 
 fn save_persisted_settings(settings: &PersistedSettings) {
+    static WRITE_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    let _guard = WRITE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some(dir) = app_data_dir() {
         let _ = std::fs::create_dir_all(&dir);
         if let Ok(body) = serde_json::to_string_pretty(settings) {
@@ -380,16 +385,8 @@ fn update_persisted_settings(state: &AppState, f: impl FnOnce(&mut PersistedSett
         None
     };
     if let Some(s) = snapshot {
-        save_persisted_settings(&s);
+        tauri::async_runtime::spawn_blocking(move || save_persisted_settings(&s));
     }
-}
-
-fn active_character_of(state: &AppState) -> String {
-    state
-        .settings
-        .lock()
-        .map(|g| g.character.clone())
-        .unwrap_or_else(|_| "mecha_shark".to_string())
 }
 
 #[tauri::command]
@@ -511,17 +508,6 @@ fn set_auto_hide_fullscreen(state: State<'_, AppState>, enabled: bool) -> bool {
 }
 
 #[tauri::command]
-fn set_retreat_style(state: State<'_, AppState>, style: String) -> String {
-    let clean = normalize_retreat_style(&style);
-    update_persisted_settings(&state, |s| {
-        s.retreat_style = clean.clone();
-        s.retreat_style_auto = Some(clean.clone());
-        s.retreat_style_manual = Some(clean.clone());
-    });
-    clean
-}
-
-#[tauri::command]
 fn set_retreat_style_auto(state: State<'_, AppState>, style: String) -> String {
     let clean = normalize_retreat_style(&style);
     update_persisted_settings(&state, |s| {
@@ -601,7 +587,6 @@ fn set_retreat_window_state(
     edge: Option<String>,
     dock: bool,
     dormant: bool,
-    fullscreen: Option<bool>,
 ) -> Result<String, String> {
     // Pause background rim-capture & WASAPI audio workers during both Full Hide AND Partial Hide (peek)
     let workers_paused = dormant || stage != "visible";
@@ -645,7 +630,6 @@ fn set_retreat_window_state(
             if let Ok(mut g) = state.retreat_docked_edge.lock() {
                 *g = Some(final_edge.clone());
             }
-            let _ = fullscreen;
             // Preserve the user's exact vertical window position across visible / peek / hide / fullscreen
             // (only clamping inside monitor bounds so docking never causes a vertical jump near the taskbar).
             let (dx, dy) =
@@ -808,11 +792,6 @@ fn set_audio_reactive(state: State<'_, AppState>, enabled: bool) -> bool {
         update_persisted_settings(&state, |s| s.audio_reactive = enabled);
     }
     enabled
-}
-
-#[tauri::command]
-fn get_active_character(state: State<'_, AppState>) -> String {
-    active_character_of(&state)
 }
 
 #[tauri::command]
@@ -1079,33 +1058,46 @@ fn get_bridge_state(state: State<'_, AppState>) -> WidgetStateSnapshot {
 }
 
 #[tauri::command]
-fn list_external_skins() -> SkinsStatePayload {
-    SkinsStatePayload {
+async fn list_external_skins() -> Result<SkinsStatePayload, String> {
+    tokio::task::spawn_blocking(|| SkinsStatePayload {
         skins: skins::discover_skins("skin://"),
         active: skins::read_active_skin(),
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn read_skin_layer(skin_id: String, filename: String) -> Result<tauri::ipc::Response, String> {
-    let path = skins::resolve_skin_png(&skin_id, &filename)
-        .ok_or_else(|| format!("Skin layer not found: {skin_id}/{filename}"))?;
-    let bytes = std::fs::read(&path).map_err(|e| format!("Failed to read skin layer: {e}"))?;
+async fn read_skin_layer(skin_id: String, filename: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = tokio::task::spawn_blocking(move || {
+        let path = skins::resolve_skin_png(&skin_id, &filename)
+            .ok_or_else(|| format!("Skin layer not found: {skin_id}/{filename}"))?;
+        std::fs::read(&path).map_err(|e| format!("Failed to read skin layer: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
-fn set_active_skin(state: State<'_, AppState>, skin_id: String) {
-    skins::write_active_skin(&skin_id);
-    // Sync watcher fingerprint immediately so switching skins in HUD doesn't trigger a redundant 1.5s reload
-    if let Ok(mut fp) = state.last_skins_fp.lock() {
-        *fp = skins::skins_fingerprint();
-    }
+async fn set_active_skin(state: State<'_, AppState>, skin_id: String) -> Result<(), String> {
+    let fp_lock = Arc::clone(&state.last_skins_fp);
+    tokio::task::spawn_blocking(move || {
+        skins::write_active_skin(&skin_id);
+        // Sync watcher fingerprint immediately so switching skins in HUD doesn't trigger a redundant 1.5s reload
+        let fp = skins::skins_fingerprint();
+        if let Ok(mut guard) = fp_lock.lock() {
+            *guard = fp;
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn quit_app(app: AppHandle, state: State<'_, AppState>) {
     state.allow_exit.store(true, Ordering::SeqCst);
+    state.fullscreen_ctrl.shutdown();
     append_app_log("lifecycle.log", "QUIT requested via HUD button");
     app.exit(0);
 }
@@ -1185,8 +1177,10 @@ fn open_skins_folder() -> Result<String, String> {
 }
 
 #[tauri::command]
-fn reload_skins(app: AppHandle, activate: Option<String>) -> Vec<ExternalSkin> {
-    refresh_external_skins(&app, activate)
+async fn reload_skins(app: AppHandle, activate: Option<String>) -> Result<Vec<ExternalSkin>, String> {
+    tokio::task::spawn_blocking(move || refresh_external_skins(&app, activate))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 fn apply_discovered_skins(app: &AppHandle, found: Vec<ExternalSkin>, activate: Option<String>) -> Vec<ExternalSkin> {
@@ -1203,7 +1197,10 @@ fn apply_discovered_skins(app: &AppHandle, found: Vec<ExternalSkin>, activate: O
 }
 
 fn refresh_external_skins(app: &AppHandle, activate: Option<String>) -> Vec<ExternalSkin> {
-    let found = skins::discover_skins("skin://");
+    let (found, _active, fp) = skins::discover_skins_with_fingerprint("skin://");
+    if let Ok(mut guard) = app.state::<AppState>().last_skins_fp.lock() {
+        *guard = fp;
+    }
     apply_discovered_skins(app, found, activate)
 }
 
@@ -1450,9 +1447,46 @@ fn is_autostart_enabled() -> bool {
         .collect();
     let val = String::from_utf16_lossy(&words);
     match parse_autostart_exe_path(&val) {
-        Some(exe_path) => std::path::Path::new(exe_path).is_file(),
+        Some(exe_path) => {
+            if reg_type == REG_EXPAND_SZ && exe_path.contains('%') {
+                let expanded = expand_percent_env_vars(exe_path);
+                std::path::Path::new(&expanded).is_file()
+            } else {
+                std::path::Path::new(exe_path).is_file()
+            }
+        }
         None => false,
     }
+}
+
+#[cfg(windows)]
+fn expand_percent_env_vars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('%') {
+            let var_name = &after[..end];
+            if !var_name.is_empty() {
+                if let Ok(val) = std::env::var(var_name) {
+                    out.push_str(&val);
+                } else {
+                    out.push('%');
+                    out.push_str(var_name);
+                    out.push('%');
+                }
+            } else {
+                out.push('%');
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push_str(&rest[start..]);
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(windows)]
@@ -1851,7 +1885,6 @@ pub fn run() {
             list_external_skins,
             read_skin_layer,
             set_active_skin,
-            get_active_character,
             set_active_character,
             open_skins_folder,
             reload_skins,
@@ -1863,7 +1896,6 @@ pub fn run() {
             set_agy_hook,
             set_codex_hook,
             set_auto_hide_fullscreen,
-            set_retreat_style,
             set_retreat_style_auto,
             set_retreat_style_manual,
             set_retreat_peek_amount,
@@ -2028,7 +2060,9 @@ pub fn run() {
                             }
                         }
                         "quit" => {
-                            app.state::<AppState>().allow_exit.store(true, Ordering::SeqCst);
+                            let st = app.state::<AppState>();
+                            st.allow_exit.store(true, Ordering::SeqCst);
+                            st.fullscreen_ctrl.shutdown();
                             append_app_log("lifecycle.log", "QUIT requested via Tray menu");
                             app.exit(0);
                         }
@@ -2074,8 +2108,8 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(3500)).await;
                 if let Ok(res) = tokio::task::spawn_blocking(updater::check_latest_release).await {
-                    if res.status == "available" {
-                        record_and_broadcast_update(&upd_handle, &res, true);
+                    if res.status == "available" || res.status == "up_to_date" {
+                        record_and_broadcast_update(&upd_handle, &res, res.status == "available");
                     }
                 }
             });

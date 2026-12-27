@@ -21,8 +21,6 @@ precision highp float;
 
 in vec2  vLocal;
 in vec4  vColor;
-in float vShape;
-in float vSeed;
 
 out vec4 outColor;
 
@@ -32,7 +30,7 @@ void main() {
   // Smooth C1 Wyvill metaball kernel: adjacent fluid blobs merge into cohesive streams & hanging beads
   float k = 1.0 - r2;
   float field = k * k * vColor.a;
-  outColor = vec4(field, field * vColor.r, 0.0, field);
+  outColor = vec4(field, 0.0, 0.0, 1.0);
 }
 `;
 
@@ -226,16 +224,6 @@ void main() {
     float glint = smoothstep(0.25, 0.78, slant) * 0.35;
     rgb = clamp(rgb + vec3(glint), 0.0, 1.0);
     alpha = mask * vColor.a;
-  } else if (shapeId < 6.5) {
-    // 6: Glossy dark oil droplet (teardrop profile + top-left specular glint)
-    vec2 p = vLocal;
-    float pinch = mix(0.45, 1.0, smoothstep(-0.95, 0.45, p.y));
-    float r = length(vec2(p.x / max(0.25, pinch), (p.y - 0.12) * 0.92));
-    if (r > 0.92) discard;
-    float mask = smoothstep(0.92, 0.72, r);
-    float spec = exp(-dot(p - vec2(-0.22, 0.02), p - vec2(-0.22, 0.02)) * 22.0);
-    rgb = mix(rgb, vec3(0.52, 0.58, 0.66), spec * 0.65);
-    alpha = mask * vColor.a;
   } else {
     // 7: Crisp expanding kinetic shockwave ring (hammer slam / railgun entry / guard deflection)
     float r = length(vLocal);
@@ -310,6 +298,7 @@ export class WebGL2ParticleVFX {
     this._fluidTex = null;
     this._fluidW = 0;
     this._fluidH = 0;
+    this._bodyOffScratch = { dx: 0, dy: 0 };
     this._resolveLayerPoint = null;
     this.canvasWidth = 1752;
     this.canvasHeight = 2336;
@@ -377,8 +366,8 @@ export class WebGL2ParticleVFX {
     if (!gl) return false;
     const vpW = Math.max(1, gl.drawingBufferWidth || gl.canvas?.width || 640);
     const vpH = Math.max(1, gl.drawingBufferHeight || gl.canvas?.height || 640);
-    // 1/2 viewport resolution (clamped 280..512): silky-smooth anti-aliased oil in <= 1.0 MB temporary VRAM
-    // (auto-disposed to 0 MB after 3s idle or on Repair)
+    // 1/2 viewport resolution (clamped 280..512): single-channel R8 saves 75% VRAM (<= 0.25 MB temporary)
+    // and auto-disposes to 0 MB after 3s idle or on Repair
     const fw = Math.max(280, Math.min(512, Math.round(vpW / 2)));
     const fh = Math.max(280, Math.min(512, Math.round(vpH / 2)));
     if (this._fluidFbo && this._fluidTex && this._fluidW === fw && this._fluidH === fh) {
@@ -391,13 +380,18 @@ export class WebGL2ParticleVFX {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, fw, fh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, fw, fh, 0, gl.RED, gl.UNSIGNED_BYTE, null);
 
     const fbo = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    let ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    if (!ok) {
+      // Fallback to RGBA8 on exotic drivers that reject R8 render targets
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, fw, fh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     if (!ok) {
       gl.deleteTexture(tex);
@@ -450,10 +444,21 @@ export class WebGL2ParticleVFX {
   }
 
   _getBodyOffset() {
-    if (!this._resolveLayerPoint) return { dx: 0, dy: 0 };
+    const out = this._bodyOffScratch;
+    if (!this._resolveLayerPoint) {
+      out.dx = 0;
+      out.dy = 0;
+      return out;
+    }
     const pt = this._resolveLayerPoint("torso_base", 876, 760);
-    if (!pt) return { dx: 0, dy: 0 };
-    return { dx: pt.x - 876, dy: pt.y - 760 };
+    if (!pt) {
+      out.dx = 0;
+      out.dy = 0;
+      return out;
+    }
+    out.dx = pt.x - 876;
+    out.dy = pt.y - 760;
+    return out;
   }
 
   setConfig(cfg, opts = {}) {
@@ -934,14 +939,6 @@ export class WebGL2ParticleVFX {
         x, y, 0, 0, 0, 0.99, 46, 46, 1.85, 0, false, 0, 0.22,
         0.46, 0.92, 1.0, 0.92, 7, !isQuasar, 0
       );
-      return;
-    }
-
-    if (tool === "flamethrower") {
-      // Swirling flame tongues + hot embers + light soot smoke at contact point
-      for (let i = 0; i < 3; i++) {
-        this.spawnFirePlume(x + rand(-20, 20), y + rand(-20, 20), guarded ? 0.95 : 1.25);
-      }
       return;
     }
 
@@ -1749,13 +1746,10 @@ export class WebGL2ParticleVFX {
       state,
       overheatTier = 0,
       overheatScale = 1.0,
-      sleepy = 0,
-      happiness = 0,
     } = ctx || {};
 
     // Anatomical vent arrays (from manifest.rigConfig.vfx)
     const {
-      mouthVents,
       doneAura,
       sleepWispRect,
     } = this.config;
@@ -1768,7 +1762,10 @@ export class WebGL2ParticleVFX {
     const tier2Vents = this._tier2Vents;
     const faultVents = this._faultVents;
     const mouthVentsTagged = this._mouthVentsTagged || [];
-    const bodyOff = this._getBodyOffset();
+    const bodyOff =
+      state === "done" || state === "drowsy" || state === "sleeping"
+        ? this._getBodyOffset()
+        : this._bodyOffScratch;
 
     const effScale = overheatTier >= 3 ? 1.0 : Math.max(0.25, Math.min(1.0, overheatScale));
     const isQuasar = this.theme === "quasar";

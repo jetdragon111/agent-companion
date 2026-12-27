@@ -41,9 +41,6 @@ def resolve_character_paths(char_id: str | None):
     cid = char_id or "mecha_shark"
     char_dir = os.path.join(ROOT, "assets", "characters", cid)
     manifest_path = os.path.join(char_dir, "manifest.json")
-    if not os.path.isfile(manifest_path) and cid == "mecha_shark":
-        char_dir = os.path.join(ROOT, "assets")
-        manifest_path = os.path.join(char_dir, "manifest.json")
     suffix = "" if cid == "mecha_shark" else f"_{cid}"
     return char_dir, manifest_path, suffix
 

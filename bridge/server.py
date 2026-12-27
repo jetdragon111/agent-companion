@@ -29,9 +29,21 @@ import threading
 import time
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_ALLOWED_STATIC_ROOTS = (
+    os.path.realpath(os.path.join(ROOT_DIR, "viewer")),
+    os.path.realpath(os.path.join(ROOT_DIR, "assets")),
+)
+_RE_FENCED_CODE = re.compile(r"```[\s\S]*?```")
+_RE_BARE_URL = re.compile(r"https?://\S+")
+_RE_INLINE_MD = re.compile(r"(\*\*|__|~~|`|(?<!\w)\*(?!\s)|(?<!\s)\*(?!\w))")
+_RE_HRULE = re.compile(r"^[-=|:+\s]{3,}$")
+_RE_LIST_PREFIX = re.compile(r"^\s*(#{1,6}\s*|[-•*]\s*|\d+[.)]\s*|>+\s*)")
+_RE_WHITESPACE = re.compile(r"\s+")
+_RE_SENT_SPLIT = re.compile(r"(?<=[.!?。！？])\s+")
+_RE_TERM_PUNCT = re.compile(r"[.!?。！？]$")
 VALID_STATES = ("idle", "drowsy", "sleeping", "thinking", "working", "waiting", "responding", "done", "error")
 MAX_TTL_SEC = 86400.0
 
@@ -88,13 +100,13 @@ def _extract_reply_sentences(text: str, max_sentences: int = 3, max_chars: int =
     if not text:
         return []
     # Drop fenced code blocks
-    cleaned = re.sub(r"```[\s\S]*?```", "\n", text)
+    cleaned = _RE_FENCED_CODE.sub("\n", text)
     # Replace markdown links [label](url) -> label (linear time, avoids ReDoS)
     cleaned = _strip_markdown_links(cleaned)
     # Drop bare URLs
-    cleaned = re.sub(r"https?://\S+", "", cleaned)
+    cleaned = _RE_BARE_URL.sub("", cleaned)
     # Drop inline markdown emphasis/code markers while preserving single `_` in identifiers and `~/` paths
-    cleaned = re.sub(r"(\*\*|__|~~|`|(?<!\w)\*(?!\s)|(?<!\s)\*(?!\w))", "", cleaned)
+    cleaned = _RE_INLINE_MD.sub("", cleaned)
 
     raw_sentences: list[str] = []
     for raw_line in cleaned.splitlines():
@@ -102,15 +114,15 @@ def _extract_reply_sentences(text: str, max_sentences: int = 3, max_chars: int =
         if not line:
             continue
         # Skip markdown horizontal rules & table separator rows
-        if re.match(r"^[-=|:+\s]{3,}$", line):
+        if _RE_HRULE.match(line):
             continue
-        line = re.sub(r"^\s*(#{1,6}\s*|[-•*]\s*|\d+[.)]\s*|>+\s*)", "", line).strip()
-        line = re.sub(r"\s+", " ", line).strip()
+        line = _RE_LIST_PREFIX.sub("", line).strip()
+        line = _RE_WHITESPACE.sub(" ", line).strip()
         if len(line) < 2:
             continue
 
         # Split line into sentences on Korean/English terminal punctuation
-        parts = re.split(r"(?<=[.!?。！？])\s+", line)
+        parts = _RE_SENT_SPLIT.split(line)
         for part in parts:
             s = part.strip()
             if not s:
@@ -119,7 +131,7 @@ def _extract_reply_sentences(text: str, max_sentences: int = 3, max_chars: int =
             prev_is_leadin = (
                 raw_sentences
                 and len(raw_sentences[-1]) < 12
-                and not re.search(r"[.!?。！？]$", raw_sentences[-1])
+                and not _RE_TERM_PUNCT.search(raw_sentences[-1])
                 and (len(raw_sentences[-1]) + 1 + len(s)) <= max_chars
             )
             if prev_is_leadin:
@@ -133,7 +145,7 @@ def _extract_reply_sentences(text: str, max_sentences: int = 3, max_chars: int =
 
     result: list[str] = []
     for s in raw_sentences:
-        s = re.sub(r"\s+", " ", s).strip()
+        s = _RE_WHITESPACE.sub(" ", s).strip()
         if len(s) < 3:
             continue
         if len(s) > max_chars:
@@ -1909,8 +1921,12 @@ def make_handler(hub: StateHub, directory: str):
                     sid, fn = rest.split("/", 1)
                     png_path = resolve_external_skin_png(sid, fn)
                     if png_path:
-                        with open(png_path, "rb") as f:
-                            data = f.read()
+                        try:
+                            with open(png_path, "rb") as f:
+                                data = f.read()
+                        except OSError:
+                            self._send_json({"error": "Skin file unavailable"}, HTTPStatus.NOT_FOUND)
+                            return
                         self.send_response(HTTPStatus.OK)
                         ctype = "image/webp" if fn.lower().endswith(".webp") else "image/png"
                         self.send_header("Content-Type", ctype)
@@ -1922,9 +1938,20 @@ def make_handler(hub: StateHub, directory: str):
                         return
                 self._send_json({"error": "Skin file not found"}, HTTPStatus.NOT_FOUND)
                 return
-            # Restrict static file serving strictly to /viewer/ and /assets/ (never expose .git/, AGENTS.md, img/, etc.)
-            norm_path = os.path.normpath(parsed.path.replace("\\", "/")).replace("\\", "/")
+            # Restrict static file serving strictly to /viewer/ and /assets/ (decode percent-escapes & verify realpath)
+            decoded_path = unquote(parsed.path)
+            if "\x00" in decoded_path:
+                self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+                return
+            norm_path = os.path.normpath(decoded_path.replace("\\", "/")).replace("\\", "/")
             if not (norm_path == "/viewer" or norm_path.startswith("/viewer/") or norm_path.startswith("/assets/")):
+                self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+                return
+            resolved_fs = os.path.realpath(self.translate_path(self.path))
+            if not any(
+                resolved_fs == root or resolved_fs.startswith(root + os.sep)
+                for root in _ALLOWED_STATIC_ROOTS
+            ):
                 self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
                 return
             super().do_GET()
@@ -1934,6 +1961,15 @@ def make_handler(hub: StateHub, directory: str):
                 return
             parsed = urlparse(self.path)
             if parsed.path == "/api/skins/reload":
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    length = 0
+                if 0 < length <= 4096:
+                    try:
+                        _ = self.rfile.read(length)
+                    except OSError:
+                        pass
                 self._send_json(
                     {
                         "ok": True,

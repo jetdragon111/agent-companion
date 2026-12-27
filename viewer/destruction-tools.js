@@ -15,15 +15,11 @@ export function registerDamageType(def) {
   }
   const frozen = Object.freeze({
     allowDirectIntactBreach: false,
-    breachCrackThreshold: 0.28,
-    breachZoneThreshold: 0.72,
     dentedShockTransfer: 0.18,
-    bypassExteriorExposure: false,
     shortCircuitWeight: 0.15,
     opticDirectMultiplier: 1.0,
     opticSplashRadiusPx: 26,
     severMultiplier: 0.0,
-    dentStrength: 0.0,
     ...def,
   });
   _damageTypes.set(frozen.id, frozen);
@@ -91,85 +87,61 @@ export function getDestructionToolIds() {
 registerDamageType({
   id: "blunt",
   allowDirectIntactBreach: false, // Dents/cracks exterior locally first; shatters once fatigued
-  breachCrackThreshold: 0.26,
-  breachZoneThreshold: 0.74,
   dentedShockTransfer: 0.24,      // Heavy impact shock partially transmits behind intact armor
-  bypassExteriorExposure: false,
   shortCircuitWeight: 0.12,
   opticDirectMultiplier: 1.15,
   opticSplashRadiusPx: 28,
   severMultiplier: 0.72,
-  dentStrength: 1.0,
 });
 
 registerDamageType({
   id: "shear",
   allowDirectIntactBreach: false, // Continuous laser burns & slices through local armor in sustained contact
-  breachCrackThreshold: 0.0,
-  breachZoneThreshold: 1.0,
   dentedShockTransfer: 0.06,
-  bypassExteriorExposure: false,
   shortCircuitWeight: 0.16,
   opticDirectMultiplier: 1.15,
   opticSplashRadiusPx: 18,
   severMultiplier: 1.60,          // Excels at slicing through peripheral limbs & joints
-  dentStrength: 0.15,
 });
 
 registerDamageType({
   id: "pierce",
   allowDirectIntactBreach: false, // High-caliber AP railgun deeply fractures intact plate and punches through on follow-up
-  breachCrackThreshold: 0.0,
-  breachZoneThreshold: 1.0,
   dentedShockTransfer: 0.34,
-  bypassExteriorExposure: false,
   shortCircuitWeight: 0.24,
   opticDirectMultiplier: 1.85,    // Direct sniper shot destroys an eye cleanly
   opticSplashRadiusPx: 26,
   severMultiplier: 1.25,
-  dentStrength: 0.50,
 });
 
 registerDamageType({
   id: "shock",
   allowDirectIntactBreach: false, // High-voltage arcs barely dent steel but disrupt electronics & optics
-  breachCrackThreshold: 0.72,
-  breachZoneThreshold: 0.30,
   dentedShockTransfer: 0.48,      // Electrical surge leaks through seams/optics even before breach
-  bypassExteriorExposure: false,
   shortCircuitWeight: 0.96,       // Primary short-circuit weapon
   opticDirectMultiplier: 1.50,
   opticSplashRadiusPx: 34,
   severMultiplier: 0.0,
-  dentStrength: 0.0,
 });
 
 registerDamageType({
   id: "thermal",
   allowDirectIntactBreach: false, // Sweeping flamethrower scorches armor & rapidly ignites parts/fuel
-  breachCrackThreshold: 0.95,
-  breachZoneThreshold: 0.12,
   dentedShockTransfer: 0.10,
-  bypassExteriorExposure: false,
   shortCircuitWeight: 0.03,
   opticDirectMultiplier: 0.45,
   opticSplashRadiusPx: 24,
   severMultiplier: 0.0,
-  dentStrength: 0.0,
 });
 
 registerDamageType({
   id: "explosive",
   allowDirectIntactBreach: true,  // Concussive sticky bomb detonation shatters intact armor wide open & severs damaged limbs
-  breachCrackThreshold: 0.0,
-  breachZoneThreshold: 1.0,
   dentedShockTransfer: 0.60,
-  bypassExteriorExposure: false,
   shortCircuitWeight: 0.42,
   opticDirectMultiplier: 1.65,
   opticSplashRadiusPx: 56,
   severMultiplier: 2.35,
-  dentStrength: 0.95,
 });
 
 // ---------------------------------------------------------------------------

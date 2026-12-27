@@ -739,7 +739,9 @@ mod win_loopback {
             let mut last_sound_at = Instant::now();
             let mut last_packet_at = Instant::now();
             let mut last_device_check_at = Instant::now();
-            let mut last_emit_at = Instant::now() - Duration::from_millis(EMIT_INTERVAL_MS);
+            let mut last_emit_at = Instant::now()
+                .checked_sub(Duration::from_millis(EMIT_INTERVAL_MS))
+                .unwrap_or_else(Instant::now);
             let mut sleeping_silence = false;
 
             while enabled.load(Ordering::Acquire) && window_visible.load(Ordering::Acquire) {

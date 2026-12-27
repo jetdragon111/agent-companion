@@ -145,17 +145,6 @@ body.transparent-mode {
   background: transparent !important;
 }
 
-body.checker-mode {
-  background-color: #16181e;
-  background-image:
-    linear-gradient(45deg, #20242d 25%, transparent 25%),
-    linear-gradient(-45deg, #20242d 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #20242d 75%),
-    linear-gradient(-45deg, transparent 75%, #20242d 75%);
-  background-size: 28px 28px;
-  background-position: 0 0, 0 14px, 14px -14px, -14px 0;
-}
-
 #stage {
   position: fixed;
   top: 0;
@@ -470,8 +459,6 @@ body.hud-hidden .panel {
   opacity: 0;
   pointer-events: none;
   visibility: hidden;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
   transform: translateX(14px);
   transition: transform 0.2s ease, opacity 0.2s ease, visibility 0s linear 0.2s;
 }
@@ -1353,12 +1340,6 @@ details.compact-disclosure[open] > summary .acc-chevron {
   gap: 5px;
 }
 
-.tile-grid-2 {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 5px;
-}
-
 .tile-btn {
   appearance: none;
   border: 1px solid transparent;
@@ -2021,13 +2002,6 @@ body.destruction-mode .destruction-bar {
   height: 1px;
   background: var(--border-subtle);
   margin: 0;
-}
-
-.destruction-subhead {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-  margin-bottom: -4px;
 }
 
 .destruction-integrity {

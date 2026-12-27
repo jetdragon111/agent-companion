@@ -68,19 +68,21 @@ def _resolve_transcript_path(event: dict) -> str:
         if isinstance(val, str) and val.strip():
             return val.strip()
     conv_id = event.get("conversationId") or event.get("conversation_id") or ""
-    if isinstance(conv_id, str) and conv_id.strip():
-        candidate = os.path.join(
-            os.path.expanduser("~"),
-            ".gemini",
-            "antigravity",
-            "brain",
-            conv_id.strip(),
-            ".system_generated",
-            "logs",
-            "transcript.jsonl",
-        )
-        if os.path.isfile(candidate):
-            return candidate
+    if isinstance(conv_id, str):
+        cid = conv_id.strip()
+        if cid and "/" not in cid and "\\" not in cid and ".." not in cid and ":" not in cid:
+            candidate = os.path.join(
+                os.path.expanduser("~"),
+                ".gemini",
+                "antigravity",
+                "brain",
+                cid,
+                ".system_generated",
+                "logs",
+                "transcript.jsonl",
+            )
+            if os.path.isfile(candidate):
+                return candidate
     return ""
 
 
