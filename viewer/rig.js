@@ -2840,24 +2840,26 @@ export class MechaSharkRig {
     const hasBrowRidge = browL?.deformMode === 9 || browR?.deformMode === 9;
 
     const speechBrowLift =
-      !coreOffline && this.stateName === "responding"
-        ? hasBrowRidge
-          ? -Math.max(0, jawOpen) * 1.4
-          : this.motionScale.browRot > 1.2
-          ? -Math.max(0, jawOpen) * 4.2
-          : 0
+      !coreOffline && this.stateName === "responding" && !hasBrowRidge && this.motionScale.browRot > 1.2
+        ? -Math.max(0, jawOpen) * 4.2
         : 0;
     const browBaseY = coreOffline
       ? 2.0
+      : hasBrowRidge
+      ? clamp(
+          (this.overrides.brow !== null ? Math.max(0, baseMood) * 2.5 : Math.max(0, s.browOffsetY * this.engine.canvasHeight)) +
+            Math.max(0, lookY) * 0.8 +
+            this.sleepyFactor * 0.8,
+          0.0,
+          this.motionScale.browMaxDownPx
+        )
       : clamp(
-          (this.overrides.brow !== null
-            ? baseMood * (hasBrowRidge ? 3.5 : 7.0)
-            : s.browOffsetY * this.engine.canvasHeight) +
-            lookY * (hasBrowRidge ? 1.35 : 2.0) -
-            Math.max(0, jawOpen) * (hasBrowRidge ? 1.0 : 2.0) +
+          (this.overrides.brow !== null ? baseMood * 7.0 : s.browOffsetY * this.engine.canvasHeight) +
+            lookY * 2.0 -
+            Math.max(0, jawOpen) * 2.0 +
             speechBrowLift +
-            this.sleepyFactor * (hasBrowRidge ? 1.0 : 1.5),
-          hasBrowRidge ? -7.5 : -12.0,
+            this.sleepyFactor * 1.5,
+          -12.0,
           this.motionScale.browMaxDownPx
         );
 
@@ -2865,7 +2867,7 @@ export class MechaSharkRig {
     const browLRot = -(baseMood + asym) * browRotGain;
     const browRRot = (baseMood - asym * 0.55) * browRotGain;
     const asymDropL = this.motionScale.browMaxDownPx < 4.0 ? asym * 2.2 : asym * 6.5;
-    const asymLiftR = hasBrowRidge ? asym * 1.8 : asym * 3.5;
+    const asymLiftR = hasBrowRidge ? 0.0 : asym * 3.5;
 
     // Eyelid/brow-ridge coupling for `brow_ridge` layers (normalizes past idleEyelidBase dead-zone)
     const lidCloseNorm = coreOffline
@@ -2877,8 +2879,9 @@ export class MechaSharkRig {
         );
     const browSmileArch = coreOffline ? 0.0 : clamp(this._smoothSmileArch, 0, 1);
     const browLidPress = clamp(lidCloseNorm * (1.0 - browSmileArch * 0.65), 0, 1);
-    const speechArchBoost =
-      !coreOffline && this.stateName === "responding" ? -Math.max(0, jawOpen) * 0.16 : 0;
+    const ridgeLookMood = !coreOffline && hasBrowRidge ? lookY * 0.22 : 0;
+    const ridgeSpeechMood =
+      !coreOffline && hasBrowRidge && this.stateName === "responding" ? -Math.max(0, jawOpen) * 0.28 : 0;
 
     const browLDmg = dmgFaults ? dmgFaults.browLDamage : 0;
     const browRDmg = dmgFaults ? dmgFaults.browRDamage : 0;
@@ -2890,7 +2893,7 @@ export class MechaSharkRig {
       p.sx = 1.0 - farL * browShrink + farR * browExpand;
       p.rot = browLRot - browLDmg * 0.09;
       if (browL.deformMode === 9) {
-        p.deformParams[0] = clamp(baseMood + asym + speechArchBoost, -1.3, 1.5);
+        p.deformParams[0] = clamp(baseMood + asym + ridgeLookMood + ridgeSpeechMood, -1.4, 1.5);
         p.deformParams[1] = browLidPress;
         p.deformParams[2] = browSmileArch;
         p.deformParams[3] = 1.0;
@@ -2904,7 +2907,7 @@ export class MechaSharkRig {
       p.sx = 1.0 - farR * browShrink + farL * browExpand;
       p.rot = browRRot + browRDmg * 0.09;
       if (browR.deformMode === 9) {
-        p.deformParams[0] = clamp(baseMood - asym * 0.55 + speechArchBoost, -1.3, 1.5);
+        p.deformParams[0] = clamp(baseMood - asym * 0.55 + ridgeLookMood + ridgeSpeechMood, -1.4, 1.5);
         p.deformParams[1] = browLidPress;
         p.deformParams[2] = browSmileArch;
         p.deformParams[3] = -1.0;

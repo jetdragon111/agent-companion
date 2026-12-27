@@ -540,30 +540,32 @@ function applyLocalDeform(
   }
   if (mode === 9) {
     // brow_ridge
-    const mood = clamp(deformParams[0], -1.3, 1.5);
+    const mood = clamp(deformParams[0], -1.4, 1.5);
     const lidPress = clamp(deformParams[1], 0.0, 1.0);
     const smileArch = clamp(deformParams[2], 0.0, 1.0);
     const sideSign = deformParams[3] >= 0.0 ? 1.0 : -1.0;
 
     const uInner = sideSign > 0.0 ? 1.0 - fx : fx;
-    const innerW = smoothstep(0.06, 0.94, uInner);
-    const archW = Math.sin(clamp(uInner, 0.0, 1.0) * 3.14159265);
-    const lowerRim = smoothstep(0.10, 0.92, fy);
-    const vertFollow = mix(0.65, 1.0, lowerRim);
+    const innerW = smoothstep(0.14, 0.86, uInner);
+    const archW = Math.sin(clamp((uInner - 0.12) / 0.76, 0.0, 1.0) * 3.14159265);
+    const upperCrest = smoothstep(0.60, 0.24, fy);
+    const furrowVert = mix(0.28, 1.0, upperCrest);
 
     const furrow = Math.max(mood, 0.0);
     const raise = Math.max(-mood, 0.0);
 
-    const furrowY = furrow * (5.6 * innerW + 1.5 * archW - 1.4 * (1.0 - innerW));
-    const furrowX = -sideSign * furrow * 2.2 * innerW * vertFollow;
+    const raiseY = -raise * (9.5 * archW + 5.0 * innerW + 2.5 * (1.0 - innerW)) * upperCrest;
+    const raiseX = sideSign * raise * 1.8 * innerW * upperCrest;
 
-    const raiseY = -raise * (3.4 * archW + 2.0 * innerW + 0.8 * (1.0 - innerW));
-    const raiseX = sideSign * raise * 1.1 * innerW * vertFollow;
+    const smileY = -smileArch * 4.5 * archW * upperCrest;
 
-    const lidY = lidPress * 3.6 * lowerRim * (0.45 + 0.55 * archW);
-    const smileY = -smileArch * 2.6 * archW * lowerRim;
+    const furrowY = furrow * (10.5 * innerW + 3.2 * archW - 2.6 * (1.0 - innerW)) * furrowVert;
+    const furrowX = -sideSign * furrow * 3.4 * innerW * furrowVert;
 
-    return [px + furrowX + raiseX, py + (furrowY + raiseY) * vertFollow + lidY + smileY];
+    const lidVert = mix(0.35, 1.0, upperCrest);
+    const lidY = lidPress * 8.5 * (0.45 + 0.55 * archW) * lidVert;
+
+    return [px + furrowX + raiseX, py + raiseY + smileY + furrowY + lidY];
   }
   return [px, py];
 }
@@ -1776,7 +1778,7 @@ function runSuite8MultiCharacters() {
     if (browMeshes.length > 0) {
       for (const bm of browMeshes) {
         const sideSign = bm.def.id === "brow_r" ? -1.0 : 1.0;
-        for (const mood of [-1.3, 0.0, 1.5]) {
+        for (const mood of [-1.4, 0.0, 1.5]) {
           for (const lidPress of [0.0, 1.0]) {
             for (const smileArch of [0.0, 1.0]) {
               const q = evalMeshQuality(bm, canvasSize, { deformParams: [mood, lidPress, smileArch, sideSign] }, null);
@@ -1787,6 +1789,15 @@ function runSuite8MultiCharacters() {
             }
           }
         }
+        // Verify eye-rim orbital base (fy >= 0.60) stays strictly pinned (0px upward lift) during upward raise + smile
+        const [, liftedBotY] = applyLocalDeform(
+          9, 920, 240, 0.5, 0.62, 0.0, bm.pivotPx, canvasSize,
+          [-1.0, 0.0, 1.0, sideSign], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0], [0, 0, 0.5, 0.5]
+        );
+        assert(
+          Math.abs(liftedBotY - 240) < 1e-4,
+          `[Suite 8:${entry.id}] brow_ridge bottom rim lifted during raise+smile: dy=${(liftedBotY - 240).toFixed(3)}`
+        );
       }
       const brEng = createMockEngine(manifest);
       const brRig = new MechaSharkRig(brEng, manifest, { seed: 777 });

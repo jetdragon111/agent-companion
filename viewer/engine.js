@@ -274,34 +274,44 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
     return rpos + vec2(foldIn, foldDrop);
   }
   if (uDeformMode == 9) {
-    // brow_ridge: organic curved supraorbital brow-ridge deformation for browless characters.
-    // Keeps upper forehead anchor gentle while flexing the lower orbital ridge over the eye socket.
+    // brow_ridge: orbital brow-ridge deformation for browless characters.
+    // Pins the lower eye-rim shadow base (frac.y >= 0.60) onto the eye socket on upward lifts
+    // (eliminating white gaps in done/waiting/responding), while stretching/compressing the
+    // upper brow-ridge crest (frac.y <= 0.36) and coupling eyelid closure (lidPress).
     // uDeformParams: x = mood (+ furrow/press, - raise/open), y = lidPress (0..1 eyelid coupling),
     //                z = smileArch (0..1 happy arch), w = sideSign (+1 brow_l inner@0, -1 brow_r inner@1)
-    float mood = clamp(uDeformParams.x, -1.3, 1.5);
+    float mood = clamp(uDeformParams.x, -1.4, 1.5);
     float lidPress = clamp(uDeformParams.y, 0.0, 1.0);
     float smileArch = clamp(uDeformParams.z, 0.0, 1.0);
     float sideSign = uDeformParams.w >= 0.0 ? 1.0 : -1.0;
 
     float uInner = sideSign > 0.0 ? (1.0 - frac.x) : frac.x;
-    float innerW = smoothstep(0.06, 0.94, uInner);
-    float archW = sin(clamp(uInner, 0.0, 1.0) * 3.14159265);
-    float lowerRim = smoothstep(0.10, 0.92, frac.y);
-    float vertFollow = mix(0.65, 1.0, lowerRim);
+    float innerW = smoothstep(0.14, 0.86, uInner);
+    float archW = sin(clamp((uInner - 0.12) / 0.76, 0.0, 1.0) * 3.14159265);
+
+    // Account for 16px MESH_PAD: brow crest sits near frac.y ~0.18..0.36, black eye rim near frac.y ~0.60..0.67
+    float upperCrest = smoothstep(0.60, 0.24, frac.y);
+    float furrowVert = mix(0.28, 1.0, upperCrest);
 
     float furrow = max(mood, 0.0);
     float raise = max(-mood, 0.0);
 
-    float furrowY = furrow * (5.6 * innerW + 1.5 * archW - 1.4 * (1.0 - innerW));
-    float furrowX = -sideSign * furrow * 2.2 * innerW * vertFollow;
+    // Raise (done / waiting / responding): pin eye-rim base (upperCrest=0 -> 0px upward lift = ZERO white gap!)
+    float raiseY = -raise * (9.5 * archW + 5.0 * innerW + 2.5 * (1.0 - innerW)) * upperCrest;
+    float raiseX = sideSign * raise * 1.8 * innerW * upperCrest;
 
-    float raiseY = -raise * (3.4 * archW + 2.0 * innerW + 0.8 * (1.0 - innerW));
-    float raiseX = sideSign * raise * 1.1 * innerW * vertFollow;
+    // Happy smile arch: lifts upper crest center while keeping orbital shadow glued to eye
+    float smileY = -smileArch * 4.5 * archW * upperCrest;
 
-    float lidY = lidPress * 3.6 * lowerRim * (0.45 + 0.55 * archW);
-    float smileY = -smileArch * 2.6 * archW * lowerRim;
+    // Furrow (thinking / working / error): inner glabella plunges down & knits inward, compressing orbital ridge
+    float furrowY = furrow * (10.5 * innerW + 3.2 * archW - 2.6 * (1.0 - innerW)) * furrowVert;
+    float furrowX = -sideSign * furrow * 3.4 * innerW * furrowVert;
 
-    return pos + vec2(furrowX + raiseX, (furrowY + raiseY) * vertFollow + lidY + smileY);
+    // Eyelid / blink / drowsy coupling: brow ridge visibly presses down with closing eyelid
+    float lidVert = mix(0.35, 1.0, upperCrest);
+    float lidY = lidPress * 8.5 * (0.45 + 0.55 * archW) * lidVert;
+
+    return pos + vec2(furrowX + raiseX, raiseY + smileY + furrowY + lidY);
   }
   return pos;
 }

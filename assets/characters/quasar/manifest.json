@@ -52,8 +52,8 @@
       "torsoLeanScale": 0.14,
       "autoLookScale": 0.25,
       "gazeHoldSec": 4.8,
-      "browMaxDownPx": 3.8,
-      "browRotScale": 0.45
+      "browMaxDownPx": 2.5,
+      "browRotScale": 0.18
     },
     "tail": {
       "axis": [
@@ -123,10 +123,10 @@
       "scleraFarParallaxDamp": 0.08,
       "irisShrink": 0.085,
       "irisExpand": 0.018,
-      "browParallax": 0.108,
+      "browParallax": 0.1,
       "browParallaxY": 0.15,
-      "browShrink": 0.055,
-      "browExpand": 0.015,
+      "browShrink": 0.045,
+      "browExpand": 0.012,
       "browFarParallaxDamp": 0.08
     },
     "blush": {
@@ -337,8 +337,8 @@
       "eyePulseAmp": 0.04,
       "breathSpeed": 0.36,
       "breathAmp": 0.92,
-      "browAngle": 0.3,
-      "browOffsetY": 0.0004,
+      "browAngle": 0.28,
+      "browOffsetY": 0.0002,
       "jawTarget": -0.88,
       "tailWagSpeed": 0.18,
       "tailWagAmp": 0.65,
@@ -356,8 +356,8 @@
       "eyePulseAmp": 0.05,
       "breathSpeed": 0.25,
       "breathAmp": 1.08,
-      "browAngle": -0.2,
-      "browOffsetY": 0.0004,
+      "browAngle": -0.18,
+      "browOffsetY": 0.0,
       "jawTarget": -0.68,
       "tailWagSpeed": 0.11,
       "tailWagAmp": 0.32,
@@ -375,8 +375,8 @@
       "eyePulseAmp": 0.05,
       "breathSpeed": 0.19,
       "breathAmp": 1.18,
-      "browAngle": -0.28,
-      "browOffsetY": 0.0002,
+      "browAngle": -0.25,
+      "browOffsetY": 0.0,
       "jawTarget": -0.62,
       "tailWagSpeed": 0.06,
       "tailWagAmp": 0.12,
@@ -432,8 +432,8 @@
       "eyePulseAmp": 0.06,
       "breathSpeed": 0.38,
       "breathAmp": 0.92,
-      "browAngle": -0.45,
-      "browOffsetY": -0.0016,
+      "browAngle": -0.62,
+      "browOffsetY": 0.0,
       "jawTarget": -0.22,
       "tailWagSpeed": 0.45,
       "tailWagAmp": 0.86,
@@ -451,8 +451,8 @@
       "eyePulseAmp": 0.07,
       "breathSpeed": 0.42,
       "breathAmp": 0.94,
-      "browAngle": -0.22,
-      "browOffsetY": -0.001,
+      "browAngle": -0.32,
+      "browOffsetY": 0.0,
       "jawTarget": 0.72,
       "tailWagSpeed": 0.26,
       "tailWagAmp": 0.68,
@@ -470,8 +470,8 @@
       "eyePulseAmp": 0.0,
       "breathSpeed": 0.4,
       "breathAmp": 0.98,
-      "browAngle": -0.52,
-      "browOffsetY": -0.0018,
+      "browAngle": -0.68,
+      "browOffsetY": 0.0,
       "jawTarget": 0.14,
       "tailWagSpeed": 0.6,
       "tailWagAmp": 1.05,
@@ -930,7 +930,7 @@
         889,
         197,
         942,
-        250
+        256
       ],
       "mesh": {
         "cols": 6,
@@ -951,7 +951,7 @@
         781,
         205,
         835,
-        248
+        266
       ],
       "mesh": {
         "cols": 6,
