@@ -2251,14 +2251,22 @@ function runSuite9PhysicalDestruction(manifest) {
     assert(sawBrushOff, "[Suite 9] Intact arm must initiate brush_off self-aid against attached sticky bomb");
     assert(getExplosions() === 0 && dmg.ordnance.getStuckCount() === 0, "[Suite 9] Successful brush_off must peel sticky bomb away before detonation");
 
-    // With Auto Guard OFF (uninterrupted fuse): sticky bomb sticks to dorsal_fin, detonates & severs dorsal_fin!
+    // With Auto Guard OFF (uninterrupted fuse): sticky bomb sticks to dorsal_fin, detonates & severs dorsal_fin
+    // while keeping its cutout erosion bounded so the severed fin stays visibly intact while tumbling!
     dmg.repairAll(false);
     dmg.setAutoGuard(false);
+    const finDef = manifest.layers.find((l) => l.id === "dorsal_fin");
+    assert(finDef && finDef.breachCutout === true, "[Suite 9] dorsal_fin must use transparent plate cutout (breachCutout: true)");
     const finHit = { layerId: "dorsal_fin", zone: "dorsal_fin", x: 876, y: 120, fracX: 0.5, fracY: 0.45 };
     dmg.applyImpact(finHit, rig, { tool: "sticky_bomb", fuseSec: 0.85 });
     for (let f = 0; f < 90; f++) rig.update(1 / 60, 1 / 60);
     assert(getExplosions() >= 1, "[Suite 9] Unpeeled sticky bomb must detonate after fuse expires");
     assert(dmg.debris.isSevered("dorsal_fin"), "[Suite 9] Direct sticky bomb detonation on dorsal_fin must sever dorsal_fin");
+    const finSurfAfterBlast = dmg._surfaces.get("dorsal_fin");
+    assert(
+      finSurfAfterBlast && finSurfAfterBlast.breachPx <= 140,
+      `[Suite 9] dorsal_fin blast cutout must stay bounded so severed debris remains visible (got breachPx=${finSurfAfterBlast?.breachPx})`
+    );
   }
 
   // 7) Hand tool mode, state-based guard delay (`drowsy` slow guard, `sleeping` zero hover + wake on hit) & Mecha-Shark scope gate

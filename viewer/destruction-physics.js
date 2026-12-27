@@ -267,8 +267,8 @@ export const SEVERABLE_PARTS = Object.freeze({
     side: null,
     zone: "fin",
     requireLowActuator: false,
-    integrityScale: 1.25,
-    minVisualDamage: 0.10,
+    integrityScale: 1.05,
+    minVisualDamage: 0.08,
     dangling: Object.freeze([]),
   }),
   jaw_lower: Object.freeze({

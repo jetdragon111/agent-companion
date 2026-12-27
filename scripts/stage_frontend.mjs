@@ -513,6 +513,7 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
     for (const layer of manifest.layers || []) {
       delete layer.internalFile;
       delete layer.poses;
+      delete layer.breachCutout;
     }
   }
 

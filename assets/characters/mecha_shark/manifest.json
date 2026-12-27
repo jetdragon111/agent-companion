@@ -818,8 +818,8 @@
         1581
       ],
       "mesh": {
-        "cols": 6,
-        "rows": 6,
+        "cols": 20,
+        "rows": 14,
         "mode": "legs_anchor",
         "softMuscle": true
       }
@@ -841,8 +841,8 @@
         2315
       ],
       "mesh": {
-        "cols": 6,
-        "rows": 10,
+        "cols": 14,
+        "rows": 28,
         "mode": "legs_anchor",
         "softMuscle": true
       }
@@ -864,8 +864,8 @@
         2313
       ],
       "mesh": {
-        "cols": 6,
-        "rows": 10,
+        "cols": 14,
+        "rows": 28,
         "mode": "legs_anchor",
         "softMuscle": true
       }
@@ -887,8 +887,8 @@
         1580
       ],
       "mesh": {
-        "cols": 10,
-        "rows": 14,
+        "cols": 28,
+        "rows": 36,
         "mode": "torso_breath",
         "softMuscle": true
       }
@@ -945,8 +945,8 @@
         1557
       ],
       "mesh": {
-        "cols": 6,
-        "rows": 10,
+        "cols": 12,
+        "rows": 26,
         "mode": "arm_pendulum",
         "softMuscle": true
       },
@@ -1008,8 +1008,8 @@
         1558
       ],
       "mesh": {
-        "cols": 6,
-        "rows": 10,
+        "cols": 12,
+        "rows": 26,
         "mode": "arm_pendulum",
         "softMuscle": true
       },
@@ -1036,8 +1036,8 @@
         577
       ],
       "mesh": {
-        "cols": 10,
-        "rows": 8,
+        "cols": 18,
+        "rows": 10,
         "mode": "neck_soft",
         "softMuscle": true
       }
@@ -1045,6 +1045,7 @@
     {
       "id": "dorsal_fin",
       "file": "layers/dorsal_fin.png",
+      "breachCutout": true,
       "parent": "head_base",
       "z": 60,
       "pivot": [

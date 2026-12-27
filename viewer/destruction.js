@@ -1404,7 +1404,7 @@ export class DestructionController {
 
     const isCutoutMode =
       !layer.internalTexture &&
-      (layer.id === "brow_l" || layer.id === "brow_r" || Boolean(layer.def?.breachCutout));
+      (layer.id === "brow_l" || layer.id === "brow_r" || layer.id === "dorsal_fin" || Boolean(layer.def?.breachCutout));
     const intMap = layer.internalSampleMap || null;
 
     if (!this._bfsVisBuf || this._bfsVisBuf.length < total) {
@@ -1491,7 +1491,11 @@ export class DestructionController {
       }
 
       if (comps.length > 1) {
-        const maxShardCells = Math.max(260, Math.round(largestSize * 0.16));
+        // Keep dorsal_fin shard pruning conservative so a laser/chip notch never deletes half the small fin
+        const maxShardCells =
+          isCutoutMode && layer.id === "dorsal_fin"
+            ? Math.min(48, Math.round(largestSize * 0.14))
+            : Math.max(260, Math.round(largestSize * 0.16));
         const vfx = this.engine?.vfx;
         for (let ci = 0; ci < comps.length; ci++) {
           if (ci === largestIdx) continue;
@@ -2090,11 +2094,44 @@ export class DestructionController {
     // Escalate visible armor breach/cracks as structural integrity nears failure so visual wear matches durability!
     const partInt = this._severIntegrity[target.layerId];
     const wearBoost = partInt !== undefined && partInt < 0.45 ? 1.28 : 1.0;
+    let breachRadiusPx = (baseStamp.breachRadiusPx || 0) * wearBoost;
+    let crackRadiusPx = (baseStamp.crackRadiusPx || 0) * (wearBoost > 1 ? 1.22 : 1.0);
+    let scorchRadiusPx = (baseStamp.scorchRadiusPx || 0) * (wearBoost > 1 ? 1.18 : 1.0);
+
+    // Thin solid cutout plate (`dorsal_fin`, ~80x181px): carve crisp metallic notches instead of
+    // giant craters and cap eroded transparent area (~28%) so the severed fin stays clearly visible
+    // as tumbling debris rather than dissolving into invisible pixels before breaking off.
+    if (target.layerId === "dorsal_fin") {
+      const finMaxBreachPx = 110; // ~28% of opaque dorsal_fin mask area
+      if (surf.breachPx >= finMaxBreachPx) {
+        breachRadiusPx = 0;
+      } else if (breachRadiusPx > 0) {
+        const finMaxR =
+          toolDef.damageType === "shear"
+            ? 11
+            : toolDef.damageType === "explosive"
+            ? 20
+            : toolDef.damageType === "pierce"
+            ? 15
+            : 17;
+        const finScale =
+          toolDef.damageType === "shear"
+            ? 0.48
+            : toolDef.damageType === "explosive"
+            ? 0.14
+            : 0.30;
+        breachRadiusPx = Math.min(finMaxR, (baseStamp.breachRadiusPx || 0) * finScale);
+      }
+      crackRadiusPx = Math.min(crackRadiusPx, 72);
+      scorchRadiusPx = Math.min(scorchRadiusPx, 68);
+    }
+
     const spec = {
       ...baseStamp,
-      breachRadiusPx: (baseStamp.breachRadiusPx || 0) * wearBoost,
-      crackRadiusPx: (baseStamp.crackRadiusPx || 0) * (wearBoost > 1 ? 1.22 : 1.0),
-      scorchRadiusPx: (baseStamp.scorchRadiusPx || 0) * (wearBoost > 1 ? 1.18 : 1.0),
+      breachRadiusPx,
+      breachStrength: breachRadiusPx > 0 ? baseStamp.breachStrength : 0,
+      crackRadiusPx,
+      scorchRadiusPx,
       seed: ++this._stampSeq,
     };
 
@@ -2417,6 +2454,7 @@ export class DestructionController {
         isDragStep,
         dirX,
         rig,
+        localWear,
       });
     }
 
@@ -2686,9 +2724,14 @@ export class DestructionController {
     const sevMult = toolDef.severPower ?? dmgType.severMultiplier ?? 0;
     if (sevMult <= 0.01) return null;
 
-    const { didBreach, isInternalHit, isDetonation, isDragStep, dirX, rig } = ctx;
-    // Never sever intact exterior steel on casual early hits — require breach, internal exposure, cutting beam, or explosion
-    if (!isInternalHit && !didBreach && !isDetonation && toolDef.damageType !== "shear") {
+    const { didBreach, isInternalHit, isDetonation, isDragStep, dirX, rig, localWear = 0 } = ctx;
+    const finShockFatigue =
+      partId === "dorsal_fin" &&
+      (toolDef.damageType === "blunt" || toolDef.damageType === "pierce") &&
+      localWear >= 0.45;
+    // Never sever intact exterior steel on casual early hits — require breach, internal exposure, cutting beam, explosion,
+    // or heavy impact base fatigue on the small solid dorsal_fin plate (so it snaps off cleanly while still visually intact)
+    if (!isInternalHit && !didBreach && !isDetonation && toolDef.damageType !== "shear" && !finShockFatigue) {
       return null;
     }
 
@@ -2699,6 +2742,9 @@ export class DestructionController {
     } else if (toolDef.damageType === "shear") {
       // Continuous laser cutting slices steadily through joints as visible cut coverage builds up
       delta = (isDragStep ? 0.055 : 0.085) * sevMult * (isInternalHit ? 1.35 : 0.95);
+    } else if (partId === "dorsal_fin") {
+      // Thin bolt-mounted dorsal fin fractures from heavy kinetic/AP shocks before being chewed into transparent dust
+      delta = (isInternalHit || didBreach ? (toolDef.damageType === "pierce" ? 0.34 : 0.24) : (toolDef.damageType === "pierce" ? 0.24 : 0.16)) * sevMult;
     } else if (isInternalHit) {
       delta = (toolDef.damageType === "pierce" ? 0.24 : 0.17) * sevMult;
     } else if (didBreach) {

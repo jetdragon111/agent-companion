@@ -33,6 +33,7 @@ uniform vec4 uSoftImpulse;    // (pokeDx, pokeDy, pokeFracX, pokeFracY) localize
 uniform int  uUseDamage;      // 1 when destruction damage mask is active on this layer
 uniform sampler2D uDamageTex; // RGBA8: R=breach/internal depth, G=cracks, B=scorch, A=heat
 uniform int  uHasInternalTex; // 1 when pixel-aligned rigid internal machinery texture is present
+uniform vec2 uTexelSize;      // (1/rw, 1/rh) canonical pixel scale of layer texture
 
 out vec2 vTexCoord;
 out vec2 vMaskCoord;
@@ -327,29 +328,29 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
 void main() {
   vec2 softDisp;
   vec2 deformed = applyLocalDeform(aLocalPos, aBBoxFrac, aSoftWeight, softDisp);
-  // Rigid endoskeleton lock: dilate the stiffened mask slightly past the breach rim so EVERY
-  // triangle showing exposed internal steel locks uniformly to metalStiff = 1.0 (zero uneven
-  // vertex stretch / zero water-surface ripple!), while easing smoothly back to elastic softDisp
-  // out on intact exterior armor and keeping structural breath/lean/recoil 100% intact.
+  // Rigid endoskeleton lock: sample a tight canonical-pixel neighborhood (~34px radius with an
+  // intermediate 16px half-step so thin laser slits never slip between taps) across the denser
+  // soft-muscle mesh so EVERY triangle covering exposed internal steel locks uniformly to
+  // metalStiff = 1.0 (zero wobble / zero hollow parallax / zero ripple), while surrounding intact
+  // exterior muscle stays elastic just ~1 cell outside the breach rim.
   if (uUseDamage == 1 && uHasInternalTex == 1 && dot(softDisp, softDisp) > 1e-6) {
-    vec2 s1 = vec2(0.055, 0.042);
-    vec2 s2 = vec2(0.110, 0.084);
-    float m0 = textureLod(uDamageTex, aTexCoord, 0.0).r;
-    float m1 = max(
-      max(textureLod(uDamageTex, clamp(aTexCoord - vec2(s1.x, 0.0), vec2(0.002), vec2(0.998)), 0.0).r,
-          textureLod(uDamageTex, clamp(aTexCoord + vec2(s1.x, 0.0), vec2(0.002), vec2(0.998)), 0.0).r),
-      max(textureLod(uDamageTex, clamp(aTexCoord - vec2(0.0, s1.y), vec2(0.002), vec2(0.998)), 0.0).r,
-          textureLod(uDamageTex, clamp(aTexCoord + vec2(0.0, s1.y), vec2(0.002), vec2(0.998)), 0.0).r)
-    );
-    float m2 = max(
-      max(textureLod(uDamageTex, clamp(aTexCoord - vec2(s2.x, 0.0), vec2(0.002), vec2(0.998)), 0.0).r,
-          textureLod(uDamageTex, clamp(aTexCoord + vec2(s2.x, 0.0), vec2(0.002), vec2(0.998)), 0.0).r),
-      max(textureLod(uDamageTex, clamp(aTexCoord - vec2(0.0, s2.y), vec2(0.002), vec2(0.998)), 0.0).r,
-          textureLod(uDamageTex, clamp(aTexCoord + vec2(0.0, s2.y), vec2(0.002), vec2(0.998)), 0.0).r)
-    );
-    float innerLock = smoothstep(0.18, 0.48, max(m0, m1) / 0.62);
-    float outerEase = smoothstep(0.15, 0.55, m2 / 0.62) * 0.55;
-    float metalStiff = max(innerLock, outerEase);
+    vec2 h1 = 16.0 * uTexelSize;
+    vec2 r1 = 34.0 * uTexelSize;
+    vec2 d1 = 24.0 * uTexelSize;
+    float m = textureLod(uDamageTex, aTexCoord, 0.0).r;
+    m = max(m, textureLod(uDamageTex, clamp(aTexCoord - vec2(h1.x, 0.0), vec2(0.002), vec2(0.998)), 0.0).r);
+    m = max(m, textureLod(uDamageTex, clamp(aTexCoord + vec2(h1.x, 0.0), vec2(0.002), vec2(0.998)), 0.0).r);
+    m = max(m, textureLod(uDamageTex, clamp(aTexCoord - vec2(0.0, h1.y), vec2(0.002), vec2(0.998)), 0.0).r);
+    m = max(m, textureLod(uDamageTex, clamp(aTexCoord + vec2(0.0, h1.y), vec2(0.002), vec2(0.998)), 0.0).r);
+    m = max(m, textureLod(uDamageTex, clamp(aTexCoord - vec2(r1.x, 0.0), vec2(0.002), vec2(0.998)), 0.0).r);
+    m = max(m, textureLod(uDamageTex, clamp(aTexCoord + vec2(r1.x, 0.0), vec2(0.002), vec2(0.998)), 0.0).r);
+    m = max(m, textureLod(uDamageTex, clamp(aTexCoord - vec2(0.0, r1.y), vec2(0.002), vec2(0.998)), 0.0).r);
+    m = max(m, textureLod(uDamageTex, clamp(aTexCoord + vec2(0.0, r1.y), vec2(0.002), vec2(0.998)), 0.0).r);
+    m = max(m, textureLod(uDamageTex, clamp(aTexCoord + vec2(-d1.x, -d1.y), vec2(0.002), vec2(0.998)), 0.0).r);
+    m = max(m, textureLod(uDamageTex, clamp(aTexCoord + vec2( d1.x, -d1.y), vec2(0.002), vec2(0.998)), 0.0).r);
+    m = max(m, textureLod(uDamageTex, clamp(aTexCoord + vec2(-d1.x,  d1.y), vec2(0.002), vec2(0.998)), 0.0).r);
+    m = max(m, textureLod(uDamageTex, clamp(aTexCoord + vec2( d1.x,  d1.y), vec2(0.002), vec2(0.998)), 0.0).r);
+    float metalStiff = smoothstep(0.32, 0.50, m / 0.62);
     deformed -= softDisp * metalStiff;
   }
   vec3 worldPos = uWorldMat * vec3(deformed, 1.0);
@@ -4398,7 +4399,7 @@ export class WebGL2RigEngine {
         }
         const internalMode = layer.internalTexture
           ? 1
-          : layer.id === "brow_l" || layer.id === "brow_r" || layer.def?.breachCutout
+          : layer.id === "brow_l" || layer.id === "brow_r" || layer.id === "dorsal_fin" || layer.def?.breachCutout
           ? 2
           : 0;
         if (internalMode === 1) {
