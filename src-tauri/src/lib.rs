@@ -1,6 +1,7 @@
 mod ambient_rim;
 mod audio_reactive;
 mod bridge;
+mod fullscreen;
 pub mod hook;
 mod skins;
 mod uia_watcher;
@@ -107,6 +108,12 @@ struct PersistedSettings {
     #[serde(rename = "audioReactive")]
     audio_reactive: bool,
     character: String,
+    #[serde(rename = "autoHideFullscreen")]
+    auto_hide_fullscreen: bool,
+    #[serde(rename = "retreatPeekAlerts")]
+    retreat_peek_alerts: bool,
+    #[serde(rename = "retreatHotkey")]
+    retreat_hotkey: bool,
 }
 
 impl Default for PersistedSettings {
@@ -117,6 +124,9 @@ impl Default for PersistedSettings {
             ambient_rim: true,
             audio_reactive: false,
             character: "mecha_shark".to_string(),
+            auto_hide_fullscreen: true,
+            retreat_peek_alerts: true,
+            retreat_hotkey: false,
         }
     }
 }
@@ -131,6 +141,12 @@ struct FrontendSettingsPayload {
     ambient_rim: bool,
     #[serde(rename = "audioReactive")]
     audio_reactive: bool,
+    #[serde(rename = "autoHideFullscreen")]
+    auto_hide_fullscreen: bool,
+    #[serde(rename = "retreatPeekAlerts")]
+    retreat_peek_alerts: bool,
+    #[serde(rename = "retreatHotkey")]
+    retreat_hotkey: bool,
     #[serde(rename = "ambientRimRgba")]
     ambient_rim_rgba: ambient_rim::AmbientRimPayload,
 }
@@ -144,6 +160,12 @@ struct SystemTogglesPayload {
     agy_hook: bool,
     #[serde(rename = "codexHook")]
     codex_hook: bool,
+    #[serde(rename = "autoHideFullscreen")]
+    auto_hide_fullscreen: bool,
+    #[serde(rename = "retreatPeekAlerts")]
+    retreat_peek_alerts: bool,
+    #[serde(rename = "retreatHotkey")]
+    retreat_hotkey: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -162,12 +184,34 @@ struct AppState {
     ambient_rim_rgba: Arc<Mutex<[f32; 4]>>,
     audio_reactive_enabled: Arc<AtomicBool>,
     window_visible: Arc<AtomicBool>,
+    retreat_dormant: Arc<AtomicBool>,
+    workers_active: Arc<AtomicBool>,
     rim_wake: Arc<WakeSignal>,
     audio_wake: Arc<WakeSignal>,
     allow_exit: Arc<AtomicBool>,
     last_skins_fp: Arc<Mutex<String>>,
     latest_update: Arc<Mutex<Option<updater::UpdateCheckResult>>>,
     move_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    hide_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    retreat_saved_pos: Mutex<Option<(i32, i32)>>,
+    retreat_docked_edge: Mutex<Option<String>>,
+    fullscreen_ctrl: Arc<fullscreen::FullscreenController>,
+}
+
+fn sync_workers_active(
+    window_visible: &AtomicBool,
+    retreat_dormant: &AtomicBool,
+    workers_active: &AtomicBool,
+    rim_wake: &WakeSignal,
+    audio_wake: &WakeSignal,
+) {
+    let active =
+        window_visible.load(Ordering::Acquire) && !retreat_dormant.load(Ordering::Acquire);
+    let prev = workers_active.swap(active, Ordering::AcqRel);
+    if prev != active {
+        rim_wake.notify();
+        audio_wake.notify();
+    }
 }
 
 #[cfg(windows)]
@@ -312,6 +356,9 @@ fn get_settings(state: State<'_, AppState>) -> FrontendSettingsPayload {
         all_desktops: s.all_desktops,
         ambient_rim: s.ambient_rim,
         audio_reactive: s.audio_reactive,
+        auto_hide_fullscreen: s.auto_hide_fullscreen,
+        retreat_peek_alerts: s.retreat_peek_alerts,
+        retreat_hotkey: s.retreat_hotkey && state.fullscreen_ctrl.is_hotkey_registered(),
         ambient_rim_rgba: ambient_rim::AmbientRimPayload {
             r: rgba[0],
             g: rgba[1],
@@ -324,6 +371,12 @@ fn get_settings(state: State<'_, AppState>) -> FrontendSettingsPayload {
 #[tauri::command]
 async fn get_system_toggles(state: State<'_, AppState>) -> Result<SystemTogglesPayload, String> {
     let all_desktops = state.all_desktops.load(Ordering::Relaxed);
+    let (auto_hide_fullscreen, retreat_peek_alerts) = state
+        .settings
+        .lock()
+        .map(|g| (g.auto_hide_fullscreen, g.retreat_peek_alerts))
+        .unwrap_or((true, true));
+    let retreat_hotkey = state.fullscreen_ctrl.is_hotkey_registered();
     let (autostart, agy_hook, codex_hook) = tokio::task::spawn_blocking(|| {
         (
             is_autostart_enabled(),
@@ -338,7 +391,145 @@ async fn get_system_toggles(state: State<'_, AppState>) -> Result<SystemTogglesP
         autostart,
         agy_hook,
         codex_hook,
+        auto_hide_fullscreen,
+        retreat_peek_alerts,
+        retreat_hotkey,
     })
+}
+
+#[tauri::command]
+fn set_auto_hide_fullscreen(state: State<'_, AppState>, enabled: bool) -> bool {
+    update_persisted_settings(&state, |s| s.auto_hide_fullscreen = enabled);
+    state.fullscreen_ctrl.set_auto_hide_enabled(enabled);
+    enabled
+}
+
+#[tauri::command]
+fn set_retreat_peek_alerts(state: State<'_, AppState>, enabled: bool) -> bool {
+    update_persisted_settings(&state, |s| s.retreat_peek_alerts = enabled);
+    enabled
+}
+
+#[tauri::command]
+async fn set_retreat_hotkey(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<ToggleActionResult, String> {
+    let ctrl = Arc::clone(&state.fullscreen_ctrl);
+    let (registered, err) = tokio::task::spawn_blocking(move || ctrl.set_hotkey_enabled(enabled))
+        .await
+        .map_err(|e| e.to_string())?;
+    let ok = registered == enabled;
+    update_persisted_settings(&state, |s| s.retreat_hotkey = registered);
+    Ok(ToggleActionResult {
+        ok,
+        enabled: registered,
+        error: if ok { None } else { err },
+    })
+}
+
+#[tauri::command]
+fn get_fullscreen_state(state: State<'_, AppState>) -> fullscreen::FullscreenPayload {
+    state.fullscreen_ctrl.latest_payload()
+}
+
+#[tauri::command]
+fn get_retreat_edge(window: WebviewWindow, state: State<'_, AppState>) -> String {
+    if let Ok(g) = state.retreat_docked_edge.lock() {
+        if let Some(edge) = g.as_ref() {
+            return edge.clone();
+        }
+    }
+    if let Some((win_rect, mon_rect, _)) = fullscreen::get_window_and_monitor_rects(&window) {
+        return fullscreen::choose_retreat_edge(win_rect, mon_rect).to_string();
+    }
+    "right".to_string()
+}
+
+#[tauri::command]
+fn set_retreat_window_state(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    stage: String,
+    edge: Option<String>,
+    dock: bool,
+    dormant: bool,
+    fullscreen: Option<bool>,
+) -> Result<String, String> {
+    state.retreat_dormant.store(dormant, Ordering::Release);
+    sync_workers_active(
+        &state.window_visible,
+        &state.retreat_dormant,
+        &state.workers_active,
+        &state.rim_wake,
+        &state.audio_wake,
+    );
+
+    if let Ok(g) = state.hide_item.lock() {
+        if let Some(item) = g.as_ref() {
+            let label = if stage == "visible" {
+                "Hide Companion"
+            } else {
+                "Show Companion"
+            };
+            let _ = item.set_text(label);
+        }
+    }
+
+    if dock {
+        let mut resolved_edge = edge
+            .as_deref()
+            .filter(|e| *e == "left" || *e == "right")
+            .map(|e| e.to_string());
+        if let Some((win_rect, mon_rect, work_rect)) =
+            fullscreen::get_window_and_monitor_rects(&window)
+        {
+            if let Ok(mut saved) = state.retreat_saved_pos.lock() {
+                if saved.is_none() {
+                    *saved = Some((win_rect.left, win_rect.top));
+                }
+            }
+            let final_edge = resolved_edge
+                .take()
+                .or_else(|| state.retreat_docked_edge.lock().ok().and_then(|g| g.clone()))
+                .unwrap_or_else(|| fullscreen::choose_retreat_edge(win_rect, mon_rect).to_string());
+            if let Ok(mut g) = state.retreat_docked_edge.lock() {
+                *g = Some(final_edge.clone());
+            }
+            let clamp_rect = if fullscreen.unwrap_or(false) {
+                mon_rect
+            } else {
+                work_rect
+            };
+            let (dx, dy) =
+                fullscreen::compute_docked_position(win_rect, mon_rect, clamp_rect, &final_edge);
+            if dx != win_rect.left || dy != win_rect.top {
+                let _ = fullscreen::set_window_pos_noactivate(&window, dx, dy);
+            } else if stage == "peek_alert" || stage == "peek_exit_check" {
+                fullscreen::raise_topmost_noactivate(&window);
+            }
+            return Ok(final_edge);
+        }
+        return Ok(resolved_edge.unwrap_or_else(|| "right".to_string()));
+    }
+
+    // Undocking -> restore saved pre-retreat physical window position without stealing focus
+    let saved_pos = state
+        .retreat_saved_pos
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take());
+    let prev_edge = state
+        .retreat_docked_edge
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take())
+        .or(edge)
+        .unwrap_or_else(|| "right".to_string());
+    if let Some((sx, sy)) = saved_pos {
+        let _ = fullscreen::set_window_pos_noactivate(&window, sx, sy);
+    }
+    Ok(prev_edge)
 }
 
 #[tauri::command]
@@ -350,8 +541,13 @@ fn set_all_desktops(window: WebviewWindow, state: State<'_, AppState>, enabled: 
     apply_all_desktops_setting(&window, enabled);
     if enabled {
         state.window_visible.store(true, Ordering::Release);
-        state.rim_wake.notify();
-        state.audio_wake.notify();
+        sync_workers_active(
+            &state.window_visible,
+            &state.retreat_dormant,
+            &state.workers_active,
+            &state.rim_wake,
+            &state.audio_wake,
+        );
         let _ = window.emit("window:visibility", json!({ "visible": true }));
     }
     enabled
@@ -1153,6 +1349,8 @@ fn spawn_global_cursor_poller(
     hub: Arc<StateHub>,
     all_desktops: Arc<AtomicBool>,
     window_visible: Arc<AtomicBool>,
+    retreat_dormant: Arc<AtomicBool>,
+    workers_active: Arc<AtomicBool>,
     rim_wake: Arc<WakeSignal>,
     audio_wake: Arc<WakeSignal>,
 ) {
@@ -1207,8 +1405,13 @@ fn spawn_global_cursor_poller(
                 if effective_visible != last_visible_state {
                     last_visible_state = effective_visible;
                     window_visible.store(effective_visible, Ordering::Release);
-                    rim_wake.notify();
-                    audio_wake.notify();
+                    sync_workers_active(
+                        &window_visible,
+                        &retreat_dormant,
+                        &workers_active,
+                        &rim_wake,
+                        &audio_wake,
+                    );
                     let _ = win.emit("window:visibility", json!({ "visible": effective_visible }));
                     if effective_visible {
                         // Force one fresh cursor hit-test on re-appearing
@@ -1317,22 +1520,32 @@ pub fn run() {
     let ambient_rim_rgba = Arc::new(Mutex::new([0.48f32, 0.58f32, 0.72f32, 0.24f32]));
     let audio_reactive_enabled = Arc::new(AtomicBool::new(init_settings.audio_reactive));
     let window_visible = Arc::new(AtomicBool::new(true));
+    let retreat_dormant = Arc::new(AtomicBool::new(false));
+    let workers_active = Arc::new(AtomicBool::new(true));
     let rim_wake = Arc::new(WakeSignal::new());
     let audio_wake = Arc::new(WakeSignal::new());
+    let fullscreen_ctrl = fullscreen::FullscreenController::new(
+        init_settings.auto_hide_fullscreen,
+        init_settings.retreat_hotkey,
+    );
     let setup_all_desktops = Arc::clone(&all_desktops);
     let poller_all_desktops = Arc::clone(&all_desktops);
     let poller_visible = Arc::clone(&window_visible);
+    let poller_dormant = Arc::clone(&retreat_dormant);
+    let poller_workers_active = Arc::clone(&workers_active);
     let poller_rim_wake = Arc::clone(&rim_wake);
     let poller_audio_wake = Arc::clone(&audio_wake);
     let rim_hub = Arc::clone(&hub);
     let rim_enabled_worker = Arc::clone(&ambient_rim_enabled);
-    let rim_visible_worker = Arc::clone(&window_visible);
+    let rim_visible_worker = Arc::clone(&workers_active);
     let rim_wake_worker = Arc::clone(&rim_wake);
     let rim_rgba_worker = Arc::clone(&ambient_rim_rgba);
     let audio_enabled_worker = Arc::clone(&audio_reactive_enabled);
-    let audio_visible_worker = Arc::clone(&window_visible);
+    let audio_visible_worker = Arc::clone(&workers_active);
     let audio_wake_worker = Arc::clone(&audio_wake);
     let poller_hub = Arc::clone(&hub);
+    let fs_hub = Arc::clone(&hub);
+    let fs_ctrl_worker = Arc::clone(&fullscreen_ctrl);
     let allow_exit = Arc::new(AtomicBool::new(false));
     let win_allow_exit = Arc::clone(&allow_exit);
     let run_allow_exit = Arc::clone(&allow_exit);
@@ -1349,12 +1562,18 @@ pub fn run() {
             ambient_rim_rgba: Arc::clone(&ambient_rim_rgba),
             audio_reactive_enabled: Arc::clone(&audio_reactive_enabled),
             window_visible: Arc::clone(&window_visible),
+            retreat_dormant: Arc::clone(&retreat_dormant),
+            workers_active: Arc::clone(&workers_active),
             rim_wake: Arc::clone(&rim_wake),
             audio_wake: Arc::clone(&audio_wake),
             allow_exit: Arc::clone(&allow_exit),
             last_skins_fp,
             latest_update: Arc::new(Mutex::new(None)),
             move_item: Mutex::new(None),
+            hide_item: Mutex::new(None),
+            retreat_saved_pos: Mutex::new(None),
+            retreat_docked_edge: Mutex::new(None),
+            fullscreen_ctrl: Arc::clone(&fullscreen_ctrl),
         })
         .on_window_event(move |window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
@@ -1400,6 +1619,12 @@ pub fn run() {
             set_autostart,
             set_agy_hook,
             set_codex_hook,
+            set_auto_hide_fullscreen,
+            set_retreat_peek_alerts,
+            set_retreat_hotkey,
+            get_fullscreen_state,
+            get_retreat_edge,
+            set_retreat_window_state,
             set_ambient_rim,
             set_audio_reactive,
             check_for_updates,
@@ -1447,6 +1672,8 @@ pub fn run() {
             // 3. Build slim rescue-focused System Tray menu (all rich settings live in HUD)
             let toggle_hud =
                 MenuItem::with_id(app, "toggle_hud", "Toggle HUD (H)", true, None::<&str>)?;
+            let hide_item =
+                MenuItem::with_id(app, "toggle_retreat", "Hide Companion", true, None::<&str>)?;
             let move_item = CheckMenuItem::with_id(
                 app,
                 "toggle_move",
@@ -1463,10 +1690,13 @@ pub fn run() {
             if let Ok(mut g) = app.state::<AppState>().move_item.lock() {
                 *g = Some(move_item.clone());
             }
+            if let Ok(mut g) = app.state::<AppState>().hide_item.lock() {
+                *g = Some(hide_item.clone());
+            }
 
             let menu = Menu::with_items(
                 app,
-                &[&toggle_hud, &move_item, &reset_pos, &sep, &quit],
+                &[&toggle_hud, &hide_item, &move_item, &reset_pos, &sep, &quit],
             )?;
 
             let tray_icon = Image::new(include_bytes!("../icons/tray_32x32.rgba"), 32, 32);
@@ -1490,14 +1720,22 @@ pub fn run() {
                             let _ = win.set_focus();
                             let st = app.state::<AppState>();
                             st.window_visible.store(true, Ordering::Release);
-                            st.rim_wake.notify();
-                            st.audio_wake.notify();
+                            st.retreat_dormant.store(false, Ordering::Release);
+                            sync_workers_active(
+                                &st.window_visible,
+                                &st.retreat_dormant,
+                                &st.workers_active,
+                                &st.rim_wake,
+                                &st.audio_wake,
+                            );
+                            emit_tray_cmd(app, json!({"type": "retreat_restore"}));
                         }
                     }
                 })
                 .on_menu_event(|app, event| {
                     match event.id.as_ref() {
                         "toggle_hud" => emit_tray_cmd(app, json!({"type": "toggle_hud"})),
+                        "toggle_retreat" => emit_tray_cmd(app, json!({"type": "toggle_retreat"})),
                         "toggle_move" => {
                             let st = app.state::<AppState>();
                             let next = !st.move_unlocked.load(Ordering::Relaxed);
@@ -1515,6 +1753,21 @@ pub fn run() {
                             emit_tray_cmd(app, json!({"type": "move_unlocked", "value": next}));
                         }
                         "reset_pos" => {
+                            let st = app.state::<AppState>();
+                            if let Ok(mut g) = st.retreat_saved_pos.lock() {
+                                *g = None;
+                            }
+                            if let Ok(mut g) = st.retreat_docked_edge.lock() {
+                                *g = None;
+                            }
+                            st.retreat_dormant.store(false, Ordering::Release);
+                            sync_workers_active(
+                                &st.window_visible,
+                                &st.retreat_dormant,
+                                &st.workers_active,
+                                &st.rim_wake,
+                                &st.audio_wake,
+                            );
                             if let Some(win) = app.get_webview_window("main") {
                                 let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
                                 let _ = win.set_size(Size::Logical(LogicalSize::new(420.0, 540.0)));
@@ -1536,14 +1789,21 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // 4. Start adaptive Win32 cursor gaze & virtual-desktop poller + ambient rim sampler + OS-native skins watcher
+            // 4. Start adaptive Win32 cursor gaze & virtual-desktop poller + ambient rim sampler + OS-native skins watcher + fullscreen/hotkey worker
             spawn_global_cursor_poller(
                 app_handle.clone(),
                 poller_hub,
                 poller_all_desktops,
                 poller_visible,
+                poller_dormant,
+                poller_workers_active,
                 poller_rim_wake,
                 poller_audio_wake,
+            );
+            fullscreen::spawn_fullscreen_and_hotkey_worker(
+                app_handle.clone(),
+                fs_hub,
+                fs_ctrl_worker,
             );
             ambient_rim::spawn_ambient_rim_sampler(
                 app_handle.clone(),

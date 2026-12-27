@@ -1075,6 +1075,26 @@ export class WebGL2RigEngine {
     this.viewBottomInset = 0.0;
     this.viewBottomInsetTarget = 0.0;
     this.viewBottomInsetVel = 0.0;
+    // Retreat / Peek / Hop-Out presentation transform in NDC space (0-alloc)
+    this.retreatOffsetX = 0.0;
+    this.retreatOffsetY = 0.0;
+    this._retreatAnim = {
+      active: false,
+      mode: "visible", // "visible" | "peek" | "hide"
+      edge: "right",   // "left" | "right"
+      fromX: 0.0,
+      fromY: 0.0,
+      toX: 0.0,
+      toY: 0.0,
+      elapsed: 0.0,
+      duration: 0.28,
+      isHopOut: false,
+      hopPeakY: 0.0,
+      landFired: false,
+      settleFired: false,
+    };
+    this.onRetreatHopLand = null;
+    this.onRetreatSettled = null;
     this.suitSmooth = 0.78;
     this.suitPattern = 0.65;
     this.rimEnabled = true;
@@ -3499,6 +3519,178 @@ export class WebGL2RigEngine {
     this.viewBottomInsetTarget = clamped;
   }
 
+  _getViewHalfExtents() {
+    const vw = Math.max(1, this.canvas.width || 1);
+    const vh = Math.max(1, this.canvas.height || 1);
+    const viewAspect = vw / vh;
+    const charAspect = this.canvasWidth / this.canvasHeight;
+    const margin = 1.04;
+    let halfH, halfW;
+    if (viewAspect >= charAspect) {
+      halfH = (this.canvasHeight * margin * 0.5) / this.camera.zoom;
+      halfW = halfH * viewAspect;
+    } else {
+      halfW = (this.canvasWidth * margin * 0.5) / this.camera.zoom;
+      halfH = halfW / viewAspect;
+    }
+    return [halfW, halfH];
+  }
+
+  _computeRetreatTargetNdc(mode, edge) {
+    if (mode === "visible") return [0.0, 0.0];
+    const [halfW, halfH] = this._getViewHalfExtents();
+    const cx = this.camera.centerX * this.canvasWidth;
+    const cy = this.camera.centerY * this.canvasHeight;
+    const dir = edge === "left" ? -1 : 1;
+
+    if (mode === "hide") {
+      // Slide fully past the chosen screen border with margin so zero armor/wings clip back in
+      const farEdgePx = dir > 0 ? -0.08 * this.canvasWidth : 1.08 * this.canvasWidth;
+      const baseNdc = (farEdgePx - cx) / Math.max(1.0, halfW);
+      return [dir * 1.12 - baseNdc, 0.0];
+    }
+
+    // mode === "peek": position ~30% of the head/eyes peeking cleanly from the retreated border
+    const headDef = this.layerMap.get("head_base")?.def;
+    const bb = headDef?.bbox || [this.canvasWidth * 0.34, this.canvasHeight * 0.08, this.canvasWidth * 0.66, this.canvasHeight * 0.28];
+    const headCenterX = 0.5 * (bb[0] + bb[2]);
+    const headHalfW = Math.max(80, 0.5 * (bb[2] - bb[0]));
+    const headCenterY = 0.5 * (bb[1] + bb[3]);
+
+    // Inner side of the head protrudes 38%..64% into the viewport (scaled cleanly across full/upper/face cameras)
+    const peekExposeNdc = Math.max(0.38, Math.min(0.68, (headHalfW * 1.38) / Math.max(1.0, halfW)));
+    const innerHeadPx = dir > 0 ? headCenterX - headHalfW : headCenterX + headHalfW;
+    const innerHeadBaseNdc = (innerHeadPx - cx) / Math.max(1.0, halfW);
+    const targetInnerNdc = dir > 0 ? 1.0 - peekExposeNdc : -1.0 + peekExposeNdc;
+    const targetX = targetInnerNdc - innerHeadBaseNdc;
+
+    // Ensure the peeking eyes remain vertically inside a comfortable band [-0.45, +0.58] NDC
+    const headBaseNdcY = -(headCenterY - cy) / Math.max(1.0, halfH);
+    let targetY = 0.0;
+    if (headBaseNdcY > 0.58) targetY = 0.58 - headBaseNdcY;
+    else if (headBaseNdcY < -0.45) targetY = -0.45 - headBaseNdcY;
+
+    return [targetX, targetY];
+  }
+
+  /**
+   * Drive smooth edge-retreat transitions (`"visible"` | `"peek"` | `"hide"`):
+   * - `HIDE`: smooth ~280ms slide off the left or right monitor edge.
+   * - `PEEK`: brisk ~240ms peek out from the edge with slight inquisitive settle.
+   * - `VISIBLE` (from `HIDE`/`PEEK`): parabolic hop-out arc with upward overshoot and landing callback.
+   */
+  setRetreatPose(mode = "visible", edge = "right", opts = {}) {
+    const cleanMode = mode === "hide" || mode === "peek" ? mode : "visible";
+    const cleanEdge = edge === "left" ? "left" : "right";
+    const [toX, toY] = this._computeRetreatTargetNdc(cleanMode, cleanEdge);
+    const anim = this._retreatAnim;
+    const immediate = Boolean(opts.immediate);
+    const wasRetreated = anim.mode !== "visible" || Math.abs(this.retreatOffsetX) > 0.12;
+    const isHopOut = !immediate && cleanMode === "visible" && wasRetreated && opts.hop !== false;
+
+    anim.mode = cleanMode;
+    anim.edge = cleanEdge;
+    anim.toX = toX;
+    anim.toY = toY;
+    anim.landFired = false;
+    anim.settleFired = false;
+
+    if (immediate) {
+      this.retreatOffsetX = toX;
+      this.retreatOffsetY = toY;
+      anim.active = false;
+      anim.isHopOut = false;
+      anim.elapsed = anim.duration;
+      if (typeof this.onRetreatSettled === "function") {
+        this.onRetreatSettled(cleanMode, cleanEdge);
+      }
+      return;
+    }
+
+    anim.fromX = this.retreatOffsetX;
+    anim.fromY = this.retreatOffsetY;
+    anim.elapsed = 0.0;
+    anim.isHopOut = isHopOut;
+    if (isHopOut) {
+      const dist = Math.abs(anim.fromX);
+      anim.duration = dist > 1.3 ? 0.38 : 0.31;
+      anim.hopPeakY = dist > 1.3 ? 0.17 : 0.12;
+    } else if (cleanMode === "hide") {
+      anim.duration = 0.27;
+      anim.hopPeakY = 0.0;
+    } else {
+      anim.duration = 0.24;
+      anim.hopPeakY = 0.0;
+    }
+    anim.active = true;
+  }
+
+  isRetreatAnimating() {
+    return Boolean(this._retreatAnim.active);
+  }
+
+  _stepRetreatAnim(safeDt) {
+    const anim = this._retreatAnim;
+    if (!anim.active) {
+      // Keep peek/hide targets aligned if camera zoom or window aspect changes while settled
+      if (anim.mode !== "visible") {
+        const [tx, ty] = this._computeRetreatTargetNdc(anim.mode, anim.edge);
+        this.retreatOffsetX = tx;
+        this.retreatOffsetY = ty;
+      }
+      return;
+    }
+
+    // Recompute live target in case window resized mid-transition
+    const [tx, ty] = this._computeRetreatTargetNdc(anim.mode, anim.edge);
+    anim.toX = tx;
+    anim.toY = ty;
+    anim.elapsed += safeDt;
+    const t = Math.min(1.0, anim.elapsed / Math.max(0.05, anim.duration));
+
+    if (anim.isHopOut) {
+      // Crisp parabolic pop-up arc out from retreated edge with slight upward overshoot & firm landing
+      const easeOutCubic = 1.0 - Math.pow(1.0 - t, 3);
+      // Slight inward landing settle overshoot (~1.8% NDC past center then back to 0)
+      const settle = t > 0.72 ? Math.sin(((t - 0.72) / 0.28) * Math.PI) * -0.018 * (anim.edge === "left" ? -1 : 1) : 0.0;
+      this.retreatOffsetX = anim.fromX + (anim.toX - anim.fromX) * easeOutCubic + settle;
+      const arc = 4.0 * t * (1.0 - t);
+      this.retreatOffsetY = anim.fromY + (anim.toY - anim.fromY) * easeOutCubic + anim.hopPeakY * arc;
+
+      if (!anim.landFired && t >= 0.90) {
+        anim.landFired = true;
+        if (typeof this.onRetreatHopLand === "function") {
+          this.onRetreatHopLand(anim.edge, anim.hopPeakY > 0.14 ? 1.0 : 0.78);
+        }
+      }
+    } else if (anim.mode === "hide") {
+      // Smooth ease-in-out glide off the edge (zero jarring snap)
+      const easeInOut = t < 0.5 ? 2.0 * t * t : 1.0 - Math.pow(-2.0 * t + 2.0, 2) * 0.5;
+      this.retreatOffsetX = anim.fromX + (anim.toX - anim.fromX) * easeInOut;
+      this.retreatOffsetY = anim.fromY + (anim.toY - anim.fromY) * easeInOut;
+    } else {
+      // Brisk ease-out peek with tiny organic overshoot
+      const s = 1.0 - t;
+      const easeOut = 1.0 - s * s * s;
+      const overshoot = Math.sin(t * Math.PI) * 0.025 * (anim.edge === "left" ? 1 : -1) * (1.0 - t);
+      this.retreatOffsetX = anim.fromX + (anim.toX - anim.fromX) * easeOut + overshoot;
+      this.retreatOffsetY = anim.fromY + (anim.toY - anim.fromY) * easeOut;
+    }
+
+    if (t >= 1.0) {
+      this.retreatOffsetX = anim.toX;
+      this.retreatOffsetY = anim.toY;
+      anim.active = false;
+      anim.isHopOut = false;
+      if (!anim.settleFired) {
+        anim.settleFired = true;
+        if (typeof this.onRetreatSettled === "function") {
+          this.onRetreatSettled(anim.mode, anim.edge);
+        }
+      }
+    }
+  }
+
   _computeViewProj(out) {
     const vw = Math.max(1, this.canvas.width);
     const vh = Math.max(1, this.canvas.height);
@@ -3532,8 +3724,8 @@ export class WebGL2RigEngine {
       const maxSafeShift = Math.max(0.0, 0.96 - headTopNdc);
       shiftNdcY = Math.min(desiredShift, maxSafeShift);
     }
-    const tx = -cx * sx;
-    const ty = -cy * sy + shiftNdcY;
+    const tx = -cx * sx + this.retreatOffsetX;
+    const ty = -cy * sy + shiftNdcY + this.retreatOffsetY;
 
     out[0] = sx; out[1] = 0;  out[2] = 0;
     out[3] = 0;  out[4] = sy; out[5] = 0;
@@ -3665,6 +3857,9 @@ export class WebGL2RigEngine {
       this.viewBottomInset = this.viewBottomInsetTarget;
       this.viewBottomInsetVel = 0.0;
     }
+    // Advance retreat / peek / hop-out NDC transform before building viewProj
+    this._stepRetreatAnim(safeDt);
+
     const kRim = 1 - Math.exp(-4.5 * safeDt);
     this.rimColor[0] += (this.rimColorTarget[0] - this.rimColor[0]) * kRim;
     this.rimColor[1] += (this.rimColorTarget[1] - this.rimColor[1]) * kRim;

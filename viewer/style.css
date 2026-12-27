@@ -301,6 +301,38 @@ body.hud-hidden .bubble-stack {
   display: block;
 }
 
+/* Quick-Hide Button (Always visible 34x34px icon button beside HUD Toggle) */
+.retreat-toggle {
+  position: fixed;
+  top: 14px;
+  right: 54px;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--border-panel);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-pill);
+  color: var(--text-primary);
+  cursor: pointer;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  opacity: 0.82;
+  transition: opacity 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+}
+
+.retreat-toggle:hover {
+  opacity: 1;
+  background: var(--surface-hover);
+  border-color: var(--border-control);
+}
+
+.retreat-toggle svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
 /* HUD Toggle Button (Floating Gear) */
 .hud-toggle {
   position: fixed;
@@ -379,7 +411,7 @@ body.destruct-arming .hud-toggle .hud-trace {
 .destruct-arm-toast {
   position: fixed;
   top: 14px;
-  right: 56px;
+  right: 96px;
   height: 34px;
   padding: 0 12px;
   border-radius: 9px;
@@ -1925,6 +1957,105 @@ body.hud-hidden #debugOverlay {
     right: 0;
     width: 100%;
   }
+}
+
+/* Retreat Mode: Persistent Edge Status Bar & Chrome Suppression */
+body.retreat-active .hud-toggle,
+body.retreat-active .retreat-toggle,
+body.retreat-active .destruction-bar,
+body.retreat-active .destruct-arm-toast {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  visibility: hidden !important;
+}
+
+body.retreat-hidden .bubble-stack {
+  display: none;
+}
+
+body.retreat-peek .bubble-stack {
+  bottom: 64px;
+}
+
+.edge-retreat-bar {
+  position: fixed;
+  bottom: 20px;
+  right: 0;
+  z-index: 35;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(268px, calc(100vw - 20px));
+  min-height: 32px;
+  padding: 6px 12px;
+  border-radius: 10px 0 0 10px;
+  border: 1px solid var(--border-panel);
+  border-right: none;
+  background: var(--bg-bubble);
+  box-shadow: var(--shadow-bubble);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.25;
+  cursor: pointer;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateX(18px);
+  transition: opacity 0.2s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), background 0.14s ease, border-color 0.14s ease, visibility 0s linear 0.22s;
+}
+
+.edge-retreat-bar.edge-left {
+  left: 0;
+  right: auto;
+  flex-direction: row-reverse;
+  border-radius: 0 10px 10px 0;
+  border-right: 1px solid var(--border-panel);
+  border-left: none;
+  transform: translateX(-18px);
+}
+
+body.retreat-bar-visible .edge-retreat-bar {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateX(0);
+  transition: opacity 0.2s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), background 0.14s ease, border-color 0.14s ease, visibility 0s linear 0s;
+}
+
+body.retreat-bar-visible .edge-retreat-bar:hover {
+  background: var(--surface-elevated);
+  border-color: var(--border-control);
+  transform: translateX(-2px);
+}
+
+body.retreat-bar-visible .edge-retreat-bar.edge-left:hover {
+  transform: translateX(2px);
+}
+
+.edge-retreat-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.edge-retreat-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: color 0.14s ease, transform 0.16s ease;
+}
+
+.edge-retreat-bar:hover .edge-retreat-icon {
+  color: var(--text-primary);
+}
+
+.edge-retreat-bar.edge-left .edge-retreat-icon {
+  transform: rotate(180deg);
 }
 
 /* Error overlay */

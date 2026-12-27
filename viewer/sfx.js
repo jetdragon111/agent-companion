@@ -282,6 +282,9 @@ export class MechaSharkSFX {
       case "dmg_repair":
         this._playDmgRepair(now);
         break;
+      case "retreat_land":
+        this._playRetreatLand(now);
+        break;
       default:
         break;
     }
@@ -555,5 +558,12 @@ export class MechaSharkSFX {
       this._tone(t, 0.20, f, f * 1.01, "triangle", 0.16, 0.008);
     });
     this._noise(now + 0.09, 0.12, "highpass", 2600, 4800, 1.4, 0.07, 0.006);
+  }
+
+  _playRetreatLand(now) {
+    // Soft mechanical hop-out footstep thud + crisp hydraulic knee settle (subtle, non-intrusive)
+    this._tone(now, 0.095, 128, 62, "triangle", 0.16, 0.004);
+    this._noise(now, 0.055, "bandpass", 640, 320, 1.6, 0.09, 0.004);
+    this._tone(now + 0.035, 0.09, 360, 460, "sine", 0.045, 0.008);
   }
 }

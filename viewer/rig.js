@@ -284,6 +284,9 @@ export class MechaSharkRig {
     this._audioBeatCooldown = 0;
     this._audioBeatSign = 1;
 
+    // Retreat peek posture & landing crouch spring state
+    this.retreatPeek = { active: false, edge: "right", blend: 0 };
+
     // Cached direct layer references (eliminates Map.get() string lookups every frame)
     const initLm = this.engine.layerMap;
     this._layers = {
@@ -352,6 +355,7 @@ export class MechaSharkRig {
       mouthWidth: new Spring(110, 14.0, 1.0),
       cornerLift: new Spring(65, 10.5, 1.0),
       recoil: new Spring(95, 7.5, 1.0),
+      landingCrouch: new Spring(165, 14.5, 1.0),
       chestPuff: new Spring(38, 6.4, 1.0),
 
       // Full-suit black synthetic musculature oscillators (independent L/R chest & thighs)
@@ -647,6 +651,56 @@ export class MechaSharkRig {
 
   setDestructionController(ctrl) {
     this.destruction = ctrl || null;
+  }
+
+  /**
+   * Toggle inquisitive edge-peeking posture (inward head tilt, subtle lean, inward gaze).
+   */
+  setRetreatPeek(active, edge = "right") {
+    const wasActive = this.retreatPeek.active;
+    this.retreatPeek.active = Boolean(active);
+    this.retreatPeek.edge = edge === "left" ? "left" : "right";
+    if (this.retreatPeek.active && !wasActive) {
+      const inward = this.retreatPeek.edge === "left" ? 1 : -1;
+      this.springs.headY.impulse(-0.28);
+      this.springs.headTilt.impulse(inward * 0.22);
+      if (this._hasDorsalFin) this.springs.dorsalFin.impulse(inward * 0.35);
+      if (this._hasWings) {
+        this.springs.wingL.impulse(-0.18);
+        this.springs.wingR.impulse(-0.18);
+      }
+    }
+  }
+
+  /**
+   * Inject crisp landing deceleration impulses into existing 120 Hz springs when hopping out
+   * from a retreated monitor edge (zero new art assets; works on both Mecha-Shark and Quasar).
+   */
+  triggerHopLanding(edge = "right", strength = 1.0) {
+    if (this.destruction?.enabled && this.destruction.faults?.coreOffline) return;
+    const s = clamp(Number(strength) || 1.0, 0.3, 1.4);
+    const inward = edge === "left" ? 1 : -1;
+    // Knee/hip crouch & rebound + downward torso settle
+    this.springs.landingCrouch.impulse(420 * s);
+    this.springs.headY.impulse(0.62 * s);
+    this.springs.headTilt.impulse(inward * 0.24 * s);
+    this.springs.chestPuff.impulse(-0.32 * s);
+    // Secondary follow-through across limbs, tail, fin/horns, and Quasar wings
+    this._impulseTail(inward * 0.85 * s);
+    this.springs.armL.impulse(-0.26 * s);
+    this.springs.armR.impulse(0.26 * s);
+    if (this._hasDorsalFin) this.springs.dorsalFin.impulse(inward * 0.48 * s);
+    if (this._hasHorns) this.springs.horns.impulse(inward * 0.16 * s);
+    if (this._hasWings) {
+      this.springs.wingL.impulse(-0.42 * s);
+      this.springs.wingR.impulse(-0.42 * s);
+    }
+    if (this.softMuscleEnabled) {
+      this._impulseChest(inward * 18 * s, 52 * s);
+      this.springs.absSoftY.impulse(38 * s);
+      this.springs.pelvisSoftY.impulse(30 * s);
+    }
+    this.onSfx("retreat_land", { happiness: this._happiness });
   }
 
   /**
@@ -1823,6 +1877,20 @@ export class MechaSharkRig {
       headGoalY = lerp(headGoalY, clamp(this.reaction.gazeY * 1.15, -0.80, 0.80), reactGazeStrength * 0.85);
     }
 
+    // Smooth retreat-peek posture blend (0 at rest, 1 while peeking from monitor edge)
+    const peekTarget = this.retreatPeek.active && !coreOffline ? 1.0 : 0.0;
+    this.retreatPeek.blend = lerp(this.retreatPeek.blend, peekTarget, 1 - Math.exp(-9.0 * safeDt));
+    if (this.retreatPeek.blend < 0.0005 && peekTarget === 0) this.retreatPeek.blend = 0;
+    const peekBlend = this.retreatPeek.blend;
+    const peekInward = this.retreatPeek.edge === "left" ? 1 : -1;
+
+    if (peekBlend > 0.001) {
+      lookX = lerp(lookX, peekInward * 0.38, peekBlend * 0.72);
+      lookY = lerp(lookY, -0.06, peekBlend * 0.50);
+      headGoalX = lerp(headGoalX, peekInward * 0.56, peekBlend * 0.75);
+      headGoalY = lerp(headGoalY, -0.10, peekBlend * 0.55);
+    }
+
     if (this.overrides.gazeX !== null) {
       lookX = this.overrides.gazeX;
       headGoalX = this.overrides.gazeX;
@@ -1867,6 +1935,10 @@ export class MechaSharkRig {
       } else if (this.stateName === "drowsy") {
         tiltBase = s.headTiltBias + Math.sin(this.time * 0.65) * 0.032;
         tiltHeadXGain = 0.050;
+      }
+      if (peekBlend > 0.001) {
+        // Inquisitive sideways peek tilt leaning inward from the monitor border
+        tiltBase += peekInward * 0.115 * peekBlend;
       }
     }
     const tiltOverride = this.overrides.headTilt !== null;
@@ -2092,8 +2164,9 @@ export class MechaSharkRig {
         sp.headTilt.x = clamp(sp.headTilt.x, -0.14, 0.14);
       }
 
-      // 3) Recoil
+      // 3) Recoil & hop-out landing crouch spring
       sp.recoil.stepFixed(0, FIXED_PHYSICS_DT, physStr);
+      sp.landingCrouch.stepFixed(0, FIXED_PHYSICS_DT, physStr);
 
       // 4) Secondary inertial, wing inertia, 3-segment tail FK chain, & mouth/jaw springs
       if (this._hasDorsalFin) {
@@ -2386,12 +2459,13 @@ export class MechaSharkRig {
     this._smoothNodY = lerp(this._smoothNodY, nodTarget, kPosture);
 
     // Root: legs_base (feet grounded; includes subtle boxing shoulder-roll sway & lean when guarding)
+    const landingCrouchPx = clamp(sp.landingCrouch.x, -18, 36);
     const hipSwayPx = (bodySway * 7.5 + (coreOffline ? 0 : headX * 5.0) + shakeX * (coreOffline ? 0.52 : 0.35) + grooveSway * 7.6 - (coreOffline ? 0 : braceSide * braceAmt * 22.0)) * this.motionScale.hipSway + blastShakeX * 0.55;
-    const crouchPx = (breathSigned * 2.2 + this._smoothCrouch + grooveBob * 4.7) * this.motionScale.crouch + blastShakeY;
+    const crouchPx = (breathSigned * 2.2 + this._smoothCrouch + grooveBob * 4.7 + landingCrouchPx) * this.motionScale.crouch + blastShakeY;
     const recoilLean = recoil * (this._recoilLeanDir || 1) * 0.015 * physStr;
     const torsoLean = coreOffline
       ? recoilLean
-      : (bodySway * 0.011 + headX * 0.016 - braceSide * braceAmt * 0.022) * this.motionScale.torsoLean +
+      : (bodySway * 0.011 + headX * 0.016 - braceSide * braceAmt * 0.022 + peekInward * 0.036 * peekBlend) * this.motionScale.torsoLean +
         grooveSway * 0.013 +
         (this.stateName === "working" ? Math.sin(this.time * 2.6) * 0.006 * Math.max(0.35, this.motionScale.torsoLean) : 0);
 

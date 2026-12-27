@@ -22,6 +22,7 @@ regex = { version = "1", default-features = false, features = ["std", "perf", "u
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Media_Audio",
   "Win32_Networking_WinHttp",
