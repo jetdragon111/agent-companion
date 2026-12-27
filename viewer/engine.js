@@ -3044,11 +3044,36 @@ export class WebGL2RigEngine {
   }
 
   /**
-   * Return exact canonical foot contact coordinates `{ y, leftX, rightX }` when the character's
-   * feet are actually visible inside the viewport (e.g. Full Body view), or `null` when feet
-   * are cropped off-screen (Upper Body / Face Focus) so dust never floats mid-air.
+   * Return live intact-leg status for Mecha-Shark Destruction Mode (`count`: 0, 1, or 2).
+   * Always reports both legs intact when Destruction Mode is OFF or on non-split characters.
+   */
+  _getIntactLegStatus() {
+    const dmg = this.destruction;
+    const active = Boolean(dmg && dmg.enabled);
+    const legL = this.layerMap.get("leg_left");
+    const legR = this.layerMap.get("leg_right");
+    const leftIntact =
+      !(active && (dmg.faults?.legLSevered || dmg.faults?.severedParts?.leg_left)) &&
+      (!legL || (legL.pose?.opacity ?? 1) > 0.01);
+    const rightIntact =
+      !(active && (dmg.faults?.legRSevered || dmg.faults?.severedParts?.leg_right)) &&
+      (!legR || (legR.pose?.opacity ?? 1) > 0.01);
+    return {
+      leftIntact,
+      rightIntact,
+      count: (leftIntact ? 1 : 0) + (rightIntact ? 1 : 0),
+    };
+  }
+
+  /**
+   * Return exact canonical foot contact coordinates `{ y, leftX, rightX, leftIntact, rightIntact, legCount }`
+   * for intact feet when visible inside the viewport (e.g. Full Body view), or `null` when both legs
+   * are severed or feet are cropped off-screen (Upper Body / Face Focus) so dust never floats mid-air.
    */
   getLandingFootContact() {
+    const legStatus = this._getIntactLegStatus();
+    if (legStatus.count <= 0) return null;
+
     const legL = this.layerMap.get("leg_left");
     const legR = this.layerMap.get("leg_right");
     const legs = this.layerMap.get("legs_base");
@@ -3060,7 +3085,13 @@ export class WebGL2RigEngine {
       const bbL = legL.def?.bbox;
       const bbR = legR.def?.bbox;
       if (bbL && bbR) {
-        footY = Math.max(bbL[3], bbR[3]) + (this.legExtendPx || 0) - 6;
+        const refFootY =
+          legStatus.leftIntact && legStatus.rightIntact
+            ? Math.max(bbL[3], bbR[3])
+            : legStatus.leftIntact
+            ? bbL[3]
+            : bbR[3];
+        footY = refFootY + (this.legExtendPx || 0) - 6;
         leftX = bbL[0] + (bbL[2] - bbL[0]) * 0.56;
         rightX = bbR[0] + (bbR[2] - bbR[0]) * 0.44;
       }
@@ -3077,7 +3108,14 @@ export class WebGL2RigEngine {
       // Only spawn ground dust when feet are genuinely inside (or within 4% of) the visible bottom edge
       if (ndcY < -1.04 || ndcY > 0.95) return null;
     }
-    return { y: footY, leftX, rightX };
+    return {
+      y: footY,
+      leftX: legStatus.leftIntact ? leftX : null,
+      rightX: legStatus.rightIntact ? rightX : null,
+      leftIntact: legStatus.leftIntact,
+      rightIntact: legStatus.rightIntact,
+      legCount: legStatus.count,
+    };
   }
 
   /**
@@ -3636,17 +3674,25 @@ export class WebGL2RigEngine {
     const amt = Math.max(0.15, Math.min(0.65, Number(this.retreatPeekAmount) || 0.35));
     const normAmt = (amt - 0.15) / 0.50;
     const inward = -dir;
-    // Moderate whole-body lean: ~11.5 deg at 15% tapering smoothly to ~4.6 deg at 65%
-    const targetRot = inward * (0.20 - 0.12 * normAmt);
+    const legless = this._getIntactLegStatus().count <= 0;
 
     // At 15%, expose ~0.66 * headHalfW (one eye + cheek); at 35% ~1.20 * headHalfW; at 65% ~2.00 * headHalfW
     const exposePx = headHalfW * (0.26 + 2.68 * amt);
     const peekExposeNdc = Math.max(0.08, Math.min(1.38, exposePx / Math.max(1.0, halfW)));
     const innerHeadPx = dir > 0 ? headCenterX - headHalfW : headCenterX + headHalfW;
+    const targetInnerNdc = dir > 0 ? 1.0 - peekExposeNdc : -1.0 + peekExposeNdc;
+
+    // When both legs are severed (slumped on floor), keep peek strictly horizontal with zero tilt/vertical shift
+    if (legless) {
+      const innerHeadNdc = (innerHeadPx - cx) / Math.max(1.0, halfW);
+      return [targetInnerNdc - innerHeadNdc, 0.0, 0.0];
+    }
+
+    // Moderate whole-body lean: ~11.5 deg at 15% tapering smoothly to ~4.6 deg at 65%
+    const targetRot = inward * (0.20 - 0.12 * normAmt);
     const c = Math.cos(targetRot);
     const s = Math.sin(targetRot);
     const innerHeadRotNdc = (c * (innerHeadPx - cx) - s * (headCenterY - cy)) / Math.max(1.0, halfW);
-    const targetInnerNdc = dir > 0 ? 1.0 - peekExposeNdc : -1.0 + peekExposeNdc;
     const targetX = targetInnerNdc - innerHeadRotNdc;
 
     // Compensate vertical shift introduced by whole-body peek rotation so the visible
@@ -3679,8 +3725,11 @@ export class WebGL2RigEngine {
     const immediate = Boolean(opts.immediate);
     const wasVisible = prevMode === "visible" && Math.abs(this.retreatOffsetX) <= 0.14;
     const wasRetreated = prevMode !== "visible" || Math.abs(this.retreatOffsetX) > 0.12;
-    const isHopOut = !immediate && cleanMode === "visible" && wasRetreated && opts.hop !== false;
-    const isHideHop = !immediate && cleanMode === "hide" && wasVisible;
+    const hasLegs = this._getIntactLegStatus().count > 0;
+    // Keep normal hop/leap motion whenever at least 1 leg remains; when both legs are severed,
+    // all hide/peek/restore transitions glide along a straight horizontal path with no hop/landing.
+    const isHopOut = !immediate && hasLegs && cleanMode === "visible" && wasRetreated && opts.hop !== false;
+    const isHideHop = !immediate && hasLegs && cleanMode === "hide" && wasVisible;
 
     anim.mode = cleanMode;
     anim.edge = cleanEdge;
@@ -3735,7 +3784,11 @@ export class WebGL2RigEngine {
       anim.duration = 0.28;
     } else if (cleanMode === "hide") {
       this._resetJumpKinematics();
-      anim.duration = 0.20;
+      anim.duration = !hasLegs && wasVisible ? 0.26 : 0.20;
+      anim.hopPeakY = 0.0;
+    } else if (cleanMode === "visible" && !hasLegs && wasRetreated) {
+      this._resetJumpKinematics();
+      anim.duration = 0.28;
       anim.hopPeakY = 0.0;
     } else {
       this._resetJumpKinematics();

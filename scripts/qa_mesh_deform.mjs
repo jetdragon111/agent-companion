@@ -17,6 +17,8 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { MechaSharkRig, evalTorsoDeform } from "../viewer/rig.js";
+import { WebGL2RigEngine } from "../viewer/engine.js";
+import { WebGL2ParticleVFX } from "../viewer/vfx.js";
 import { DestructionController, registerDestructionTool, projectPointToArmSleeve, unprojectArmSleeveToPoint } from "../viewer/destruction.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -2376,6 +2378,85 @@ function runSuite9PhysicalDestruction(manifest) {
     assert(pelvisTwoLegs.ty > 490, `[Suite 9] 2-leg severance must slump pelvis to floor height (>490px), got ty=${pelvisTwoLegs.ty.toFixed(1)}`);
     const tailSlumped = eng.layerMap.get("tail_back").pose;
     assert(tailSlumped.rot < -0.35 && tailSlumped.ty < -30, `[Suite 9] 2-leg slump must curl tail_back upward inside window bounds (rot=${tailSlumped.rot.toFixed(3)}, ty=${tailSlumped.ty.toFixed(1)})`);
+
+    // 8b-2) Leg-aware retreat/peek/restore motion & landing dust VFX (2 legs vs 1 leg vs 0 legs)
+    {
+      const proto = WebGL2RigEngine.prototype;
+      const stubEng = {
+        canvas: { width: 520, height: 680 },
+        canvasWidth: manifest.canvas.width,
+        canvasHeight: manifest.canvas.height,
+        camera: { centerX: 0.5, centerY: 0.505, zoom: 1.0 },
+        viewBottomInset: 0.0,
+        legExtendPx: 0.0,
+        layerMap: eng.layerMap,
+        destruction: dmg,
+        retreatOffsetX: 0.0,
+        retreatOffsetY: 0.0,
+        retreatRot: 0.0,
+        retreatPeekAmount: 0.35,
+        jumpKinematics: { active: false, phase: "none", u: 0, inward: -1, lean: 0, airLift: 0, crouchAmt: 0, lookAhead: 0 },
+        _retreatAnim: { active: false, mode: "visible", edge: "right", elapsed: 0, duration: 0.24, fromX: 0, fromY: 0, fromRot: 0, toX: 0, toY: 0, toRot: 0, isHopOut: false, isHideHop: false, hopPeakY: 0, anticDur: 0, flightDur: 0.3, settleDur: 0.22, launchY: 0, landY: 0, skidPeakX: 0, landFired: false, settleFired: false },
+        onRetreatHopLand: null,
+        onRetreatSettled: null,
+        _getViewHalfExtents: proto._getViewHalfExtents,
+        _getIntactLegStatus: proto._getIntactLegStatus,
+        getLandingFootContact: proto.getLandingFootContact,
+        _computeRetreatTargetNdc: proto._computeRetreatTargetNdc,
+        setRetreatPose: proto.setRetreatPose,
+        _resetJumpKinematics: proto._resetJumpKinematics,
+        _stepRetreatAnim: proto._stepRetreatAnim,
+      };
+      const spawnedDustX = [];
+      const mockVfx = {
+        canvasWidth: manifest.canvas.width,
+        theme: "default",
+        _allocSlot(sx) { spawnedDustX.push(sx); },
+      };
+
+      // Both legs currently severed -> strictly horizontal hide/peek/restore, zero hop, zero landing dust
+      assert(stubEng.getLandingFootContact() === null, "[Suite 9] 0-leg getLandingFootContact must return null");
+      let landCallsLegless = 0;
+      stubEng.onRetreatHopLand = () => { landCallsLegless++; };
+      stubEng.setRetreatPose("hide", "right", { immediate: false });
+      assert(!stubEng._retreatAnim.isHideHop, "[Suite 9] 0-leg VISIBLE->HIDE must not hop");
+      for (let f = 0; f < 30; f++) {
+        stubEng._stepRetreatAnim(1 / 60);
+        assert(Math.abs(stubEng.retreatOffsetY) < 1e-6 && Math.abs(stubEng.retreatRot) < 1e-6, "[Suite 9] 0-leg HIDE must move strictly horizontally");
+      }
+      stubEng.setRetreatPose("visible", "right", { immediate: false, hop: true });
+      assert(!stubEng._retreatAnim.isHopOut, "[Suite 9] 0-leg HIDE->VISIBLE must not leap-in");
+      for (let f = 0; f < 35; f++) {
+        stubEng._stepRetreatAnim(1 / 60);
+        assert(Math.abs(stubEng.retreatOffsetY) < 1e-6 && Math.abs(stubEng.retreatRot) < 1e-6, "[Suite 9] 0-leg restore must move strictly horizontally");
+      }
+      assert(landCallsLegless === 0, "[Suite 9] 0-leg restore must never fire onRetreatHopLand");
+      stubEng.setRetreatPose("peek", "right", { immediate: false });
+      for (let f = 0; f < 25; f++) {
+        stubEng._stepRetreatAnim(1 / 60);
+        assert(Math.abs(stubEng.retreatOffsetY) < 1e-6 && Math.abs(stubEng.retreatRot) < 1e-6, "[Suite 9] 0-leg PEEK must stay strictly horizontal");
+      }
+
+      // Restore to 1 leg intact (leg_left intact, leg_right severed) -> keeps hop/leap + 1-foot landing dust ONLY under leg_left
+      dmg.repairAll(false);
+      dmg._severPart("leg_right", -1, rig);
+      rig.update(1 / 60, 1 / 60);
+      const fcOne = stubEng.getLandingFootContact();
+      assert(fcOne && fcOne.legCount === 1 && fcOne.leftIntact && !fcOne.rightIntact && fcOne.rightX === null && Number.isFinite(fcOne.leftX), "[Suite 9] 1-leg getLandingFootContact must report only intact leg_left");
+      spawnedDustX.length = 0;
+      WebGL2ParticleVFX.prototype.burstLandingDust.call(mockVfx, fcOne, -1, 1.0);
+      assert(spawnedDustX.length === 3 && spawnedDustX.every((x) => x > manifest.canvas.width * 0.5), `[Suite 9] 1-leg landing dust must spawn strictly under intact leg_left (xs=${spawnedDustX.map((n) => n.toFixed(0)).join(",")})`);
+      stubEng.setRetreatPose("visible", "right", { immediate: true });
+      stubEng.setRetreatPose("hide", "right", { immediate: false });
+      assert(stubEng._retreatAnim.isHideHop, "[Suite 9] 1-leg VISIBLE->HIDE must keep normal hop-out");
+      stubEng.setRetreatPose("hide", "right", { immediate: true });
+      stubEng.setRetreatPose("visible", "right", { immediate: false, hop: true });
+      assert(stubEng._retreatAnim.isHopOut, "[Suite 9] 1-leg HIDE->VISIBLE must keep leap-in");
+
+      // Re-sever leg_left so subsequent 8c/8d checks see the exact same state as before
+      dmg._severPart("leg_left", 1, rig);
+      rig.update(1 / 60, 1 / 60);
+    }
 
     // 8c) Jaw gets 1 slender strand; dorsal_fin gets 0 dangling cables
     dmg._severPart("jaw_lower", 1, rig);

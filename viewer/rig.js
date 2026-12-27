@@ -697,10 +697,16 @@ export class MechaSharkRig {
    */
   triggerHopLanding(edge = "right", strength = 1.0) {
     if (this.destruction?.enabled && this.destruction.faults?.coreOffline) return;
+    const dmgFaults = this.destruction?.enabled ? this.destruction.faults : null;
+    const legLSev = Boolean(dmgFaults?.legLSevered || dmgFaults?.severedParts?.leg_left);
+    const legRSev = Boolean(dmgFaults?.legRSevered || dmgFaults?.severedParts?.leg_right);
+    // Legless companion glides in horizontally with zero landing jump/crouch/dust/thud
+    if (legLSev && legRSev) return;
+    const oneLegged = legLSev !== legRSev;
     const s = clamp(Number(strength) || 1.0, 0.3, 1.4);
     const inward = edge === "left" ? 1 : -1;
     // Heavy mecha knee/hip impact compression & rebound + downward torso momentum settle
-    this.springs.landingCrouch.impulse(560 * s);
+    this.springs.landingCrouch.impulse((oneLegged ? 460 : 560) * s);
     this.springs.headY.impulse(0.82 * s);
     this.springs.headTilt.impulse(inward * 0.30 * s);
     this.springs.chestPuff.impulse(-0.42 * s);

@@ -816,14 +816,25 @@ export class WebGL2ParticleVFX {
   }
 
   /**
-   * Subtle low-opacity horizontal ground-skid dust puffs anchored strictly at the character's
-   * actual left/right foot contact points (no shockwave ring / footprint shape).
+   * Subtle low-opacity horizontal ground-skid dust puffs anchored strictly at intact left/right
+   * foot contact points (no shockwave ring / footprint shape; adapts automatically to 1-leg or 0-leg severance).
    */
   burstLandingDust(footContact, inwardDir = -1, strength = 1.0) {
     if (!footContact || !Number.isFinite(footContact.y)) return;
+    const hasLeft =
+      footContact.leftIntact !== undefined
+        ? Boolean(footContact.leftIntact)
+        : Number.isFinite(footContact.leftX);
+    const hasRight =
+      footContact.rightIntact !== undefined
+        ? Boolean(footContact.rightIntact)
+        : Number.isFinite(footContact.rightX);
+    if (!hasLeft && !hasRight) return;
+
     const fy = footContact.y;
     const leftX = Number.isFinite(footContact.leftX) ? footContact.leftX : this.canvasWidth * 0.64;
     const rightX = Number.isFinite(footContact.rightX) ? footContact.rightX : this.canvasWidth * 0.36;
+    const singleLeg = hasLeft !== hasRight;
     const s = Math.max(0.4, Math.min(1.35, Number(strength) || 1.0));
     const isQuasar = this.theme === "quasar";
     const r = isQuasar ? 0.56 : 0.74;
@@ -831,15 +842,20 @@ export class WebGL2ParticleVFX {
     const b = isQuasar ? 0.72 : 0.88;
     const baseAlpha = (isQuasar ? 0.21 : 0.18) * s;
 
-    // 3 soft horizontal wisps per foot sliding outward & slightly with landing momentum
+    // Emit soft horizontal ground-skid wisps ONLY at intact foot contact point(s)
     for (let footIdx = 0; footIdx < 2; footIdx++) {
+      if (footIdx === 0 && !hasRight) continue;
+      if (footIdx === 1 && !hasLeft) continue;
       const fx = footIdx === 0 ? rightX : leftX;
       const outDir = footIdx === 0 ? -1 : 1;
       for (let j = 0; j < 3; j++) {
-        const sx = fx + outDir * rand(8, 48) + rand(-18, 18);
+        // On a 1-legged landing, send 2 wisps outward and 1 smaller wisp inward tightly around that single boot
+        const dirSign = singleLeg && j === 2 ? -outDir : outDir;
+        const spreadScale = singleLeg && j === 2 ? 0.65 : 1.0;
+        const sx = fx + dirSign * rand(8, 48 * spreadScale) + rand(-16, 16);
         const sy = fy - rand(2, 16);
-        const sz = rand(38, 72) * s;
-        const vx = outDir * rand(75, 195) * s + inwardDir * rand(30, 85) * s;
+        const sz = rand(38, 72) * s * (singleLeg && j === 2 ? 0.85 : 1.0);
+        const vx = dirSign * rand(75, 195 * spreadScale) * s + inwardDir * rand(30, 85) * s;
         const vy = -rand(6, 28) * s;
         this._allocSlot(
           sx,
@@ -853,7 +869,7 @@ export class WebGL2ParticleVFX {
           1.35,
           rand(-0.14, 0.14),
           false,
-          outDir * rand(0.15, 0.55),
+          dirSign * rand(0.15, 0.55),
           rand(0.28, 0.44),
           r,
           g,
