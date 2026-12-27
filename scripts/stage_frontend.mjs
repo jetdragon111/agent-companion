@@ -24,6 +24,7 @@ const VIEWER_SRC = path.join(ROOT, "viewer");
 const ASSETS_SRC = path.join(ROOT, "assets");
 const WEBP_CACHE_VERSION = "webp-lossless-q100-m6-v2";
 const INTERNAL_RESIZE_SCALE = 0.75;
+const DANGLING_RESIZE_SCALE = 0.5;
 
 // Single-codebase edition selector:
 //   - "full" (default): includes opt-in 2.5D Destruction Mode (modules + internal/guard layers)
@@ -573,7 +574,7 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
     const key = name.toLowerCase();
     if (!seenFiles.has(key)) {
       seenFiles.add(key);
-      stageTargets.push({ name, def: null, poseSpec: null, isVariant: true, isInternal: true, isPose: false });
+      stageTargets.push({ name, def: null, poseSpec: null, isVariant: true, isInternal: true, isPose: false, isDangling: true });
     }
   }
 
@@ -597,7 +598,7 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
     const runPhase = (targets) => {
       const pendingJobs = [];
       for (const target of targets) {
-        const { name, def, poseSpec, isVariant, isInternal, isPose } = target;
+        const { name, def, poseSpec, isVariant, isInternal, isPose, isDangling } = target;
         const srcPath = path.join(layersSrc, name);
         if (!fs.existsSync(srcPath)) {
           if (!isVariant || isInternal) throw new Error(`Missing manifest layer PNG: ${srcPath}`);
@@ -615,7 +616,11 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
               ? (Array.isArray(poseSpec?.cropRect) && poseSpec.cropRect.length === 4 ? poseSpec.cropRect : null)
               : (Array.isArray(def?.cropRect) && def.cropRect.length === 4 ? def.cropRect : null))
           : null;
-        const resizeScale = isInternal && def ? INTERNAL_RESIZE_SCALE : 1.0;
+        const resizeScale = isDangling
+          ? DANGLING_RESIZE_SCALE
+          : isInternal && def
+          ? INTERNAL_RESIZE_SCALE
+          : 1.0;
         const targetBbox = isPose ? (poseSpec?.bbox || null) : (def?.bbox || null);
         const cacheKey = computeWebpCacheKey(srcBuf, { bbox: targetBbox }, pad, exact, fixedCrop, resizeScale);
         const cacheWebp = path.join(CACHE_DIR, `${cacheKey}.webp`);
@@ -797,7 +802,7 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
     };
   }
 
-  for (const { name, def, poseSpec, isVariant, isInternal, isPose } of stageTargets) {
+  for (const { name, def, poseSpec, isVariant, isInternal, isPose, isDangling } of stageTargets) {
     const srcPath = path.join(layersSrc, name);
     if (!fs.existsSync(srcPath)) {
       if (!isVariant || isInternal) {
@@ -809,7 +814,7 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
     const srcBuf = fs.readFileSync(srcPath);
     fullBytes += srcBuf.length;
 
-    const decoded = def ? decodeRgbaPng(srcBuf) : null;
+    const decoded = def || isDangling ? decodeRgbaPng(srcBuf) : null;
 
     if (decoded && decoded.width === manifest.canvas.width && decoded.height === manifest.canvas.height) {
       const { width, height, rgba } = decoded;
@@ -878,6 +883,13 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
         croppedPixels += width * height;
         croppedBytes += srcBuf.length;
       }
+    } else if (isDangling && decoded) {
+      const outW = Math.max(1, Math.round(decoded.width * DANGLING_RESIZE_SCALE));
+      const outH = Math.max(1, Math.round(decoded.height * DANGLING_RESIZE_SCALE));
+      const outRgba = resizeRgbaBilinear(decoded.rgba, decoded.width, decoded.height, outW, outH);
+      const outPng = encodeRgbaPng(outRgba, outW, outH, useOxipng);
+      fs.writeFileSync(dstPath, outPng);
+      croppedBytes += outPng.length;
     } else {
       fs.writeFileSync(dstPath, srcBuf);
       croppedBytes += srcBuf.length;

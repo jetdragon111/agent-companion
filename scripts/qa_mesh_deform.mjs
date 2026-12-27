@@ -2437,6 +2437,21 @@ function runSuite9PhysicalDestruction(manifest) {
         assert(Math.abs(stubEng.retreatOffsetY) < 1e-6 && Math.abs(stubEng.retreatRot) < 1e-6, "[Suite 9] 0-leg PEEK must stay strictly horizontal");
       }
 
+      // PEEK -> VISIBLE tilt continuity (2 legs): zero backward sign-flip or frame-to-frame angle snap!
+      dmg.repairAll(false);
+      rig.update(1 / 60, 1 / 60);
+      stubEng.setRetreatPose("peek", "right", { immediate: true });
+      const peekStartRot = stubEng.retreatRot;
+      assert(peekStartRot < -0.05, `[Suite 9] Right-edge peek should lean inward (< -0.05), got ${peekStartRot.toFixed(4)}`);
+      stubEng.setRetreatPose("visible", "right", { immediate: false, hop: true });
+      let prevRot = peekStartRot;
+      for (let f = 0; f < 45 && stubEng._retreatAnim.active; f++) {
+        stubEng._stepRetreatAnim(1 / 60);
+        assert(stubEng.retreatRot <= 1e-4, `[Suite 9] Right-edge PEEK->VISIBLE must never flip backward past 0 (rot=${stubEng.retreatRot.toFixed(4)})`);
+        assert(Math.abs(stubEng.retreatRot - prevRot) < 0.025, `[Suite 9] PEEK->VISIBLE rotation jump too large (${prevRot.toFixed(4)} -> ${stubEng.retreatRot.toFixed(4)})`);
+        prevRot = stubEng.retreatRot;
+      }
+
       // Restore to 1 leg intact (leg_left intact, leg_right severed) -> keeps hop/leap + 1-foot landing dust ONLY under leg_left
       dmg.repairAll(false);
       dmg._severPart("leg_right", -1, rig);

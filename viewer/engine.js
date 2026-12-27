@@ -1110,6 +1110,7 @@ export class WebGL2RigEngine {
       settleDur: 0.24,
       hopPeakY: 0.14,
       launchY: 0.0,
+      launchRot: 0.0,
       landY: -0.042,
       skidPeakX: 0.036,
       landFired: false,
@@ -2190,12 +2191,14 @@ export class WebGL2RigEngine {
           const url = this._resolveAssetUrl(dSpec.file);
           const desiredDanglingRect = [0, 0, Number(dSpec.width) || 160, Number(dSpec.height) || 320];
           try {
-            const decoded = await this._loadImageSource(url, desiredDanglingRect);
+            const decoded = await this._loadImageSource(url, desiredDanglingRect, null, true);
             try {
               if (reqId !== this._internalReqId || dmgReqId !== this._damagedReqId || !this.destruction?.enabled) {
                 return false;
               }
-              const tex = this._createTexture(decoded.source, false);
+              // Staged at 0.5x + trilinear mipmaps (~0.24 MB total VRAM, -66% vs unscaled) so thin
+              // dangling wires stay smooth without shimmering at compact 500x700 window sizes.
+              const tex = this._createTexture(decoded.source, true);
               const oldAsset = this._danglingAssets.get(assetId);
               if (oldAsset?.texture) this.gl.deleteTexture(oldAsset.texture);
               this._danglingAssets.set(assetId, {
@@ -3767,14 +3770,16 @@ export class WebGL2RigEngine {
       const cy = this.camera.centerY * this.canvasHeight;
       const headTopNdc = (cy - this.canvasHeight * 0.055) / Math.max(1.0, halfH);
       const safeCap = Math.max(0.075, Math.min(fromPeek ? 0.135 : 0.175, 0.94 - headTopNdc));
-      anim.anticDur = fromPeek ? 0.075 : 0.0;
+      anim.anticDur = fromPeek ? 0.060 : 0.0;
       anim.flightDur = fromPeek ? 0.30 : 0.36;
       anim.settleDur = 0.24;
       anim.duration = anim.anticDur + anim.flightDur + anim.settleDur;
       anim.hopPeakY = safeCap;
-      anim.launchY = anim.fromY + (fromPeek ? -0.026 : 0.012);
+      anim.launchY = anim.fromY + (fromPeek ? -0.020 : 0.012);
+      const inwardSign = cleanEdge === "left" ? 1 : -1;
+      anim.launchRot = fromPeek ? anim.fromRot : inwardSign * 0.085;
       anim.landY = -0.042;
-      anim.skidPeakX = (fromPeek ? 0.028 : 0.040) * (cleanEdge === "left" ? 1 : -1);
+      anim.skidPeakX = (fromPeek ? 0.028 : 0.040) * inwardSign;
     } else if (isHideHop) {
       // Snappy 0.28s low hop-out off the edge (zero anticipation delay so hiding stays responsive)
       const [, halfH] = this._getViewHalfExtents();
@@ -3846,18 +3851,20 @@ export class WebGL2RigEngine {
       const tEnd = tLand + anim.settleDur;
 
       if (anim.elapsed < tAntic && tAntic > 0.001) {
-        // Phase 1: Crisp push-off anticipation (brief coil crouch & back-lean against edge)
+        // Phase 1: Brief same-direction push-off coil from PEEK (holds peek lean steady into takeoff
+        // so there is zero backward tilt flip or angle snap before ballistic flight)
         const p = Math.min(1.0, anim.elapsed / tAntic);
         const coil = Math.sin(p * Math.PI * 0.5);
-        this.retreatOffsetX = anim.fromX - inward * 0.024 * coil;
-        this.retreatOffsetY = anim.fromY - 0.026 * coil;
-        this.retreatRot = anim.fromRot * (1.0 - p) - inward * 0.042 * coil;
+        const sm = p * p * (3.0 - 2.0 * p);
+        this.retreatOffsetX = anim.fromX - inward * 0.016 * coil;
+        this.retreatOffsetY = anim.fromY - 0.020 * coil;
+        this.retreatRot = anim.launchRot;
         jk.phase = "antic";
         jk.u = p;
-        jk.lean = -inward * 0.55 * coil;
+        jk.lean = inward * (0.28 + 0.32 * sm);
         jk.airLift = 0.0;
-        jk.crouchAmt = 0.62 * coil;
-        jk.lookAhead = inward * 0.85 * coil;
+        jk.crouchAmt = 0.55 * coil;
+        jk.lookAhead = inward * (0.55 + 0.45 * sm);
         return;
       }
 
@@ -3865,7 +3872,7 @@ export class WebGL2RigEngine {
         // Phase 2: True constant-gravity ballistic flight (nearly constant horizontal velocity +
         // asymmetric gravity parabola peaking around ~43-46% and accelerating down into touchdown)
         const u = Math.max(0.0, Math.min(1.0, (anim.elapsed - tAntic) / Math.max(0.05, anim.flightDur)));
-        const startX = tAntic > 0.001 ? anim.fromX - inward * 0.024 : anim.fromX;
+        const startX = tAntic > 0.001 ? anim.fromX - inward * 0.016 : anim.fromX;
         const landX = anim.toX - inward * 0.008;
         // Nearly constant ballistic horizontal velocity with subtle ~6% air drag (no mid-air crawl!)
         const xProg = u + 0.06 * u * (1.0 - u);
@@ -3882,17 +3889,19 @@ export class WebGL2RigEngine {
         const g = v0 / Math.max(0.05, uApex);
         this.retreatOffsetY = y0 + v0 * u - 0.5 * g * u * u;
 
-        // Whole-body ballistic pitch: lean forward on takeoff, level slightly past apex, brace on descent
-        const takeoffLean = Math.sin(Math.min(1.0, u / 0.65) * Math.PI) * 0.072;
-        const descentBrace = smoothstepJS(0.55, 1.0, u) * 0.052;
-        this.retreatRot = inward * (takeoffLean + descentBrace);
+        // Strictly continuous monotonic pitch arc unwinding smoothly from launchRot into touchdown brace (0.052)
+        const pitchEase = smoothstepJS(0.0, 1.0, u);
+        const endRot = inward * 0.052;
+        this.retreatRot = anim.launchRot + (endRot - anim.launchRot) * pitchEase;
 
         jk.phase = "flight";
         jk.u = u;
-        jk.lean = inward * (0.45 + 0.55 * Math.sin(u * Math.PI * 0.85));
+        jk.lean = inward * (0.60 - 0.14 * smoothstepJS(0.15, 1.0, u));
         jk.airLift = Math.sin(u * Math.PI);
-        jk.crouchAmt = smoothstepJS(0.75, 1.0, u) * 0.40;
-        jk.lookAhead = inward * (1.0 - 0.55 * u);
+        jk.crouchAmt =
+          (tAntic > 0.001 ? 0.55 * (1.0 - smoothstepJS(0.0, 0.25, u)) : 0.0) +
+          smoothstepJS(0.75, 1.0, u) * 0.45;
+        jk.lookAhead = inward * (1.0 - 0.65 * u);
         return;
       }
 
@@ -3917,12 +3926,12 @@ export class WebGL2RigEngine {
       const standUp = anim.landY * Math.pow(1.0 - w, 1.9);
       this.retreatOffsetY = anim.toY + standUp + extraDip;
 
-      // Forward momentum tilt absorbs into boots and smoothly uprights
-      this.retreatRot = inward * 0.058 * Math.pow(1.0 - w, 1.75);
+      // Forward momentum tilt absorbs into boots and smoothly uprights (exact continuity from 0.052)
+      this.retreatRot = inward * 0.052 * Math.pow(1.0 - w, 1.75);
 
       jk.phase = "settle";
       jk.u = w;
-      jk.lean = inward * 0.50 * Math.pow(1.0 - w, 1.8);
+      jk.lean = inward * 0.46 * Math.pow(1.0 - w, 1.8);
       jk.airLift = 0.0;
       jk.crouchAmt = Math.pow(1.0 - w, 1.6);
       jk.lookAhead = inward * 0.35 * (1.0 - w);
