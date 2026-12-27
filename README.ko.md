@@ -114,7 +114,7 @@
 | 시점 이동 (팬) | <kbd>우클릭 드래그</kbd>, <kbd>가운데 버튼 드래그</kbd>, 또는 <kbd>Ctrl</kbd> + <kbd>드래그</kbd> |
 | 확대 / 축소 | <kbd>마우스 휠</kbd> (**초기화**로 프리셋 복귀) |
 | 창 이동 / 크기 조절 | <kbd>Shift</kbd> + <kbd>드래그</kbd> 또는 <kbd>Alt</kbd> + <kbd>드래그</kbd> / HUD **창 이동 / 크기** (또는 트레이 **창 이동/크기 잠금 해제**) |
-| 단축키 | <kbd>H</kbd> HUD 열기/닫기, <kbd>1</kbd>-<kbd>9</kbd> 상태 미리보기, <kbd>Esc</kbd> 창 이동 잠금 / 뒤로가기 |
+| 단축키 | <kbd>H</kbd> HUD 열기/닫기, <kbd>1</kbd>-<kbd>9</kbd> 상태 미리보기, <kbd>Esc</kbd> 창 이동 잠금 / 설정창 닫기, 마우스 뒤로가기 / <kbd>Alt</kbd>+<kbd>←</kbd> 뒤로가기 |
 
 우측 상단 톱니(`⚙` / <kbd>H</kbd>) 메뉴에서 캐릭터(`Mecha-Shark` / `Quasar`), 언어(`EN` / `한국어`), HUD 테마(`라이트` / `다크`), 스킨, 카메라 구도, 효과음, FPS 모드(`30 절전` / `60 fps` / `120 자동`), 화면 빛 반사, 사운드 연동, 전역 훅, 자동 실행/가상 데스크톱 표시, 업데이트 확인을 설정할 수 있습니다. 시스템 트레이 우클릭 메뉴는 복구용 기본 동작(`Toggle HUD`, `Unlock Move & Resize`, `Reset Position & Size`, `Quit`)을 제공합니다.
 

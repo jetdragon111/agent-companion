@@ -46,8 +46,8 @@
       <circle cx="12" cy="12" r="3.2"></circle>
       <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
     </svg>
-    <svg class="hud-trace" viewBox="0 0 40 40" aria-hidden="true">
-      <rect x="0.75" y="0.75" width="38.5" height="38.5" rx="9.25" pathLength="100"></rect>
+    <svg class="hud-trace" viewBox="0 0 44 44" aria-hidden="true">
+      <rect x="0.75" y="0.75" width="42.5" height="42.5" rx="9.25" pathLength="100"></rect>
     </svg>
   </button>
   <div class="destruct-arm-toast" id="destructArmToast" aria-live="polite"></div>
@@ -254,7 +254,7 @@
                     <rect x="4" y="4" width="16" height="16" rx="3"></rect>
                     <rect x="9" y="9" width="6" height="6" rx="1"></rect>
                   </svg>
-                  <span data-i18n="navSystem">Agent &amp; System</span>
+                  <span data-i18n="navSystem">Agent Sync &amp; System</span>
                 </span>
                 <span class="nav-row-right" id="accStateRight" title="LOCAL · -- fps">
                   <span class="status-dot-flat" id="accStateDot"></span>
@@ -975,9 +975,23 @@
           navAppearance: "Character & View",
           navRetreat: "Hide Settings",
           navEffects: "Effects & Performance",
-          navSystem: "Agent & System",
+          navSystem: "Agent Sync & System",
           navInfo: "Controls & Info",
           btnBack: "Back",
+          tipHudToggle: "Toggle HUD (H)",
+          tipMuteToggle: "Toggle mute",
+          tipAlertsOnly: "Play state alerts only (silence touch & work ticks)",
+          tipUnlockMove: "Unlock overlay window drag and edge resize handles",
+          tipReloadSkins: "Scan for installed skin packs",
+          tipOpenSkins: "Open Skins Folder",
+          tipResetView: "Reset camera pan and zoom",
+          tipDestructionMode: "Enable interactive armor destruction and active defense mode (resets cleanly on exit)",
+          tipAutoGuard: "Automatically raise intact left/right arm to guard incoming weapon strikes",
+          tipAmbientRim: "Softly tint armor edges with surrounding desktop colors (~3 Hz)",
+          tipAudioReactive: "React rhythmically (smooth upper-body groove, bass tail bob, eye pulse) to system audio via WASAPI",
+          tipQuitApp: "Exit Desktop Companion",
+          tipMoveBanner: "Drag to move window, drag edges/corners to resize, press Esc to lock",
+          tipResizeCorner: "Drag corner to resize window",
           secCamera: "Camera",
           btnReset: "Reset",
           secCharacter: "Character",
@@ -1110,7 +1124,7 @@
           ctrlZoomDesc: "Zoom viewpoint",
           ctrlMoveKey: "Shift / Alt+Drag",
           ctrlMoveDesc: "Move window",
-          ctrlKeysDesc: "HUD · States · Lock",
+          ctrlKeysDesc: "HUD · States · Close",
           ctrlRetreatDesc: "Hide / Show (optional)",
           btnCheckUpdate: "Check for Updates",
           btnCheckingUpdate: "Checking...",
@@ -1153,6 +1167,20 @@
           navSystem: "에이전트 연동 · 시스템",
           navInfo: "조작법 · 정보",
           btnBack: "뒤로",
+          tipHudToggle: "설정 창 열기 / 닫기 (H)",
+          tipMuteToggle: "효과음 음소거 전환",
+          tipAlertsOnly: "상태 알림음만 재생 (터치·작업 효과음 끄기)",
+          tipUnlockMove: "오버레이 창 이동 및 테두리 크기 조절 잠금 해제",
+          tipReloadSkins: "설치된 스킨 팩 다시 스캔",
+          tipOpenSkins: "스킨 폴더 열기",
+          tipResetView: "카메라 이동·확대/축소 초기화",
+          tipDestructionMode: "장갑 파괴 및 능동 방어 모드 켜기 (종료 시 원래 상태로 복구)",
+          tipAutoGuard: "무기 공격이 다가오면 정상인 팔을 자동으로 들어 올려 방어합니다",
+          tipAmbientRim: "주변 화면 색상을 샘플링해 캐릭터 테두리에 은은하게 반사합니다 (~3 Hz)",
+          tipAudioReactive: "시스템 오디오(WASAPI)에 맞춰 상체 그루브·꼬리 흔들림·눈 발광이 리듬감 있게 반응합니다",
+          tipQuitApp: "데스크톱 컴패니언 종료",
+          tipMoveBanner: "드래그하여 창 이동, 모서리 드래그로 크기 조절, Esc로 잠금",
+          tipResizeCorner: "모서리를 드래그해 창 크기 조절",
           secCamera: "카메라 구도",
           btnReset: "초기화",
           secCharacter: "캐릭터",
@@ -1285,7 +1313,7 @@
           ctrlZoomDesc: "확대 / 축소",
           ctrlMoveKey: "Shift / Alt+드래그",
           ctrlMoveDesc: "창 위치 이동",
-          ctrlKeysDesc: "HUD · 상태 전환 · 잠금",
+          ctrlKeysDesc: "HUD · 상태 전환 · 닫기",
           ctrlRetreatDesc: "숨기기 / 복귀 (선택)",
           btnCheckUpdate: "업데이트 확인",
           btnCheckingUpdate: "확인 중...",
@@ -2228,6 +2256,20 @@
         if (btnAgentAgy && dict.tipAgentAgy) btnAgentAgy.title = dict.tipAgentAgy;
         if (btnAgentCodex && dict.tipAgentCodex) btnAgentCodex.title = dict.tipAgentCodex;
         const tipMap = [
+          ["hudToggle", "tipHudToggle"],
+          ["btnMuteToggle", "tipMuteToggle"],
+          ["swAlertsOnly", "tipAlertsOnly"],
+          ["btnUnlockMove", "tipUnlockMove"],
+          ["btnReloadSkins", "tipReloadSkins"],
+          ["btnOpenSkins", "tipOpenSkins"],
+          ["btnResetView", "tipResetView"],
+          ["swDestructionMode", "tipDestructionMode"],
+          ["swAutoGuard", "tipAutoGuard"],
+          ["btnRepairAll", "tipRepairAll"],
+          ["swAmbientRim", "tipAmbientRim"],
+          ["swAudioReactive", "tipAudioReactive"],
+          ["btnQuitApp", "tipQuitApp"],
+          ["moveBanner", "tipMoveBanner"],
           ["swAgyHook", "tipAgyHook"],
           ["swCodexHook", "tipCodexHook"],
           ["swAllDesktops", "tipAllDesktops"],
@@ -2244,6 +2286,8 @@
           const el = document.getElementById(id);
           if (el && dict[key]) el.title = dict[key];
         }
+        const seHandleEl = document.querySelector('.resize-handle[data-dir="SouthEast"]');
+        if (seHandleEl && dict.tipResizeCorner) seHandleEl.title = dict.tipResizeCorner;
         document.querySelectorAll("[data-fps]").forEach((b) => {
           const tipKey = b.dataset.fps === "30" ? "tipFps30" : b.dataset.fps === "120" ? "tipFps120" : "tipFps60";
           if (dict[tipKey]) b.title = dict[tipKey];
@@ -2986,8 +3030,8 @@
         destructionBarRoot.classList.add("custom-pos");
         destructionBarRoot.classList.toggle("horizontal", orient === "h");
         const rect = destructionBarRoot.getBoundingClientRect();
-        const fallbackW = orient === "h" ? 370 : 40;
-        const fallbackH = orient === "h" ? 40 : 370;
+        const fallbackW = orient === "h" ? 360 : 44;
+        const fallbackH = orient === "h" ? 44 : 360;
         const w = rect.width > 0 ? rect.width : fallbackW;
         const h = rect.height > 0 ? rect.height : fallbackH;
         const maxX = Math.max(8, window.innerWidth - w - 8);
@@ -3062,8 +3106,8 @@
           destructionBarRoot.classList.add("custom-pos");
           destructionBarRoot.classList.toggle("horizontal", nextOrient === "h");
           const newRect = destructionBarRoot.getBoundingClientRect();
-          const newW = newRect.width > 0 ? newRect.width : (nextOrient === "h" ? 370 : 40);
-          const newH = newRect.height > 0 ? newRect.height : (nextOrient === "h" ? 40 : 370);
+          const newW = newRect.width > 0 ? newRect.width : (nextOrient === "h" ? 360 : 44);
+          const newH = newRect.height > 0 ? newRect.height : (nextOrient === "h" ? 44 : 360);
           let nx, ny;
           if (nextOrient === "h") {
             nx = px - newW * 0.5;
@@ -3535,14 +3579,49 @@
         { passive: false }
       );
 
-      // Keyboard shortcuts: H = HUD toggle, 1-9 = states, Esc = lock move or pop subpage
+      // Mouse Back button (XBUTTON1 = button 3) & BrowserBack / Alt+Left: step back from subpage or close HUD
+      let lastHudBackAt = 0;
+      function handleHudBackAction() {
+        const now = performance.now();
+        if (now - lastHudBackAt < 60) return false;
+        if (document.body.classList.contains("hud-hidden")) return false;
+        lastHudBackAt = now;
+        if (activeNavPage) {
+          closeNavPage();
+        } else {
+          toggleHudVisibility();
+        }
+        return true;
+      }
+
+      for (const evName of ["pointerdown", "mousedown", "auxclick"]) {
+        window.addEventListener(evName, (e) => {
+          if (e.button === 3 || e.button === 4) {
+            e.preventDefault();
+          }
+        });
+      }
+      window.addEventListener("mouseup", (e) => {
+        if (e.button === 3) {
+          e.preventDefault();
+          handleHudBackAction();
+        }
+      });
+
+      // Keyboard shortcuts: H = HUD toggle, 1-9 = states, Esc = lock move or close HUD, BrowserBack/Alt+Left = go back
       window.addEventListener("keydown", (e) => {
+        if (e.key === "BrowserBack" || (e.altKey && e.key === "ArrowLeft")) {
+          if (handleHudBackAction()) {
+            e.preventDefault();
+          }
+          return;
+        }
         if (e.key === "Escape") {
           if (moveUnlocked) {
             setMoveUnlocked(false);
             if (isTauri) tauriInvoke("sync_move_unlocked", { unlocked: false }).catch(() => {});
-          } else if (!document.body.classList.contains("hud-hidden") && activeNavPage) {
-            closeNavPage();
+          } else if (!document.body.classList.contains("hud-hidden")) {
+            toggleHudVisibility();
           }
           return;
         }

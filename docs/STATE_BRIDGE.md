@@ -60,7 +60,7 @@ Both agents use a **two-layer design** (event hooks + passive JSONL log watching
 ## 3. Antigravity State Transitions
 
 ### 3.1 Global Hook (`~/.gemini/config/hooks.json`)
-Installed via **HUD (`⚙` / `H`) > Agent & System > Antigravity Global Hook** (or `agent-companion.exe --install-hook`), invoking `agent-companion.exe --hook`:
+Installed via **HUD (`⚙` / `H`) > Agent Sync & System > Antigravity Global Hook** (or `agent-companion.exe --install-hook`), invoking `agent-companion.exe --hook`:
 
 | Hook Event | State / Sequence | Notes |
 |---|---|---|
@@ -91,7 +91,7 @@ Installed via **HUD (`⚙` / `H`) > Agent & System > Antigravity Global Hook** (
 ## 4. OpenAI Codex State Transitions (Desktop App & CLI)
 
 ### 4.1 Global Hook (`~/.codex/hooks.json`)
-Installed via **HUD (`⚙` / `H`) > Agent & System > Codex Global Hook** (or `agent-companion.exe --install-codex-hook`), merging non-destructively into `~/.codex/hooks.json` (respecting `CODEX_HOME`, backing up to `hooks.json.bak`, preserving any existing user hooks).
+Installed via **HUD (`⚙` / `H`) > Agent Sync & System > Codex Global Hook** (or `agent-companion.exe --install-codex-hook`), merging non-destructively into `~/.codex/hooks.json` (respecting `CODEX_HOME`, backing up to `hooks.json.bak`, preserving any existing user hooks).
 
 Key safety choices:
 - Codex enables `[features].hooks = true` by default and already uses `config.toml`'s `notify` for its own runtime, so Agent Companion **never modifies `config.toml`**.
@@ -131,7 +131,7 @@ When Antigravity and Codex are both open at the same time, `StateHub` classifies
 
 1. **Active Takeover:** Any active state (`thinking`, `working`, `waiting`, `responding`, `error`) from either agent immediately claims ownership (`active_agent`) and refreshes `active_agent_updated_at`.
 2. **Active-Agent Protection:** While Agent A owns an active state (within a `180s` freshness window), passive events (`idle`, `done`, `SessionStart`, `SessionEnd`, `Interrupt`) from Agent B are ignored so a quiet or newly opened window in one tool never erases live work in the other.
-3. **Clean Release:** When the owning agent transitions to `idle` (or finishes `done -> idle`), ownership clears (`active_agent = None`) while `last_agent` is preserved in the `activeAgent` snapshot field (`"antigravity"` | `"codex"`) so the compact `Agy | Codex` badge in the `Agent & System` HUD page always shows which agent is currently active. Manual HTTP API calls and auto-decay timers are never blocked.
+3. **Clean Release:** When the owning agent transitions to `idle` (or finishes `done -> idle`), ownership clears (`active_agent = None`) while `last_agent` is preserved in the `activeAgent` snapshot field (`"antigravity"` | `"codex"`) so the compact `Agy | Codex` badge in the `Agent Sync & System` HUD page always shows which agent is currently active. Manual HTTP API calls and auto-decay timers are never blocked.
 4. **Zero Cross-Wake Overhead:** Codex hooks and rollout updates only set `codex_turn_active_until` for the JSONL watcher and never wake Antigravity's Windows UIA thread.
 
 ---
