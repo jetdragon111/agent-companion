@@ -1857,18 +1857,43 @@
           if (mySeq !== variantApplySeq) {
             return { ok: false, variant: engine.getVariant(), reason: "superseded" };
           }
-          const res = await engine.setVariant(key, { forceReload });
+          let res = await engine.setVariant(key, { forceReload });
+          if (mySeq !== variantApplySeq) {
+            return { ok: false, variant: engine.getVariant(), reason: "superseded" };
+          }
+          if (!res.ok && res.reason === "asset_missing" && isTauri) {
+            logDiag("skin_retry", `${key}: ${res.error || "unknown"}`);
+            try {
+              const payload = await tauriInvoke("list_external_skins");
+              const freshList = Array.isArray(payload) ? payload : payload?.skins || [];
+              allExternalSkins = freshList;
+              const scoped = allExternalSkins.filter(
+                (s) => (s?.character || "mecha_shark").toLowerCase() === currentCharId
+              );
+              engine.setExternalVariants(scoped);
+              renderVariantButtons();
+              if (mySeq !== variantApplySeq) {
+                return { ok: false, variant: engine.getVariant(), reason: "superseded" };
+              }
+              res = await engine.setVariant(key, { forceReload: true });
+            } catch (retryErr) {
+              logDiag("skin_retry_err", `${key}: ${retryErr?.message || String(retryErr)}`);
+            }
+          }
           if (mySeq !== variantApplySeq) {
             return { ok: false, variant: engine.getVariant(), reason: "superseded" };
           }
           if (!res.ok) {
             if (res.reason === "asset_missing") {
+              logDiag("skin_missing", `${key}: ${res.error || "unknown"}`);
               showBubble(tr().skinMissing, {
                 statusStyle: true,
                 accentColor: STATUS_COLORS.working,
                 durationMs: 3200,
               });
             }
+            for (const [k, b] of variantBtnMap) b.classList.toggle("active", k === engine.getVariant());
+            if (variantSelectEl.value !== engine.getVariant()) variantSelectEl.value = engine.getVariant();
             return res;
           }
           for (const [k, b] of variantBtnMap) b.classList.toggle("active", k === res.variant);

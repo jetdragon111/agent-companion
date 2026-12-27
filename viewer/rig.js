@@ -154,6 +154,7 @@ export class MechaSharkRig {
       gazeHoldSec: ms.gazeHoldSec ?? 2.2,
       browMaxDownPx: ms.browMaxDownPx ?? 6.0,
       browRot: ms.browRotScale ?? 1.0,
+      browLidPressPx: ms.browLidPressPx ?? 0.0,
     };
     this.onSfx = typeof opts.onSfx === "function" ? opts.onSfx : () => {};
     this.onAutoStateChange = typeof opts.onAutoStateChange === "function" ? opts.onAutoStateChange : null;
@@ -2839,6 +2840,18 @@ export class MechaSharkRig {
     const browR = L.browR;
     const hasBrowRidge = browL?.deformMode === 9 || browR?.deformMode === 9;
 
+    // Eyelid/brow coupling (normalizes past idleEyelidBase dead-zone)
+    const lidCloseNorm = coreOffline
+      ? 0.35
+      : clamp(
+          (this.blinkValue - this.idleEyelidBase) / Math.max(0.25, 1.0 - this.idleEyelidBase),
+          0,
+          1
+        );
+    const browSmileArch = coreOffline ? 0.0 : clamp(this._smoothSmileArch, 0, 1);
+    const browLidPress = clamp(lidCloseNorm * (1.0 - browSmileArch * 0.65), 0, 1);
+    const rigidLidPressY = !coreOffline && !hasBrowRidge ? browLidPress * this.motionScale.browLidPressPx : 0;
+
     const speechBrowLift =
       !coreOffline && this.stateName === "responding" && !hasBrowRidge && this.motionScale.browRot > 1.2
         ? -Math.max(0, jawOpen) * 4.2
@@ -2858,6 +2871,7 @@ export class MechaSharkRig {
             lookY * 2.0 -
             Math.max(0, jawOpen) * 2.0 +
             speechBrowLift +
+            rigidLidPressY +
             this.sleepyFactor * 1.5,
           -12.0,
           this.motionScale.browMaxDownPx
@@ -2869,16 +2883,6 @@ export class MechaSharkRig {
     const asymDropL = this.motionScale.browMaxDownPx < 4.0 ? asym * 2.2 : asym * 6.5;
     const asymLiftR = hasBrowRidge ? 0.0 : asym * 3.5;
 
-    // Eyelid/brow-ridge coupling for `brow_ridge` layers (normalizes past idleEyelidBase dead-zone)
-    const lidCloseNorm = coreOffline
-      ? 0.35
-      : clamp(
-          (this.blinkValue - this.idleEyelidBase) / Math.max(0.25, 1.0 - this.idleEyelidBase),
-          0,
-          1
-        );
-    const browSmileArch = coreOffline ? 0.0 : clamp(this._smoothSmileArch, 0, 1);
-    const browLidPress = clamp(lidCloseNorm * (1.0 - browSmileArch * 0.65), 0, 1);
     const ridgeLookMood = !coreOffline && hasBrowRidge ? lookY * 0.22 : 0;
     const ridgeSpeechMood =
       !coreOffline && hasBrowRidge && this.stateName === "responding" ? -Math.max(0, jawOpen) * 0.28 : 0;

@@ -297,19 +297,19 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
     float raise = max(-mood, 0.0);
 
     // Raise (done / waiting / responding): pin eye-rim base (upperCrest=0 -> 0px upward lift = ZERO white gap!)
-    float raiseY = -raise * (9.5 * archW + 5.0 * innerW + 2.5 * (1.0 - innerW)) * upperCrest;
-    float raiseX = sideSign * raise * 1.8 * innerW * upperCrest;
+    float raiseY = -raise * (4.6 * archW + 2.4 * innerW + 1.0 * (1.0 - innerW)) * upperCrest;
+    float raiseX = sideSign * raise * 1.2 * innerW * upperCrest;
 
-    // Happy smile arch: lifts upper crest center while keeping orbital shadow glued to eye
-    float smileY = -smileArch * 4.5 * archW * upperCrest;
+    // Happy smile arch: subtle upper crest arch while keeping orbital shadow glued to eye
+    float smileY = -smileArch * 2.0 * archW * upperCrest;
 
     // Furrow (thinking / working / error): inner glabella plunges down & knits inward, compressing orbital ridge
     float furrowY = furrow * (10.5 * innerW + 3.2 * archW - 2.6 * (1.0 - innerW)) * furrowVert;
     float furrowX = -sideSign * furrow * 3.4 * innerW * furrowVert;
 
-    // Eyelid / blink / drowsy coupling: brow ridge visibly presses down with closing eyelid
+    // Eyelid / blink / drowsy coupling: subtle brow-ridge press following closing eyelid
     float lidVert = mix(0.35, 1.0, upperCrest);
-    float lidY = lidPress * 8.5 * (0.45 + 0.55 * archW) * lidVert;
+    float lidY = lidPress * 4.2 * (0.45 + 0.55 * archW) * lidVert;
 
     return pos + vec2(furrowX + raiseX, raiseY + smileY + furrowY + lidY);
   }
@@ -2430,7 +2430,11 @@ export class WebGL2RigEngine {
       };
     }
     // Evict stale external assets & free WebGL resources for any asset not currently bound
-    const activeTextures = new Set(this.layers.map((l) => l.texture));
+    const activeTextures = new Set();
+    for (const l of this.layers) {
+      if (l.texture) activeTextures.add(l.texture);
+      if (l.basePoseAsset?.texture) activeTextures.add(l.basePoseAsset.texture);
+    }
     for (const [key, asset] of [...this._layerAssetCache.entries()]) {
       if (this._isExternalCacheKey(key)) {
         this._layerAssetCache.delete(key);
@@ -2538,7 +2542,11 @@ export class WebGL2RigEngine {
         }
       });
       // Evict inactive external skin assets so switching between multiple skins never accumulates VRAM
-      const activeTextures = new Set(this.layers.map((l) => l.texture));
+      const activeTextures = new Set();
+      for (const l of this.layers) {
+        if (l.texture) activeTextures.add(l.texture);
+        if (l.basePoseAsset?.texture) activeTextures.add(l.basePoseAsset.texture);
+      }
       for (const [key, asset] of [...this._layerAssetCache.entries()]) {
         if (this._isExternalCacheKey(key) && !activeTextures.has(asset.texture)) {
           this._layerAssetCache.delete(key);
@@ -2624,17 +2632,15 @@ export class WebGL2RigEngine {
     if (url.startsWith("skin://") && this.customImageLoader) {
       const res = await this.customImageLoader(url);
       if (res instanceof Blob && typeof createImageBitmap === "function") {
-        return this._decodeBitmapWithCrop(res, desiredRect, allowScaledCrop);
+        try {
+          return await this._decodeBitmapWithCrop(res, desiredRect, allowScaledCrop);
+        } catch (_) {
+          // Fall back cleanly to HTMLImageElement below (without CSP-blocked fetch(blob:))
+        }
       }
       const ownsUrl = res instanceof Blob;
       const blobUrl = ownsUrl ? URL.createObjectURL(res) : res;
       try {
-        if (typeof createImageBitmap === "function") {
-          const resp = await fetch(blobUrl);
-          if (resp.ok) {
-            return await this._decodeBitmapWithCrop(await resp.blob(), desiredRect, allowScaledCrop);
-          }
-        }
         const img = await this._loadImageElement(blobUrl, false);
         const isFullCanvas = img.naturalWidth === this.canvasWidth && img.naturalHeight === this.canvasHeight;
         const isPreCropped =
@@ -2644,10 +2650,11 @@ export class WebGL2RigEngine {
         return {
           source: img,
           texRect: isPreCropped ? desiredRect : [0, 0, img.naturalWidth || this.canvasWidth, img.naturalHeight || this.canvasHeight],
-          close: null,
+          close: ownsUrl ? () => URL.revokeObjectURL(blobUrl) : null,
         };
-      } finally {
+      } catch (err) {
         if (ownsUrl) URL.revokeObjectURL(blobUrl);
+        throw err;
       }
     }
 

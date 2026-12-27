@@ -554,16 +554,16 @@ function applyLocalDeform(
     const furrow = Math.max(mood, 0.0);
     const raise = Math.max(-mood, 0.0);
 
-    const raiseY = -raise * (9.5 * archW + 5.0 * innerW + 2.5 * (1.0 - innerW)) * upperCrest;
-    const raiseX = sideSign * raise * 1.8 * innerW * upperCrest;
+    const raiseY = -raise * (4.6 * archW + 2.4 * innerW + 1.0 * (1.0 - innerW)) * upperCrest;
+    const raiseX = sideSign * raise * 1.2 * innerW * upperCrest;
 
-    const smileY = -smileArch * 4.5 * archW * upperCrest;
+    const smileY = -smileArch * 2.0 * archW * upperCrest;
 
     const furrowY = furrow * (10.5 * innerW + 3.2 * archW - 2.6 * (1.0 - innerW)) * furrowVert;
     const furrowX = -sideSign * furrow * 3.4 * innerW * furrowVert;
 
     const lidVert = mix(0.35, 1.0, upperCrest);
-    const lidY = lidPress * 8.5 * (0.45 + 0.55 * archW) * lidVert;
+    const lidY = lidPress * 4.2 * (0.45 + 0.55 * archW) * lidVert;
 
     return [px + furrowX + raiseX, py + raiseY + smileY + furrowY + lidY];
   }

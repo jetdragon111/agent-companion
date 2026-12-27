@@ -52,6 +52,9 @@
         9.0
       ]
     },
+    "motionScale": {
+      "browLidPressPx": 2.4
+    },
     "yawForeshorten": {
       "scleraParallax": 0.12,
       "scleraShrink": 0.02,
@@ -59,10 +62,11 @@
       "scleraFarParallaxDamp": 0.095,
       "irisShrink": 0.095,
       "irisExpand": 0.02,
-      "browParallax": 0.38,
-      "browShrink": 0.105,
-      "browExpand": 0.03,
-      "browFarParallaxDamp": 0.09
+      "browParallax": 0.16,
+      "browParallaxY": 0.17,
+      "browShrink": 0.085,
+      "browExpand": 0.022,
+      "browFarParallaxDamp": 0.095
     },
     "blush": {
       "rightCenter": [
@@ -703,7 +707,7 @@
       "breathSpeed": 0.42,
       "breathAmp": 0.96,
       "browAngle": -0.44,
-      "browOffsetY": -0.0042,
+      "browOffsetY": -0.0024,
       "jawTarget": 0.18,
       "tailWagSpeed": 0.62,
       "tailWagAmp": 1.18,
@@ -722,7 +726,7 @@
       "breathSpeed": 0.48,
       "breathAmp": 0.98,
       "browAngle": -0.18,
-      "browOffsetY": -0.0022,
+      "browOffsetY": -0.0014,
       "jawTarget": 0.75,
       "tailWagSpeed": 0.36,
       "tailWagAmp": 0.95,
@@ -741,7 +745,7 @@
       "breathSpeed": 0.44,
       "breathAmp": 1.02,
       "browAngle": -0.56,
-      "browOffsetY": -0.0048,
+      "browOffsetY": -0.0028,
       "jawTarget": 0.42,
       "tailWagSpeed": 0.85,
       "tailWagAmp": 1.45,
