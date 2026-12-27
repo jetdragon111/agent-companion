@@ -295,12 +295,14 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
     float upperCrest = smoothstep(0.60, 0.24, frac.y);
     float furrowVert = mix(0.28, 1.0, upperCrest);
 
-    // Optional non-destructive static outer-tip level calibration (presses upturned outer corner gently down)
-    float outerTipW = smoothstep(0.62, 0.16, uInner) * mix(0.25, 1.0, upperCrest);
-    float staticOuterY = outerDropPx * outerTipW;
-
     float furrow = max(mood, 0.0);
     float raise = max(-mood, 0.0);
+
+    // Optional non-destructive static outer-tip level calibration (relaxes slightly on raised/happy brows
+    // so the outer tip doesn't pinch into a sharp arrow angle in waiting/responding/done)
+    float outerTipW = smoothstep(0.62, 0.16, uInner) * mix(0.25, 1.0, upperCrest);
+    float raiseEase = clamp(raise * 0.50 + smileArch * 0.25, 0.0, 0.42);
+    float staticOuterY = outerDropPx * (1.0 - raiseEase) * outerTipW;
 
     // Raise (done / waiting / responding): pin eye-rim base (upperCrest=0 -> 0px upward lift = ZERO white gap!)
     float raiseY = -raise * (4.6 * archW + 2.4 * innerW + 1.0 * (1.0 - innerW)) * upperCrest;

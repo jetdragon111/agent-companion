@@ -551,11 +551,11 @@ function applyLocalDeform(
     const archW = Math.sin(clamp((uInner - 0.12) / 0.76, 0.0, 1.0) * 3.14159265);
     const upperCrest = smoothstep(0.60, 0.24, fy);
     const furrowVert = mix(0.28, 1.0, upperCrest);
-    const outerTipW = smoothstep(0.62, 0.16, uInner) * mix(0.25, 1.0, upperCrest);
-    const staticOuterY = outerDropPx * outerTipW;
-
     const furrow = Math.max(mood, 0.0);
     const raise = Math.max(-mood, 0.0);
+    const outerTipW = smoothstep(0.62, 0.16, uInner) * mix(0.25, 1.0, upperCrest);
+    const raiseEase = clamp(raise * 0.50 + smileArch * 0.25, 0.0, 0.42);
+    const staticOuterY = outerDropPx * (1.0 - raiseEase) * outerTipW;
 
     const raiseY = -raise * (4.6 * archW + 2.4 * innerW + 1.0 * (1.0 - innerW)) * upperCrest;
     const raiseX = sideSign * raise * 1.2 * innerW * upperCrest;
