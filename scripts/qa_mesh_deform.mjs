@@ -2460,7 +2460,7 @@ function runSuite9PhysicalDestruction(manifest) {
       assert(fcOne && fcOne.legCount === 1 && fcOne.leftIntact && !fcOne.rightIntact && fcOne.rightX === null && Number.isFinite(fcOne.leftX), "[Suite 9] 1-leg getLandingFootContact must report only intact leg_left");
       spawnedDustX.length = 0;
       WebGL2ParticleVFX.prototype.burstLandingDust.call(mockVfx, fcOne, -1, 1.0);
-      assert(spawnedDustX.length === 3 && spawnedDustX.every((x) => x > manifest.canvas.width * 0.5), `[Suite 9] 1-leg landing dust must spawn strictly under intact leg_left (xs=${spawnedDustX.map((n) => n.toFixed(0)).join(",")})`);
+      assert(spawnedDustX.length >= 3 && spawnedDustX.every((x) => x > manifest.canvas.width * 0.5), `[Suite 9] 1-leg landing dust must spawn strictly under intact leg_left (xs=${spawnedDustX.map((n) => n.toFixed(0)).join(",")})`);
       stubEng.setRetreatPose("visible", "right", { immediate: true });
       stubEng.setRetreatPose("hide", "right", { immediate: false });
       assert(stubEng._retreatAnim.isHideHop, "[Suite 9] 1-leg VISIBLE->HIDE must keep normal hop-out");

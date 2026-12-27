@@ -658,7 +658,12 @@ fn set_retreat_window_state(
         .or(edge)
         .unwrap_or_else(|| "right".to_string());
     if let Some((sx, sy)) = saved_pos {
-        let _ = fullscreen::set_window_pos_noactivate(&window, sx, sy);
+        let already_at_pos = fullscreen::get_window_and_monitor_rects(&window)
+            .map(|(wr, _, _)| wr.left == sx && wr.top == sy)
+            .unwrap_or(false);
+        if !already_at_pos {
+            let _ = fullscreen::set_window_pos_noactivate_keep_zorder(&window, sx, sy);
+        }
     }
     Ok(prev_edge)
 }

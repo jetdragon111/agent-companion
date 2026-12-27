@@ -687,6 +687,44 @@ pub fn set_window_pos_noactivate(win: &WebviewWindow, x: i32, y: i32) -> Result<
         .map_err(|e| e.to_string())
 }
 
+/// Move the companion window without stealing OS focus OR reshuffling the topmost Z-order band
+/// (avoids unnecessary DWM DirectComposition flicker alongside other transparent overlays on undock).
+#[cfg(windows)]
+pub fn set_window_pos_noactivate_keep_zorder(
+    win: &WebviewWindow,
+    x: i32,
+    y: i32,
+) -> Result<(), String> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    let raw_hwnd = win.hwnd().map_err(|e| e.to_string())?;
+    let hwnd = HWND(raw_hwnd.0 as *mut core::ffi::c_void);
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_window_pos_noactivate_keep_zorder(
+    win: &WebviewWindow,
+    x: i32,
+    y: i32,
+) -> Result<(), String> {
+    win.set_position(tauri::PhysicalPosition::new(x, y))
+        .map_err(|e| e.to_string())
+}
+
 /// Ensure topmost ordering without activating/stealing focus (used when waking into PEEK over borderless video).
 #[cfg(windows)]
 pub fn raise_topmost_noactivate(win: &WebviewWindow) {

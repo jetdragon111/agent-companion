@@ -75,6 +75,7 @@
 ## Features
 
 - **Touch Interaction & Agent Sync**: Pet or poke the character directly on your desktop, or connect to Antigravity and OpenAI Codex (Desktop App & CLI) to reflect 9 live agent states (`idle`, `drowsy`, `sleeping`, `thinking`, `working`, `waiting`, `responding`, `done`, `error`).
+- **Auto-Hide on Fullscreen & Edge Retreat**: Automatically tucks away when fullscreen videos or games run on the same monitor (or hide manually anytime via the quick-hide button / optional `Ctrl+Alt+H` shortcut), with separate **Full Hide** (0% GPU sleep + edge status bar) and **Partial Hide** (adjustable peek + priority alert pop-in) styles.
 - **Low Resource Usage**: Uses around 190-220 MB RAM during normal use (~250-310 MB with optional Destruction Mode active), scales frame rate down when idle, and pauses rendering when hidden or on another virtual desktop.
 - **Click-Through Overlay**: Clicks outside the character silhouette pass directly through to windows underneath.
 - **Screen Rim Light & Audio Reactive**: Optional desktop-edge color reflection and system audio beat/speech reactivity (audio reactive is off by default).
@@ -114,9 +115,10 @@ Because this is an unsigned open-source build, Windows SmartScreen may warn on f
 | Pan viewpoint | <kbd>Right-Drag</kbd>, <kbd>Middle-Drag</kbd>, or <kbd>Ctrl</kbd> + <kbd>Drag</kbd> |
 | Zoom viewpoint | <kbd>Scroll</kbd> (**Reset** restores the current preset) |
 | Move / resize window | <kbd>Shift</kbd> + <kbd>Drag</kbd> or <kbd>Alt</kbd> + <kbd>Drag</kbd>; toggle HUD **Move / Resize Window** (or tray **Unlock Move & Resize**) |
+| Hide / restore | Click the quick-hide button next to the gear icon (or optional global <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>H</kbd>); click the edge bar or peeking character to restore |
 | Shortcuts | <kbd>H</kbd> toggle HUD, <kbd>1</kbd>-<kbd>9</kbd> preview states, <kbd>Esc</kbd> lock move / close HUD, Mouse Back / <kbd>Alt</kbd>+<kbd>←</kbd> go back |
 
-Open the HUD gear menu (`⚙` / <kbd>H</kbd>) to switch characters (`Mecha-Shark` / `Quasar`), language (`EN` / `한국어`), HUD theme (`Light` / `Dark`), skins, camera presets, SFX, FPS mode (`30 Eco` / `60 fps` / `120 Auto`), screen rim light, audio reactivity, agent hooks, startup/virtual-desktop toggles, and update checks. Right-click the system tray icon for quick recovery actions (`Toggle HUD`, `Unlock Move & Resize`, `Reset Position & Size`, `Quit`).
+Open the HUD gear menu (`⚙` / <kbd>H</kbd>) to browse drill-down pages for characters (`Mecha-Shark` / `Quasar`), language (`EN` / `한국어`), HUD theme (`Light` / `Dark`), skins, camera presets, hide settings (fullscreen auto-hide, Full/Partial hide styles, `Ctrl+Alt+H` hotkey), SFX, FPS mode (`30 Eco` / `60 fps` / `120 Auto`), screen rim light, audio reactivity, agent hooks, startup/virtual-desktop toggles, and update checks. Right-click the system tray icon for quick recovery actions (`Toggle HUD`, `Hide / Show Companion`, `Unlock Move & Resize`, `Reset Position & Size`, `Quit`).
 
 ## Custom Skins
 

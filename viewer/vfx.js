@@ -821,8 +821,9 @@ export class WebGL2ParticleVFX {
   }
 
   /**
-   * Subtle low-opacity horizontal ground-skid dust puffs anchored strictly at intact left/right
-   * foot contact points (no shockwave ring / footprint shape; adapts automatically to 1-leg or 0-leg severance).
+   * Punchy mechanical touchdown VFX anchored strictly at intact left/right foot contact points
+   * (flattened shockwave ring + layered outward dust/steam plumes + subtle heel-skid sparks;
+   * adapts automatically to 1-leg or 0-leg severance).
    */
   burstLandingDust(footContact, inwardDir = -1, strength = 1.0) {
     if (!footContact || !Number.isFinite(footContact.y)) return;
@@ -840,51 +841,187 @@ export class WebGL2ParticleVFX {
     const leftX = Number.isFinite(footContact.leftX) ? footContact.leftX : this.canvasWidth * 0.64;
     const rightX = Number.isFinite(footContact.rightX) ? footContact.rightX : this.canvasWidth * 0.36;
     const singleLeg = hasLeft !== hasRight;
-    const s = Math.max(0.4, Math.min(1.35, Number(strength) || 1.0));
+    const s = Math.max(0.45, Math.min(1.4, Number(strength) || 1.0));
     const isQuasar = this.theme === "quasar";
-    const r = isQuasar ? 0.56 : 0.74;
-    const g = isQuasar ? 0.62 : 0.80;
-    const b = isQuasar ? 0.72 : 0.88;
-    const baseAlpha = (isQuasar ? 0.21 : 0.18) * s;
+    const r = isQuasar ? 0.64 : 0.80;
+    const g = isQuasar ? 0.72 : 0.88;
+    const b = isQuasar ? 0.84 : 0.96;
+    const baseAlpha = (isQuasar ? 0.56 : 0.52) * s;
 
-    // Emit soft horizontal ground-skid wisps ONLY at intact foot contact point(s)
+    // Emit punchy impact wave, outward billowing dust plumes, and crisp heel-skid sparks ONLY at intact foot(s)
     for (let footIdx = 0; footIdx < 2; footIdx++) {
       if (footIdx === 0 && !hasRight) continue;
       if (footIdx === 1 && !hasLeft) continue;
       const fx = footIdx === 0 ? rightX : leftX;
       const outDir = footIdx === 0 ? -1 : 1;
-      for (let j = 0; j < 3; j++) {
-        // On a 1-legged landing, send 2 wisps outward and 1 smaller wisp inward tightly around that single boot
-        const dirSign = singleLeg && j === 2 ? -outDir : outDir;
-        const spreadScale = singleLeg && j === 2 ? 0.65 : 1.0;
-        const sx = fx + dirSign * rand(8, 48 * spreadScale) + rand(-16, 16);
-        const sy = fy - rand(2, 16);
-        const sz = rand(38, 72) * s * (singleLeg && j === 2 ? 0.85 : 1.0);
-        const vx = dirSign * rand(75, 195 * spreadScale) * s + inwardDir * rand(30, 85) * s;
-        const vy = -rand(6, 28) * s;
+
+      // 1) Flattened ground-contact shockwave pressure ring right under the boot
+      this._allocSlot(
+        fx,
+        fy - 6,
+        inwardDir * 32 * s,
+        -4,
+        0,
+        0.92,
+        148 * s,
+        46 * s,
+        1.15,
+        0,
+        false,
+        0,
+        0.24,
+        isQuasar ? 0.36 : 0.72,
+        isQuasar ? 0.72 : 0.92,
+        1.0,
+        Math.min(0.76, 0.58 * s),
+        7,
+        !isQuasar,
+        0
+      );
+
+      // 2) Layered horizontal skid dust + rising impact billow (5 puffs per intact boot)
+      for (let j = 0; j < 5; j++) {
+        // On a 1-legged landing, send 3 plumes outward and 2 smaller plumes inward around that single boot
+        const dirSign = singleLeg && j >= 3 ? -outDir : outDir;
+        const spreadScale = singleLeg && j >= 3 ? 0.58 : 1.0;
+        const isBillow = j >= 3;
+        const sx = fx + dirSign * rand(6, 56 * spreadScale) + rand(-14, 14);
+        const sy = fy - rand(4, isBillow ? 30 : 18);
+        const sz = rand(isBillow ? 62 : 54, isBillow ? 108 : 96) * s * (singleLeg && j >= 3 ? 0.85 : 1.0);
+        const vx = dirSign * rand(135, 310 * spreadScale) * s + inwardDir * rand(45, 115) * s;
+        const vy = -rand(isBillow ? 34 : 12, isBillow ? 86 : 40) * s;
         this._allocSlot(
           sx,
           sy,
           vx,
           vy,
-          -6,
-          0.90,
-          sz * 1.65,
-          sz * 0.48,
-          1.35,
-          rand(-0.14, 0.14),
+          -14,
+          0.91,
+          sz * (isBillow ? 1.32 : 1.78),
+          sz * (isBillow ? 0.82 : 0.56),
+          1.45,
+          rand(-0.22, 0.22),
           false,
-          dirSign * rand(0.15, 0.55),
-          rand(0.28, 0.44),
+          dirSign * rand(0.35, 1.05),
+          rand(0.40, 0.66),
           r,
           g,
           b,
-          baseAlpha * (j === 0 ? 1.0 : 0.82),
+          Math.min(0.78, baseAlpha * (j === 0 ? 1.05 : isBillow ? 0.78 : 0.92)),
           0,
           false,
           0
         );
       }
+
+      // 3) Crisp steel-on-floor heel-skid sparks kicking out along the landing skid vector
+      for (let k = 0; k < 3; k++) {
+        const sparkDir = singleLeg && k === 2 ? -outDir : outDir;
+        const ang = sparkDir > 0 ? rand(-0.62, -0.14) : Math.PI + rand(0.14, 0.62);
+        const spd = rand(210, 410) * s;
+        this._allocSlot(
+          fx + sparkDir * rand(6, 26),
+          fy - rand(4, 16),
+          Math.cos(ang) * spd + inwardDir * 55 * s,
+          Math.sin(ang) * spd - 35,
+          980,
+          0.955,
+          rand(18, 30) * s,
+          rand(3.4, 5.2) * s,
+          -0.38,
+          ang,
+          true,
+          0,
+          rand(0.20, 0.38),
+          isQuasar ? 0.26 : 1.0,
+          isQuasar ? 0.76 : rand(0.74, 0.92),
+          isQuasar ? 1.0 : rand(0.42, 0.72),
+          0.94,
+          4,
+          !isQuasar,
+          0
+        );
+      }
+    }
+  }
+
+  /**
+   * Bottom-edge upward impact draft & pressure wisps when landing in cropped views (Upper Body / Face Focus)
+   * where feet sit below the viewport edge, giving immediate tactile landing weight in all camera presets.
+   */
+  burstUpperLandingImpact(floorY, inwardDir = -1, strength = 1.0) {
+    if (!Number.isFinite(floorY)) return;
+    const s = Math.max(0.45, Math.min(1.4, Number(strength) || 1.0));
+    const isQuasar = this.theme === "quasar";
+    const cx = this.canvasWidth * 0.5;
+    const fy = floorY + 12;
+    const r = isQuasar ? 0.64 : 0.80;
+    const g = isQuasar ? 0.72 : 0.88;
+    const b = isQuasar ? 0.84 : 0.96;
+    const baseAlpha = (isQuasar ? 0.48 : 0.44) * s;
+
+    // Wide rising shock-draft dust plumes sweeping outward along the bottom frame edge
+    for (let side = -1; side <= 1; side += 2) {
+      for (let j = 0; j < 4; j++) {
+        const sx = cx + side * rand(40, 290);
+        const sy = fy - rand(4, 24);
+        const sz = rand(60, 114) * s;
+        const vx = side * rand(110, 270) * s + inwardDir * rand(35, 95) * s;
+        const vy = -rand(65, 165) * s;
+        this._allocSlot(
+          sx,
+          sy,
+          vx,
+          vy,
+          -20,
+          0.92,
+          sz * 1.48,
+          sz * 0.64,
+          1.35,
+          rand(-0.24, 0.24),
+          false,
+          side * rand(0.3, 0.9),
+          rand(0.40, 0.64),
+          r,
+          g,
+          b,
+          Math.min(0.72, baseAlpha * (j === 0 ? 1.0 : 0.82)),
+          0,
+          false,
+          0
+        );
+      }
+    }
+
+    // Brief rising sparks catching the landing draft near the lower edge
+    for (let k = 0; k < 5; k++) {
+      const side = k % 2 === 0 ? -1 : 1;
+      const sx = cx + side * rand(70, 260);
+      const vx = side * rand(90, 220) * s + inwardDir * 45 * s;
+      const vy = -rand(160, 320) * s;
+      const ang = Math.atan2(vy, vx);
+      this._allocSlot(
+        sx,
+        fy - rand(6, 22),
+        vx,
+        vy,
+        520,
+        0.955,
+        rand(16, 28) * s,
+        rand(3.0, 4.8) * s,
+        -0.35,
+        ang,
+        true,
+        0,
+        rand(0.24, 0.42),
+        isQuasar ? 0.28 : 1.0,
+        isQuasar ? 0.78 : rand(0.76, 0.94),
+        isQuasar ? 1.0 : rand(0.45, 0.75),
+        0.90,
+        4,
+        !isQuasar,
+        0
+      );
     }
   }
 

@@ -2,6 +2,13 @@
 
 All notable changes to Agent Companion are documented in this file.
 
+## v2.1.0
+
+- Added fullscreen auto-hide and manual edge retreat (Full Hide / Partial Hide styles, opt-in `Ctrl+Alt+H` shortcut, and punchy leap-in landing VFX).
+- Reorganized the settings HUD into mobile-style drill-down pages with quick audio and window controls on Home.
+- Reduced GPU/RAM overhead (`depth: false`, immutable `texStorage2D`, single-channel `R8` fluid FBO, async skin/settings IPC, and leaner WebView2 flags).
+- Fixed Destruction Mode bugs (flamethrower nozzle VFX, guard-pose stamp aspect, laser drag BFS spikes, fuel/oil leak sync), Rust bridge race conditions, and fallback server path handling.
+
 ## v2.0.1
 
 - Brought all severed hip dangling wires and hoses (`leg_left`, `leg_right`) in front of `pelvis_base` (`z = 19`) and widened their horizontal spacing and fan angles across the hip sockets so bundles no longer hide behind the pelvis or clump together.

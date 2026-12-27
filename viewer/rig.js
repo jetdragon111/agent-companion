@@ -706,31 +706,37 @@ export class MechaSharkRig {
     const s = clamp(Number(strength) || 1.0, 0.3, 1.4);
     const inward = edge === "left" ? 1 : -1;
     // Heavy mecha knee/hip impact compression & rebound + downward torso momentum settle
-    this.springs.landingCrouch.impulse((oneLegged ? 460 : 560) * s);
-    this.springs.headY.impulse(0.82 * s);
-    this.springs.headTilt.impulse(inward * 0.30 * s);
-    this.springs.chestPuff.impulse(-0.42 * s);
+    this.springs.landingCrouch.impulse((oneLegged ? 520 : 640) * s);
+    this.springs.headY.impulse(0.96 * s);
+    this.springs.headTilt.impulse(inward * 0.34 * s);
+    this.springs.chestPuff.impulse(-0.48 * s);
     // Secondary follow-through across limbs, tail, fin/horns, and Quasar wings
-    this._impulseTail(inward * 1.10 * s);
-    this.springs.armL.impulse(-0.34 * s);
-    this.springs.armR.impulse(0.34 * s);
-    if (this._hasDorsalFin) this.springs.dorsalFin.impulse(inward * 0.58 * s);
-    if (this._hasHorns) this.springs.horns.impulse(inward * 0.22 * s);
+    this._impulseTail(inward * 1.18 * s);
+    this.springs.armL.impulse(-0.38 * s);
+    this.springs.armR.impulse(0.38 * s);
+    if (this._hasDorsalFin) this.springs.dorsalFin.impulse(inward * 0.64 * s);
+    if (this._hasHorns) this.springs.horns.impulse(inward * 0.25 * s);
     if (this._hasWings) {
-      this.springs.wingL.impulse(-0.54 * s);
-      this.springs.wingR.impulse(-0.54 * s);
+      this.springs.wingL.impulse(-0.62 * s);
+      this.springs.wingR.impulse(-0.62 * s);
     }
     if (this.softMuscleEnabled) {
-      this._impulseChest(inward * 24 * s, 68 * s);
-      this.springs.absSoftY.impulse(48 * s);
-      this.springs.pelvisSoftY.impulse(38 * s);
+      this._impulseChest(inward * 28 * s, 76 * s);
+      this.springs.absSoftY.impulse(54 * s);
+      this.springs.pelvisSoftY.impulse(42 * s);
     }
-    if (this.engine?.vfx?.burstLandingDust) {
+    if (this.engine?.vfx) {
       const footContact = typeof this.engine.getLandingFootContact === "function"
         ? this.engine.getLandingFootContact()
         : null;
-      if (footContact) {
+      if (footContact && typeof this.engine.vfx.burstLandingDust === "function") {
         this.engine.vfx.burstLandingDust(footContact, inward, s);
+      } else if (
+        typeof this.engine.getVisibleFloorY === "function" &&
+        typeof this.engine.vfx.burstUpperLandingImpact === "function"
+      ) {
+        // Upper Body / Face Focus fallback: emit rising bottom-edge landing draft when feet are cropped off-screen
+        this.engine.vfx.burstUpperLandingImpact(this.engine.getVisibleFloorY(), inward, s);
       }
     }
     this.onSfx("retreat_land", { happiness: this._happiness });
