@@ -1,6 +1,6 @@
 //@name agent_companion_live2d_lite
 //@display-name Agent Companion
-//@version 1.5.0
+//@version 1.5.1
 //@api 3.0
 //@link https://github.com/jetdragon111/agent-companion
 //@update-url https://raw.githubusercontent.com/jetdragon111/agent-companion/risuai-dist/agent-companion-live2d-lite.js
@@ -4286,6 +4286,8 @@ class WebGL2RigEngine {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this._bakeFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, maskTex, 0);
     if (!this._rimFboValidated) {
@@ -4379,6 +4381,7 @@ class WebGL2RigEngine {
     if (!outTex || this._bakedTorsoW !== w || this._bakedTorsoH !== h) {
       this._disposeBakedTorso();
       outTex = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, outTex);
       if (typeof gl.texStorage2D === "function") {
         const levels = Math.floor(Math.log2(Math.max(w, h))) + 1;
@@ -11139,9 +11142,6 @@ class MechaSharkRig {
     if (!["burst", "off", "always"].includes(cfg.idleMode)) cfg.idleMode = "burst";
     if (!["peek", "hide"].includes(cfg.retreatStyle)) cfg.retreatStyle = "peek";
     if (!RES_MAP.hasOwnProperty(cfg.resPreset)) cfg.resPreset = "auto";
-    if (!EMBEDDED_DATA.characters.some((c) => c.id === cfg.character)) {
-      cfg.character = EMBEDDED_DATA.defaultCharacter || EMBEDDED_DATA.characters[0]?.id || "mecha_shark";
-    }
     if (!cfg.variants || typeof cfg.variants !== "object") cfg.variants = {};
   }
 
@@ -11228,23 +11228,41 @@ class MechaSharkRig {
   let skinIndex = []; // [{ id, label, character }]
   const activeSkinPackCache = new Map(); // `${charId}::${skinId}` -> parsed pack (active char only)
 
+  function getAllCharacters() {
+    const list = EMBEDDED_DATA.characters.map((c) => ({ ...c, isCustom: false }));
+    const seen = new Set(list.map((c) => c.id));
+    for (const [id, entry] of Object.entries(assetIndex)) {
+      if (!entry || seen.has(id)) continue;
+      seen.add(id);
+      list.push({
+        id,
+        label: entry.label || id,
+        file: null,
+        version: entry.version || "",
+        kb: entry.kb || 0,
+        isCustom: true,
+      });
+    }
+    return list;
+  }
+
   function getCharMeta(charId) {
-    return EMBEDDED_DATA.characters.find((c) => c.id === charId) || null;
+    return getAllCharacters().find((c) => c.id === charId) || null;
   }
 
   function isCharInstalled(charId) {
-    if (!IS_REMOTE_ASSET_MODE) return Boolean(EMBEDDED_DATA.packs[charId]);
+    if (!IS_REMOTE_ASSET_MODE && EMBEDDED_DATA.packs[charId]) return true;
     return Boolean(assetIndex[charId]);
   }
 
   function hasCharUpdate(charId) {
     if (!IS_REMOTE_ASSET_MODE || !assetIndex[charId]) return false;
-    const meta = getCharMeta(charId);
-    return Boolean(meta?.version && assetIndex[charId].version && assetIndex[charId].version !== meta.version);
+    const builtIn = EMBEDDED_DATA.characters.find((c) => c.id === charId);
+    return Boolean(builtIn?.version && assetIndex[charId].version && assetIndex[charId].version !== builtIn.version);
   }
 
   function getInstalledCharIds() {
-    return EMBEDDED_DATA.characters.map((c) => c.id).filter((id) => isCharInstalled(id));
+    return getAllCharacters().map((c) => c.id).filter((id) => isCharInstalled(id));
   }
 
   async function ensureSkinStore() {
@@ -11287,7 +11305,7 @@ class MechaSharkRig {
   }
 
   async function loadLocalAssetPack(charId) {
-    if (!IS_REMOTE_ASSET_MODE) return EMBEDDED_DATA.packs[charId] || null;
+    if (!IS_REMOTE_ASSET_MODE && EMBEDDED_DATA.packs[charId]) return EMBEDDED_DATA.packs[charId];
     try {
       const store = await ensureSkinStore();
       const raw = await store?.getItem?.(assetPackKeyFor(charId));
@@ -11301,19 +11319,28 @@ class MechaSharkRig {
   }
 
   async function saveLocalAssetPack(pack) {
-    if (!pack || typeof pack !== "object" || !pack.manifest || !pack.assets || typeof pack.assets !== "object") {
+    if (
+      !pack ||
+      typeof pack !== "object" ||
+      !pack.manifest ||
+      !Array.isArray(pack.manifest.layers) ||
+      !pack.manifest.canvas ||
+      !pack.assets ||
+      typeof pack.assets !== "object"
+    ) {
       throw new Error("올바른 캐릭터 에셋 팩 형식이 아닙니다.");
     }
-    const charId = String(pack.id || "").trim().toLowerCase();
-    const meta = getCharMeta(charId);
-    if (!meta) {
-      throw new Error(`지원하지 않는 캐릭터 ID입니다: ${charId || "unknown"}`);
+    const rawId = String(pack.id || pack.manifest.id || "").trim().toLowerCase();
+    const charId = rawId.replace(/[^a-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
+    if (!charId) {
+      throw new Error("캐릭터 ID가 비어 있습니다.");
     }
+    const builtIn = EMBEDDED_DATA.characters.find((c) => c.id === charId) || null;
     const cleanPack = {
       format: "agent-companion-asset-pack-v1",
       id: charId,
-      label: String(pack.label || meta.label || charId),
-      version: String(pack.version || meta.version || ""),
+      label: String(pack.label || builtIn?.label || charId).trim().slice(0, 32) || charId,
+      version: String(pack.version || builtIn?.version || "custom"),
       manifest: pack.manifest,
       assets: pack.assets,
     };
@@ -11326,13 +11353,14 @@ class MechaSharkRig {
       label: cleanPack.label,
       version: cleanPack.version,
       kb: Math.round(serialized.length / 1024),
+      isCustom: !builtIn,
     };
     await saveAssetIndex();
     return cleanPack;
   }
 
   async function deleteLocalAssetPack(charId) {
-    if (!IS_REMOTE_ASSET_MODE) return;
+    if (!IS_REMOTE_ASSET_MODE && !assetIndex[charId]?.isCustom) return;
     try {
       const store = await ensureSkinStore();
       await store?.removeItem?.(assetPackKeyFor(charId));
@@ -11476,8 +11504,11 @@ class MechaSharkRig {
     return list;
   }
 
-  await loadAssetIndex();
-  await loadSkinIndex();
+    await loadAssetIndex();
+    if (!getCharMeta(cfg.character)) {
+      cfg.character = EMBEDDED_DATA.defaultCharacter || EMBEDDED_DATA.characters[0]?.id || "mecha_shark";
+    }
+    await loadSkinIndex();
 
   function base64ToBlob(b64, mime = "image/webp") {
     const bin = atob(b64);
@@ -13637,14 +13668,20 @@ class MechaSharkRig {
     if (!uiBuilt) return;
     applyPanelTheme();
 
-    const isShark = currentCharId === "mecha_shark";
+    const hasSuitFinish = Boolean(engine.features?.suitFinish);
     const curState = rig?.stateName || "idle";
     const activePreset = detectPerfPreset();
     const nearStep = findNearestSizeStep(cfg.scale);
 
-    document.querySelectorAll("[data-ac-char]").forEach((b) =>
-      b.classList.toggle("active", b.getAttribute("data-ac-char") === currentCharId)
-    );
+    const charSegEl = document.getElementById("ac-char-seg");
+    if (charSegEl) {
+      charSegEl.innerHTML = getAllCharacters()
+        .map(
+          (c) =>
+            `<button data-ac-char="${escHtml(c.id)}" class="seg-btn${c.id === currentCharId ? " active" : ""}">${escHtml(c.label)}</button>`
+        )
+        .join("");
+    }
     document.querySelectorAll("[data-ac-cam]").forEach((b) =>
       b.classList.toggle("active", b.getAttribute("data-ac-cam") === cfg.camera)
     );
@@ -13726,7 +13763,7 @@ class MechaSharkRig {
     const idleFpsRow = document.getElementById("ac-ifps-row");
     if (idleFpsRow) idleFpsRow.style.opacity = cfg.idleMode === "always" ? "1" : "0.42";
     const suitGroup = document.getElementById("ac-suit-group");
-    if (suitGroup) suitGroup.style.display = isShark ? "flex" : "none";
+    if (suitGroup) suitGroup.style.display = hasSuitFinish ? "flex" : "none";
 
     const setSel = (id, v) => {
       const el = document.getElementById(id);
@@ -13762,37 +13799,38 @@ class MechaSharkRig {
     const assetCard = document.getElementById("ac-asset-card");
     const assetListEl = document.getElementById("ac-asset-list");
     if (assetCard && assetListEl) {
-      assetCard.style.display = IS_REMOTE_ASSET_MODE ? "flex" : "none";
-      if (IS_REMOTE_ASSET_MODE) {
-        assetListEl.innerHTML = EMBEDDED_DATA.characters
-          .map((c) => {
-            const installed = isCharInstalled(c.id);
-            const busy = Boolean(assetBusyMap[c.id]);
-            const active = modelLoaded && currentCharId === c.id;
-            const updatable = hasCharUpdate(c.id);
-            const kb = assetIndex[c.id]?.kb || c.kb || 0;
-            const statusTxt = busy
-              ? "다운로드 중…"
-              : active
-                ? updatable
-                  ? "사용 중 · 업데이트 가능"
+      assetCard.style.display = "flex";
+      assetListEl.innerHTML = getAllCharacters()
+        .map((c) => {
+          const installed = isCharInstalled(c.id);
+          const busy = Boolean(assetBusyMap[c.id]);
+          const active = modelLoaded && currentCharId === c.id;
+          const updatable = hasCharUpdate(c.id);
+          const canDelete = IS_REMOTE_ASSET_MODE || c.isCustom;
+          const kb = assetIndex[c.id]?.kb || c.kb || 0;
+          const statusTxt = busy
+            ? "다운로드 중…"
+            : active
+              ? updatable
+                ? "사용 중 · 업데이트 가능"
+                : c.isCustom
+                  ? "사용 중 · 커스텀"
                   : "사용 중"
-                : installed
-                  ? updatable
-                    ? "설치됨 · 업데이트 가능"
-                    : `설치됨${kb ? ` · ${kb} KB` : ""}`
-                  : `미설치${kb ? ` · 약 ${kb} KB` : ""}`;
-            const actionBtns = busy
-              ? `<button class="mini-pill-btn" disabled>받는 중…</button>`
-              : !installed
-                ? `<button data-ac-dl="${escHtml(c.id)}" class="mini-pill-btn primary">${SVG.download}<span>다운로드</span></button>`
-                : `${updatable ? `<button data-ac-dl="${escHtml(c.id)}" class="mini-pill-btn primary">업데이트</button>` : ""}` +
-                  `${!active ? `<button data-ac-use="${escHtml(c.id)}" class="mini-pill-btn">선택</button>` : ""}` +
-                  `<button data-ac-rm="${escHtml(c.id)}" class="ghost-icon-btn" title="로컬 에셋 삭제">${SVG.trash}</button>`;
-            return `<div class="asset-row"><div class="asset-meta"><strong>${escHtml(c.label)}</strong><span>${escHtml(statusTxt)}</span></div><div class="asset-actions">${actionBtns}</div></div>`;
-          })
-          .join("");
-      }
+              : installed
+                ? updatable
+                  ? "설치됨 · 업데이트 가능"
+                  : `${c.isCustom ? "커스텀" : "설치됨"}${kb ? ` · ${kb} KB` : ""}`
+                : `미설치${kb ? ` · 약 ${kb} KB` : ""}`;
+          const actionBtns = busy
+            ? `<button class="mini-pill-btn" disabled>받는 중…</button>`
+            : !installed
+              ? `<button data-ac-dl="${escHtml(c.id)}" class="mini-pill-btn primary">${SVG.download}<span>다운로드</span></button>`
+              : `${updatable ? `<button data-ac-dl="${escHtml(c.id)}" class="mini-pill-btn primary">업데이트</button>` : ""}` +
+                `${!active ? `<button data-ac-use="${escHtml(c.id)}" class="mini-pill-btn">선택</button>` : ""}` +
+                `${canDelete ? `<button data-ac-rm="${escHtml(c.id)}" class="ghost-icon-btn" title="로컬 에셋 삭제">${SVG.trash}</button>` : ""}`;
+          return `<div class="asset-row"><div class="asset-meta"><strong>${escHtml(c.label)}</strong><span>${escHtml(statusTxt)}</span></div><div class="asset-actions">${actionBtns}</div></div>`;
+        })
+        .join("");
     }
 
     const skinSeg = document.getElementById("ac-skin-seg");
@@ -13905,7 +13943,7 @@ class MechaSharkRig {
             <div class="nav-page" data-page="appearance">
               <div class="panel-section">
                 <div class="section-header"><span class="section-title">캐릭터</span></div>
-                <div class="segmented">${charBtnsHtml}</div>
+                <div id="ac-char-seg" class="segmented">${charBtnsHtml}</div>
               </div>
 
               <div id="ac-asset-card" class="sub-card" style="display:none;">
@@ -14704,8 +14742,11 @@ class MechaSharkRig {
       }
     };
 
-    document.querySelectorAll("[data-ac-char]").forEach((btn) =>
-      btn.addEventListener("click", async () => {
+    const charSegClickEl = document.getElementById("ac-char-seg");
+    if (charSegClickEl) {
+      charSegClickEl.addEventListener("click", async (e) => {
+        const btn = e.target.closest("[data-ac-char]");
+        if (!btn) return;
         const cid = btn.getAttribute("data-ac-char");
         if (!cid) return;
         if (!isCharInstalled(cid)) {
@@ -14716,8 +14757,8 @@ class MechaSharkRig {
         sfx.unlock();
         await loadCharacter(cid);
         await saveSettings();
-      })
-    );
+      });
+    }
 
     const assetListEl = document.getElementById("ac-asset-list");
     if (assetListEl) {
