@@ -14,6 +14,18 @@
         document.documentElement.setAttribute("data-theme", "dark");
       }
     } catch (_) {}
+    // Always keep Quit App functional even if ES module loading or boot() fails early
+    document.addEventListener("click", (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest("#btnQuitApp, [data-error-quit]") : null;
+      if (!btn) return;
+      if (window.__TAURI__?.core?.invoke) {
+        window.__TAURI__.core.invoke("quit_app").catch(() => {});
+      } else if (window.__TAURI_INTERNALS__?.invoke) {
+        window.__TAURI_INTERNALS__.invoke("quit_app").catch(() => {});
+      } else {
+        window.close();
+      }
+    });
   </script>
 </head>
 <body>
@@ -785,8 +797,29 @@
     }
 
     function showError(msg) {
+      if (isTauri) {
+        tauriInvoke("set_click_through", { ignore: false }).catch(() => {});
+      }
+      const panelEl = document.getElementById("controlPanel");
+      if (panelEl) panelEl.inert = false;
+      let isKo = false;
+      try {
+        isKo = localStorage.getItem("mechaShark.lang") === "ko";
+      } catch (_) {}
+      errorBanner.replaceChildren();
+      const msgEl = document.createElement("div");
+      msgEl.className = "error-banner-msg";
+      msgEl.textContent = msg;
+      const actionsEl = document.createElement("div");
+      actionsEl.className = "error-banner-actions";
+      const quitBtn = document.createElement("button");
+      quitBtn.type = "button";
+      quitBtn.className = "ghost-btn danger";
+      quitBtn.dataset.errorQuit = "1";
+      quitBtn.textContent = isKo ? "앱 종료" : "Quit App";
+      actionsEl.appendChild(quitBtn);
+      errorBanner.append(msgEl, actionsEl);
       errorBanner.style.display = "block";
-      errorBanner.textContent = msg;
     }
 
     async function boot() {
@@ -939,6 +972,7 @@
       });
 
       let syncDestructionUi = () => {};
+      let armCueReady = false;
       let getDestructionTool = () => null;
       let destruction = createDisabledDestructionStub();
       if (DESTRUCTION_FEATURE_ENABLED) {
@@ -960,6 +994,11 @@
         });
         engine.setDestructionController(destruction);
         rig.setDestructionController(destruction);
+        try {
+          if (localStorage.getItem("mechaShark.destructionAutoGuard") === "0") {
+            destruction.setAutoGuard(false);
+          }
+        } catch (_) {}
       } else {
         const navRowDestr = document.getElementById("navRowDestruction");
         const pageDestr = document.getElementById("pageDestruction");
@@ -2159,14 +2198,6 @@
         });
       }
 
-      document.getElementById("btnQuitApp").addEventListener("click", () => {
-        if (isTauri) {
-          tauriInvoke("quit_app").catch(() => {});
-        } else {
-          window.close();
-        }
-      });
-
       // Build camera segmented control
       const camBtnMap = new Map();
       for (const [key, preset] of Object.entries(manifest.cameraPresets)) {
@@ -2974,7 +3005,6 @@
       let dbarDragOffY = 0;
       let lastWeaponTool = "hammer";
       let prevDestructionOn = false;
-      let armCueReady = false;
       let armToastTimer = null;
       let armClassTimer = null;
       const integrityScratch = { outer: 1, inner: 1 };
@@ -5604,7 +5634,10 @@
       if (isTauri) {
         tauriInvoke("log_frontend_event", { kind: "boot_error", detail: String(err?.stack || err?.message || err) }).catch(() => {});
       }
-      showError(`Viewer failed to start:\n${err.message}\n\nMake sure you serve the project root via HTTP (e.g. python -m http.server 8000).`);
+      const hint = isTauri
+        ? ""
+        : "\n\nMake sure you serve the project root via HTTP (e.g. python -m http.server 8000).";
+      showError(`Viewer failed to start:\n${err?.message || String(err)}${hint}`);
     });
   </script>
 </body>

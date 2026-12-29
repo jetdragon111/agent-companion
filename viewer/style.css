@@ -2272,3 +2272,14 @@ body.retreat-bar-visible .edge-retreat-bar.edge-left:hover {
   z-index: 100;
   display: none;
 }
+
+.error-banner-msg {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.error-banner-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
