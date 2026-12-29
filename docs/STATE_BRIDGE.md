@@ -65,7 +65,7 @@ Installed via **HUD (`⚙` / `H`) > Agent Sync & System > Antigravity Global Hoo
 | Hook Event | State / Sequence | Notes |
 |---|---|---|
 | `SessionStart` | `idle` | Clears turn tracking |
-| `PreInvocation` | `thinking` (`ttl: 300s`) | Syncs reply cursor on `invocationNum == 0`; preserves recent `PostToolUse` error flash (`<2.2s`) |
+| `PreInvocation` | `thinking` (`ttl: 300s`) | Starts a new turn and syncs reply cursor on `invocationNum == 0` or when previous turn was inactive; preserves recent `PostToolUse` error flash (`<2.2s`) |
 | `PostToolUse` | `error` (`2.5s -> thinking`) / `thinking` / `working` | `ask_question` & `request_review` return to `thinking`; `update_focus`/`update_steps` are ignored; other tools emit `working` + localized tool bubble |
 | `PostInvocation` | `responding` (`onlyIfNewReply: true`) | Never clobbers `thinking`/`waiting`/`error` when no new visible reply exists |
 | `Stop` | `error` / `idle` / `responding -> done (3.8s) -> idle` | Emits `{"decision": "stop"}` on stdout so Antigravity completes cleanly |
@@ -74,8 +74,8 @@ Installed via **HUD (`⚙` / `H`) > Agent Sync & System > Antigravity Global Hoo
 
 ### 3.2 Transcript Watcher (`transcript.jsonl`) & Windows UIA
 - **`~/.gemini/antigravity/brain/<conv-id>/.system_generated/logs/transcript.jsonl`**:
-  - **Open-Handle Byte-Offset Tailing & Canonicalization:** Like the Codex watcher, Antigravity's watcher tracks live byte offsets via `File::open` handle metadata (`read_appended_if_grown`, immune to Windows NTFS cached `mtime`), seeds the top 6 newest conversations into `hot_paths`, scans for new conversations every `2.5s` (`10s` while resting), accepts pending Turn-0 `transcriptPath` hints before the file is created on disk, and canonicalizes `transcript_full.jsonl` hook hints to sibling compact `transcript.jsonl` so a conversation is never dual-watched or truncated by large untruncated tool outputs.
-  - **Chronological Incremental Delta Parsing (`parse_agy_delta_chunk`):** Tracks per-file `pending_tools` across poll ticks:
+  - **Open-Handle Byte-Offset Tailing & Canonicalization:** Like the Codex watcher, Antigravity's watcher tracks live byte offsets via `File::open` handle metadata (`read_appended_if_grown`, immune to Windows NTFS cached `mtime`), seeds open-handle byte lengths across all existing transcripts at startup so cached NTFS `meta.len()` never replays historical turns, seeds the top 6 newest conversations into `hot_paths`, scans for new conversations every `2.5s` (`10s` while resting), accepts pending Turn-0 `transcriptPath` hints before the file is created on disk, and canonicalizes `transcript_full.jsonl` hook hints to sibling compact `transcript.jsonl` so a conversation is never dual-watched or truncated by large untruncated tool outputs.
+  - **Chronological Incremental Delta Parsing (`parse_agy_delta_chunk`):** Tracks per-file `pending_tools` across poll ticks (skipping `CANCELED` planner steps, halting hook reply lookups at `USER_INPUT`, and ignoring stale `turn_start_reply_key` matches in `on_watcher_final_reply` so new prompts never jump to `done` or replay the previous response):
     - `USER_INPUT` / `SYSTEM_MESSAGE` -> `thinking`
     - `PLANNER_RESPONSE` with `tool_calls`:
       - Pending tools -> `waiting` (for `ask_question` / `request_review`, extracting question text) or optional brief `responding` summary -> `working`
@@ -84,7 +84,7 @@ Installed via **HUD (`⚙` / `H`) > Agent Sync & System > Antigravity Global Hoo
 - **Scoped Windows UIA (`src-tauri/src/uia_watcher.rs`)**:
   - Sleeps on a `WakeSignal` Condvar at `0%` CPU whenever no Antigravity turn is active (and is **never** woken by Codex activity).
   - Supports both **English** and **Korean** localized Antigravity desktop UIs (`You said` / `사용자가 말함`, `Agent working` / `에이전트 작업 중`, `Agent said` / `에이전트가 말함`, EN/KO composer footers, action bars, and permission/choice buttons).
-  - Captures live streaming text (`responding`) and approval/choice prompts (`waiting`), deduplicating sentence heads (`announced_heads`) against hooks and transcript polling.
+  - Captures live streaming text (`responding`) and approval/choice prompts (`waiting`), deduplicating sentence heads (`announced_heads`) against hooks and transcript polling, stripping expanded tool-step rows (including long, prefixed, punctuated, or chip-split `Ran ...` / `Command exited ...` lines), and snapshotting per-conversation completed turns before `Agent working` renders.
 
 ---
 

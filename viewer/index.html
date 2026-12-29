@@ -3706,7 +3706,50 @@
       );
       window.addEventListener("blur", () => clearXbutton1DomPress(0));
 
-      // Keyboard shortcuts: H = HUD toggle, 1-9 = states, Esc = lock move / step back / close HUD, BrowserBack/Alt+Left = go back
+      // Keyboard shortcuts: H = HUD toggle, 1-9 = states, R = repair (destruction), Esc = lock move / step back / close HUD,
+      // BrowserBack/Alt+Left = go back; all other unsupported keys forward focus + keystroke to the next Z-order app window.
+      const HUD_NAV_KEYS = new Set([
+        "Tab",
+        "Enter",
+        " ",
+        "ArrowUp",
+        "ArrowDown",
+        "ArrowLeft",
+        "ArrowRight",
+        "Home",
+        "End",
+        "PageUp",
+        "PageDown",
+      ]);
+      const MODIFIER_ONLY_CODES = new Set([
+        "ShiftLeft",
+        "ShiftRight",
+        "ControlLeft",
+        "ControlRight",
+        "AltLeft",
+        "AltRight",
+        "MetaLeft",
+        "MetaRight",
+        "OSLeft",
+        "OSRight",
+        "CapsLock",
+        "NumLock",
+        "ScrollLock",
+        "PrintScreen",
+        "Pause",
+        "Sleep",
+        "Power",
+        "WakeUp",
+      ]);
+      function shouldForwardUnhandledKey(e, hudHidden) {
+        if (!isTauri || moveUnlocked) return false;
+        if (e.metaKey) return false;
+        if (e.altKey && (e.code === "F4" || e.code === "Tab" || e.code === "Escape")) return false;
+        if (e.ctrlKey && e.altKey && e.code === "Delete") return false;
+        if (MODIFIER_ONLY_CODES.has(e.code)) return false;
+        if (!hudHidden && HUD_NAV_KEYS.has(e.key) && !e.ctrlKey && !e.altKey) return false;
+        return Boolean(e.code || e.key);
+      }
       window.addEventListener("keydown", (e) => {
         if (e.key === "BrowserBack" || (e.altKey && e.key === "ArrowLeft")) {
           e.preventDefault();
@@ -3714,34 +3757,55 @@
           handleBackInput("key");
           return;
         }
+        const hudHidden = document.body.classList.contains("hud-hidden");
         if (e.key === "Escape") {
           if (e.repeat) return;
           if (moveUnlocked) {
             setMoveUnlocked(false);
             if (isTauri) tauriInvoke("sync_move_unlocked", { unlocked: false }).catch(() => {});
-          } else if (!document.body.classList.contains("hud-hidden")) {
+            return;
+          }
+          if (!hudHidden) {
             if (activeNavPage) {
               closeNavPage();
             } else {
               toggleHudVisibility();
             }
+            return;
           }
-          return;
         }
         const tag = e.target?.tagName;
         if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || e.target?.isContentEditable) {
           return;
         }
-        if (e.ctrlKey || e.metaKey || e.altKey) {
-          return;
-        } else if (e.key === "h" || e.key === "H") {
-          toggleHudVisibility();
-        } else if ((e.key === "r" || e.key === "R") && destruction.enabled) {
-          destruction.repairAll(true);
-          bumpRenderActivity(true);
-        } else if (e.key >= "1" && e.key <= "9") {
-          const k = STATE_ORDER[parseInt(e.key, 10) - 1];
-          if (k) applyState(k);
+        if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+          if (e.key === "h" || e.key === "H") {
+            toggleHudVisibility();
+            return;
+          }
+          if ((e.key === "r" || e.key === "R") && destruction.enabled) {
+            destruction.repairAll(true);
+            bumpRenderActivity(true);
+            return;
+          }
+          if (e.key >= "1" && e.key <= "9") {
+            const k = STATE_ORDER[parseInt(e.key, 10) - 1];
+            if (k) {
+              applyState(k);
+              return;
+            }
+          }
+        }
+        if (shouldForwardUnhandledKey(e, hudHidden)) {
+          e.preventDefault();
+          if (e.repeat) return;
+          tauriInvoke("forward_key_to_next_window", {
+            code: String(e.code || ""),
+            key: String(e.key || ""),
+            alt: Boolean(e.altKey),
+            ctrl: Boolean(e.ctrlKey),
+            meta: Boolean(e.metaKey),
+          }).catch(() => {});
         }
       });
 
@@ -4213,10 +4277,13 @@
         destruction.endDragTool();
       }
 
+      let restoreRetreatSettingsAfterPeekTest = false;
+
       async function enterHideStage(opts = {}) {
         const mySeq = ++retreatOpSeq;
         clearRetreatTimers();
         peekRestoreHover = false;
+        restoreRetreatSettingsAfterPeekTest = false;
         const fromVisible = retreatStage === "visible";
 
         rig.wakeFromSleep({ startle: false, playSfx: false });
@@ -4256,6 +4323,7 @@
       }
 
       async function enterPreferredRetreatStage(opts = {}) {
+        restoreRetreatSettingsAfterPeekTest = false;
         const preferPeek =
           getActiveRetreatStyle() === "peek" &&
           !(autoFullscreenActive && autoFullscreenExclusiveD3d);
@@ -4336,6 +4404,7 @@
         ++retreatOpSeq;
         clearRetreatTimers();
         peekRestoreHover = false;
+        restoreRetreatSettingsAfterPeekTest = false;
         const wasRetreated = retreatStage !== "visible";
         if (wasRetreated) rig.wakeFromSleep({ startle: false, playSfx: false });
         retreatStage = "visible";
@@ -4408,13 +4477,33 @@
         }
       }
 
-      restoreFromRetreat = (_reason = "user") => {
+      restoreFromRetreat = (reason = "user") => {
         sfx.unlock();
+        const reopenRetreatSettings =
+          restoreRetreatSettingsAfterPeekTest &&
+          retreatStage === "peek_test" &&
+          reason !== "hud_open" &&
+          reason !== "move_unlock";
         manualHidden = false;
         if (systemState.autoHideFullscreen && autoFullscreenActive && autoFullscreenHwnd) {
           fullscreenOverrideHwnd = autoFullscreenHwnd;
         }
         enterVisibleStage({ hop: true });
+        if (reopenRetreatSettings) {
+          if (document.body.classList.contains("hud-hidden")) {
+            document.body.classList.remove("hud-hidden");
+            if (controlPanelRootEl) controlPanelRootEl.inert = false;
+          }
+          openNavPage("retreat");
+          invalidateUiRects();
+          syncHudViewportLayout();
+          syncIntegrityPolling();
+          if (fpsLabel) fpsLabel.textContent = currentFpsDisplay;
+          if (fpsLabelSub) fpsLabelSub.textContent = currentFpsDisplay;
+          refreshStateStatusTooltip();
+          syncPeekPreviewBtnUi();
+          requestAnimationFrame(updatePanelScrollAffordance);
+        }
       };
 
       function toggleManualRetreat() {
@@ -4435,6 +4524,8 @@
         }
         const mySeq = ++retreatOpSeq;
         const fromVisible = retreatStage === "visible";
+        const shouldReopenRetreat =
+          !document.body.classList.contains("hud-hidden") && activeNavPage === "retreat";
         rig.wakeFromSleep({ startle: false, playSfx: false });
         closeOverlayChromeForRetreat();
         if (fromVisible && isTauri) {
@@ -4444,6 +4535,7 @@
         }
         manualHidden = true;
         fullscreenOverrideHwnd = null;
+        restoreRetreatSettingsAfterPeekTest = shouldReopenRetreat;
         enterPeekStage("peek_test");
       };
 

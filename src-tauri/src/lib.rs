@@ -881,6 +881,18 @@ fn forward_back_to_next_window(window: WebviewWindow, source: Option<String>) ->
     fullscreen::forward_back_to_next_window(&window, source.as_deref().unwrap_or("key"))
 }
 
+#[tauri::command]
+fn forward_key_to_next_window(
+    window: WebviewWindow,
+    code: String,
+    key: String,
+    alt: bool,
+    ctrl: bool,
+    meta: bool,
+) -> bool {
+    fullscreen::forward_key_to_next_window(&window, &code, &key, alt, ctrl, meta)
+}
+
 #[cfg(windows)]
 static MAIN_ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 #[cfg(windows)]
@@ -1882,6 +1894,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             set_click_through,
             forward_back_to_next_window,
+            forward_key_to_next_window,
             start_window_drag,
             start_window_resize,
             set_window_size,

@@ -200,17 +200,15 @@ pub fn is_forward_back_target_window(
     true
 }
 
-/// Transfer OS focus to the next eligible Z-order window (e.g. the user's browser) and post
-/// `WM_APPCOMMAND` (`APPCOMMAND_BROWSER_BACKWARD`) when Back is triggered with HUD closed.
+/// Locate the next eligible Z-order normal application window beneath the companion window.
 #[cfg(windows)]
-pub fn forward_back_to_next_window(win: &WebviewWindow, source: &str) -> bool {
+fn find_next_app_window(win: &WebviewWindow) -> Option<(windows::Win32::Foundation::HWND, windows::Win32::Foundation::HWND)> {
     use windows::core::BOOL;
-    use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+    use windows::Win32::Foundation::{HWND, LPARAM, RECT};
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SetForegroundWindow,
-        GWL_EXSTYLE, GWL_STYLE, GW_OWNER, WM_APPCOMMAND,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
     };
 
     struct SearchCtx {
@@ -287,9 +285,8 @@ pub fn forward_back_to_next_window(win: &WebviewWindow, source: &str) -> bool {
         BOOL(1)
     }
 
-    let Ok(raw_self) = win.hwnd() else {
-        return false;
-    };
+    let raw_self = win.hwnd().ok()?;
+    let self_hwnd = HWND(raw_self.0 as *mut core::ffi::c_void);
     let mut ctx = SearchCtx {
         self_hwnd: raw_self.0 as isize,
         self_pid: std::process::id(),
@@ -298,7 +295,17 @@ pub fn forward_back_to_next_window(win: &WebviewWindow, source: &str) -> bool {
     unsafe {
         let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut SearchCtx as isize));
     }
-    let Some(target) = ctx.found else {
+    ctx.found.map(|target| (self_hwnd, target))
+}
+
+/// Transfer OS focus to the next eligible Z-order window (e.g. the user's browser) and post
+/// `WM_APPCOMMAND` (`APPCOMMAND_BROWSER_BACKWARD`) when Back is triggered with HUD closed.
+#[cfg(windows)]
+pub fn forward_back_to_next_window(win: &WebviewWindow, source: &str) -> bool {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SetForegroundWindow, WM_APPCOMMAND};
+
+    let Some((_self_hwnd, target)) = find_next_app_window(win) else {
         return false;
     };
 
@@ -326,6 +333,228 @@ pub fn forward_back_to_next_window(win: &WebviewWindow, source: &str) -> bool {
 
 #[cfg(not(windows))]
 pub fn forward_back_to_next_window(_win: &WebviewWindow, _source: &str) -> bool {
+    false
+}
+
+/// Pure DOM `KeyboardEvent.code` / `key` -> `(Win32 VK, extended_flag)` mapper for forwarding
+/// unsupported keystrokes to the next Z-order window. Returns `None` for pure modifier keys,
+/// dangerous OS/system combos, or unmappable keys.
+pub fn map_forward_key_vk(code: &str, key: &str, alt: bool, ctrl: bool, meta: bool) -> Option<(u16, bool)> {
+    if meta {
+        return None;
+    }
+    if alt && matches!(code, "F4" | "Tab" | "Escape") {
+        return None;
+    }
+    if ctrl && alt && code == "Delete" {
+        return None;
+    }
+    if matches!(
+        code,
+        "ShiftLeft"
+            | "ShiftRight"
+            | "ControlLeft"
+            | "ControlRight"
+            | "AltLeft"
+            | "AltRight"
+            | "MetaLeft"
+            | "MetaRight"
+            | "OSLeft"
+            | "OSRight"
+            | "CapsLock"
+            | "NumLock"
+            | "ScrollLock"
+            | "PrintScreen"
+            | "Pause"
+            | "Sleep"
+            | "Power"
+            | "WakeUp"
+    ) {
+        return None;
+    }
+
+    if let Some(rest) = code.strip_prefix("Key") {
+        if rest.len() == 1 {
+            let b = rest.as_bytes()[0];
+            if b.is_ascii_uppercase() {
+                return Some((b as u16, false));
+            }
+        }
+    }
+    if let Some(rest) = code.strip_prefix("Digit") {
+        if rest.len() == 1 {
+            let b = rest.as_bytes()[0];
+            if b.is_ascii_digit() {
+                return Some((b as u16, false));
+            }
+        }
+    }
+    if let Some(rest) = code.strip_prefix("Numpad") {
+        if rest.len() == 1 {
+            let b = rest.as_bytes()[0];
+            if b.is_ascii_digit() {
+                return Some((0x60 + (b - b'0') as u16, false));
+            }
+        }
+    }
+    if let Some(rest) = code.strip_prefix('F') {
+        if let Ok(n) = rest.parse::<u16>() {
+            if (1..=24).contains(&n) {
+                return Some((0x6F + n, false));
+            }
+        }
+    }
+
+    match code {
+        "Space" => Some((0x20, false)),
+        "Enter" => Some((0x0D, false)),
+        "NumpadEnter" => Some((0x0D, true)),
+        "Escape" => Some((0x1B, false)),
+        "Backspace" => Some((0x08, false)),
+        "Tab" => Some((0x09, false)),
+        "Insert" => Some((0x2D, true)),
+        "Delete" => Some((0x2E, true)),
+        "Home" => Some((0x24, true)),
+        "End" => Some((0x23, true)),
+        "PageUp" => Some((0x21, true)),
+        "PageDown" => Some((0x22, true)),
+        "ArrowLeft" => Some((0x25, true)),
+        "ArrowUp" => Some((0x26, true)),
+        "ArrowRight" => Some((0x27, true)),
+        "ArrowDown" => Some((0x28, true)),
+        "Minus" => Some((0xBD, false)),
+        "Equal" => Some((0xBB, false)),
+        "BracketLeft" => Some((0xDB, false)),
+        "BracketRight" => Some((0xDD, false)),
+        "Backslash" | "IntlBackslash" => Some((0xDC, false)),
+        "Semicolon" => Some((0xBA, false)),
+        "Quote" => Some((0xDE, false)),
+        "Backquote" => Some((0xC0, false)),
+        "Comma" => Some((0xBC, false)),
+        "Period" => Some((0xBE, false)),
+        "Slash" => Some((0xBF, false)),
+        "NumpadMultiply" => Some((0x6A, false)),
+        "NumpadAdd" => Some((0x6B, false)),
+        "NumpadSubtract" => Some((0x6D, false)),
+        "NumpadDecimal" => Some((0x6E, false)),
+        "NumpadDivide" => Some((0x6F, true)),
+        "ContextMenu" => Some((0x5D, true)),
+        "BrowserForward" => Some((0xA7, true)),
+        "BrowserRefresh" => Some((0xA8, true)),
+        "BrowserHome" => Some((0xAC, true)),
+        "AudioVolumeMute" => Some((0xAD, true)),
+        "AudioVolumeDown" => Some((0xAE, true)),
+        "AudioVolumeUp" => Some((0xAF, true)),
+        "MediaTrackNext" => Some((0xB0, true)),
+        "MediaTrackPrevious" => Some((0xB1, true)),
+        "MediaStop" => Some((0xB2, true)),
+        "MediaPlayPause" => Some((0xB3, true)),
+        "Lang1" | "HangulMode" => Some((0x15, false)),
+        "Lang2" | "Hanja" => Some((0x19, false)),
+        _ => {
+            if key.len() == 1 {
+                let b = key.as_bytes()[0].to_ascii_uppercase();
+                if b.is_ascii_alphanumeric() {
+                    return Some((b as u16, false));
+                }
+            }
+            None
+        }
+    }
+}
+
+/// Transfer OS focus to the next eligible Z-order window and replay an unsupported keystroke
+/// via `SendInput` once focus leaves the companion window (loop-safe).
+#[cfg(windows)]
+pub fn forward_key_to_next_window(
+    win: &WebviewWindow,
+    code: &str,
+    key: &str,
+    alt: bool,
+    ctrl: bool,
+    meta: bool,
+) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
+
+    let Some((vk, extended)) = map_forward_key_vk(code, key, alt, ctrl, meta) else {
+        return false;
+    };
+    let Some((self_hwnd, target)) = find_next_app_window(win) else {
+        return false;
+    };
+
+    unsafe {
+        let _ = SetForegroundWindow(target);
+    }
+
+    let self_raw = self_hwnd.0 as isize;
+    std::thread::spawn(move || {
+        // Wait briefly for OS focus transfer so SendInput never loops back into our own WebView2
+        let mut left_self = false;
+        for _ in 0..8 {
+            let fg = unsafe { GetForegroundWindow() };
+            if fg.0 as isize != self_raw {
+                left_self = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if !left_self {
+            return;
+        }
+
+        let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16 };
+        let base_flags = if extended {
+            KEYEVENTF_EXTENDEDKEY
+        } else {
+            Default::default()
+        };
+        let inputs = [
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(vk),
+                        wScan: scan,
+                        dwFlags: base_flags,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            },
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(vk),
+                        wScan: scan,
+                        dwFlags: base_flags | KEYEVENTF_KEYUP,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            },
+        ];
+        unsafe {
+            let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        }
+    });
+    true
+}
+
+#[cfg(not(windows))]
+pub fn forward_key_to_next_window(
+    _win: &WebviewWindow,
+    _code: &str,
+    _key: &str,
+    _alt: bool,
+    _ctrl: bool,
+    _meta: bool,
+) -> bool {
     false
 }
 
@@ -1372,5 +1601,25 @@ mod tests {
         assert!(is_forward_back_target_window(
             false, true, false, false, 0, 0x0004_0000, true, "Chrome_WidgetWin_1", normal_rect
         ));
+    }
+
+    #[test]
+    fn map_forward_key_vk_handles_standard_extended_and_blocks_modifiers_or_os_combos() {
+        assert_eq!(map_forward_key_vk("KeyC", "c", false, true, false), Some((0x43, false)));
+        assert_eq!(map_forward_key_vk("KeyR", "Process", false, false, false), Some((0x52, false)));
+        assert_eq!(map_forward_key_vk("Space", " ", false, false, false), Some((0x20, false)));
+        assert_eq!(map_forward_key_vk("Escape", "Escape", false, false, false), Some((0x1B, false)));
+        assert_eq!(map_forward_key_vk("ArrowRight", "ArrowRight", false, false, false), Some((0x27, true)));
+        assert_eq!(map_forward_key_vk("F5", "F5", false, false, false), Some((0x74, false)));
+        assert_eq!(map_forward_key_vk("Lang1", "HangulMode", false, false, false), Some((0x15, false)));
+
+        // Pure modifier keys and OS/destructive shortcuts must never be forwarded
+        assert_eq!(map_forward_key_vk("ControlLeft", "Control", false, true, false), None);
+        assert_eq!(map_forward_key_vk("ShiftLeft", "Shift", false, false, false), None);
+        assert_eq!(map_forward_key_vk("AltLeft", "Alt", true, false, false), None);
+        assert_eq!(map_forward_key_vk("F4", "F4", true, false, false), None);
+        assert_eq!(map_forward_key_vk("Tab", "Tab", true, false, false), None);
+        assert_eq!(map_forward_key_vk("KeyD", "d", false, false, true), None);
+        assert_eq!(map_forward_key_vk("Delete", "Delete", true, true, false), None);
     }
 }

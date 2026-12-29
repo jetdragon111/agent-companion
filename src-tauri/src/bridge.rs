@@ -396,6 +396,7 @@ fn parse_latest_reply_from_raw(
     norm_path: &str,
     max_sentences: usize,
     max_chars: usize,
+    stop_at_user_input: bool,
 ) -> Option<(String, Vec<String>)> {
     for line in raw.lines().rev() {
         let ln = line.trim();
@@ -414,6 +415,9 @@ fn parse_latest_reply_from_raw(
         if typ == "event_msg" {
             if let Some(payload) = map.get("payload") {
                 let ptype = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                if stop_at_user_input && matches!(ptype, "task_started" | "user_message") {
+                    return None;
+                }
                 if ptype == "task_complete" || ptype == "turn_complete" || ptype == "turn_completed" {
                     let msg = payload
                         .get("last_agent_message")
@@ -430,6 +434,9 @@ fn parse_latest_reply_from_raw(
                 } else if ptype == "item_completed" {
                     if let Some(item) = payload.get("item") {
                         let itype = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        if stop_at_user_input && itype == "UserMessage" {
+                            return None;
+                        }
                         let phase = item.get("phase").and_then(|v| v.as_str()).unwrap_or("");
                         if itype == "AgentMessage" && (phase == "final_answer" || phase == "final") {
                             let msg = extract_codex_content_text(item.get("content"));
@@ -449,6 +456,9 @@ fn parse_latest_reply_from_raw(
             if let Some(payload) = map.get("payload") {
                 let ptype = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
                 let role = payload.get("role").and_then(|v| v.as_str()).unwrap_or("");
+                if stop_at_user_input && ptype == "message" && role == "user" {
+                    return None;
+                }
                 let phase = payload.get("phase").and_then(|v| v.as_str()).unwrap_or("");
                 if ptype == "message" && role == "assistant" && (phase == "final_answer" || phase == "final") {
                     let msg = extract_codex_content_text(payload.get("content"));
@@ -469,6 +479,13 @@ fn parse_latest_reply_from_raw(
 
         // Antigravity transcript.jsonl format
         let src = map.get("source").and_then(|v| v.as_str()).unwrap_or("");
+        if stop_at_user_input && (typ == "USER_INPUT" || src == "USER_EXPLICIT") {
+            return None;
+        }
+        let status = map.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        if status.eq_ignore_ascii_case("CANCELED") {
+            continue;
+        }
         let is_model_reply = typ == "PLANNER_RESPONSE"
             || (src == "MODEL" && typ != "GENERIC" && typ != "TOOL_RESULT");
         if !is_model_reply {
@@ -501,19 +518,38 @@ fn parse_latest_reply_from_raw(
     None
 }
 
-fn read_latest_reply_from_file(path: &Path, max_sentences: usize, max_chars: usize) -> Option<(String, Vec<String>)> {
+fn read_latest_reply_from_file(
+    path: &Path,
+    max_sentences: usize,
+    max_chars: usize,
+    stop_at_user_input: bool,
+) -> Option<(String, Vec<String>)> {
     const FAST_TAIL_BYTES: u64 = 16_384;
     const FULL_TAIL_BYTES: u64 = 524_288;
     let norm_path = normalize_transcript_key_path(path);
     let (fast_raw, total_len) = read_tail_utf8_with_len(path, FAST_TAIL_BYTES)?;
-    if let Some(found) = parse_latest_reply_from_raw(&fast_raw, &norm_path, max_sentences, max_chars) {
+    if let Some(found) =
+        parse_latest_reply_from_raw(&fast_raw, &norm_path, max_sentences, max_chars, stop_at_user_input)
+    {
         return Some(found);
+    }
+    if stop_at_user_input
+        && fast_raw.lines().rev().any(|ln| {
+            let Ok(v) = serde_json::from_str::<Value>(ln.trim()) else {
+                return false;
+            };
+            let typ = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            let src = v.get("source").and_then(|x| x.as_str()).unwrap_or("");
+            typ == "USER_INPUT" || src == "USER_EXPLICIT"
+        })
+    {
+        return None;
     }
     if total_len <= FAST_TAIL_BYTES {
         return None;
     }
     let (full_raw, _) = read_tail_utf8_with_len(path, FULL_TAIL_BYTES)?;
-    parse_latest_reply_from_raw(&full_raw, &norm_path, max_sentences, max_chars)
+    parse_latest_reply_from_raw(&full_raw, &norm_path, max_sentences, max_chars, stop_at_user_input)
 }
 
 fn extract_latest_reply_info(
@@ -521,10 +557,11 @@ fn extract_latest_reply_info(
     max_sentences: usize,
     max_chars: usize,
     max_age_sec: f64,
+    stop_at_user_input: bool,
 ) -> Option<(String, Vec<String>)> {
     if let Some(tp) = transcript_path.filter(|s| !s.trim().is_empty()) {
         if let Some((canon_p, _)) = canonicalize_allowed_transcript(Path::new(tp)) {
-            return read_latest_reply_from_file(&canon_p, max_sentences, max_chars);
+            return read_latest_reply_from_file(&canon_p, max_sentences, max_chars, stop_at_user_input);
         }
         // When an explicit transcriptPath was supplied (including Turn 0 of a brand-new conversation
         // before the file exists on disk), NEVER fall back to scanning all other conversations /
@@ -563,7 +600,7 @@ fn extract_latest_reply_info(
     }
     cands.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     for (_, p) in cands.into_iter().take(4) {
-        if let Some(res) = read_latest_reply_from_file(&p, max_sentences, max_chars) {
+        if let Some(res) = read_latest_reply_from_file(&p, max_sentences, max_chars, stop_at_user_input) {
             return Some(res);
         }
     }
@@ -1435,7 +1472,7 @@ impl StateHub {
     }
 
     pub fn sync_turn_cursor(&self, transcript_path: Option<&str>) {
-        let key = extract_latest_reply_info(transcript_path, 3, 96, 240.0).map(|(k, _)| k);
+        let key = extract_latest_reply_info(transcript_path, 3, 96, 240.0, false).map(|(k, _)| k);
         let mut g = self.lock_inner();
         g.reply_cursor_seeded = true;
         if let Some(k) = key {
@@ -1445,7 +1482,7 @@ impl StateHub {
     }
 
     pub fn consume_new_reply(&self, transcript_path: Option<&str>) -> Vec<String> {
-        let Some((key, sents)) = extract_latest_reply_info(transcript_path, 3, 96, 240.0) else {
+        let Some((key, sents)) = extract_latest_reply_info(transcript_path, 3, 96, 240.0, true) else {
             return Vec::new();
         };
         let mut g = self.lock_inner();
@@ -1454,7 +1491,9 @@ impl StateHub {
             g.last_reply_key = Some(key);
             return Vec::new();
         }
-        if g.last_reply_key.as_deref() == Some(key.as_str()) {
+        if g.last_reply_key.as_deref() == Some(key.as_str())
+            || g.turn_start_reply_key.as_deref() == Some(key.as_str())
+        {
             return Vec::new();
         }
         g.last_reply_key = Some(key);
@@ -1471,7 +1510,7 @@ impl StateHub {
         transcript_path: Option<&str>,
         require_new_this_turn: bool,
     ) -> Vec<String> {
-        let Some((key, sents)) = extract_latest_reply_info(transcript_path, 3, 96, 240.0) else {
+        let Some((key, sents)) = extract_latest_reply_info(transcript_path, 3, 96, 240.0, true) else {
             return Vec::new();
         };
         let mut g = self.lock_inner();
@@ -1520,6 +1559,9 @@ impl StateHub {
                 "done"
             };
             if Self::should_ignore_for_arbitration(&g, watcher_source, incoming_preview_state, now) {
+                return;
+            }
+            if g.turn_start_reply_key.as_deref() == Some(reply_key.as_str()) {
                 return;
             }
             let already_same_key = g.last_reply_key.as_deref() == Some(reply_key.as_str());
@@ -1800,7 +1842,6 @@ impl StateHub {
                         let start_t = tokio::time::Instant::now();
                         let mut end = start_t + Duration::from_secs_f64(dur);
                         let retry_deadline = start_t + Duration::from_millis(1400);
-                        let retry_fresh_cutoff = start_t + Duration::from_millis(1050);
                         let mut next_retry = start_t + Duration::from_millis(160);
                         let mut waiting_for_bubble =
                             idx == 0 && first_need_extract && cur_first_bubbles.is_empty();
@@ -1835,11 +1876,10 @@ impl StateHub {
                             let after_wake = tokio::time::Instant::now();
                             if after_wake >= next_retry {
                                 next_retry = after_wake + Duration::from_millis(180);
-                                let require_fresh = after_wake < retry_fresh_cutoff;
                                 let hub_bg = Arc::clone(&hub);
                                 let tp_bg = transcript_path.clone();
                                 let fresh = tokio::task::spawn_blocking(move || {
-                                    hub_bg.mark_reply_announced(tp_bg.as_deref(), require_fresh)
+                                    hub_bg.mark_reply_announced(tp_bg.as_deref(), true)
                                 })
                                 .await
                                 .unwrap_or_default();
@@ -1909,14 +1949,16 @@ impl StateHub {
             .get("syncReplyCursor")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        if sync_cursor {
+        let pre_inv_new_turn = source == "hook:PreInvocation"
+            && (sync_cursor || !self.uia_watch_status().active);
+        if sync_cursor || pre_inv_new_turn {
             self.sync_turn_cursor(transcript_path.as_deref());
         }
 
         // Scope the Windows UIA stream watcher strictly to active Antigravity turns;
         // Codex turns use Codex hooks + rollout watcher without waking Antigravity UIA.
         if source == "hook:PreInvocation" {
-            self.mark_turn_activity(sync_cursor, !sync_cursor);
+            self.mark_turn_activity(pre_inv_new_turn, !pre_inv_new_turn);
             // Let a just-emitted `PostToolUse` error alert finish its brief 2.5s flash
             // (whose TTL decays cleanly into `thinking`) instead of erasing it after ~10ms.
             if self.is_preserving_recent_tool_error_for(incoming_kind) {
@@ -2298,6 +2340,9 @@ fn parse_agy_delta_chunk(
         }
 
         if typ == "PLANNER_RESPONSE" {
+            if status.eq_ignore_ascii_case("CANCELED") {
+                continue;
+            }
             tool_error = None;
             all_done_step = None;
             waiting_step = None;
@@ -2531,12 +2576,9 @@ fn poll_transcripts_tiered(
         }
 
         if prev_off.is_none() && !initial_seeded {
-            // Seed baseline open-handle byte offset without emitting historical turns
-            let init_len = if is_top_live || is_recent_activity {
-                live_file_len(&path).unwrap_or_else(|| meta.len())
-            } else {
-                meta.len()
-            };
+            // Seed baseline open-handle byte offset for ALL existing files so cached NTFS `meta.len()`
+            // on open handles outside the top-30 list never replays historical turns as fresh deltas.
+            let init_len = live_file_len(&path).unwrap_or_else(|| meta.len());
             mtimes.insert(path.clone(), if is_top_hot { now } else { mt });
             offsets.insert(path, init_len);
             continue;
@@ -3716,7 +3758,7 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
 
         // Seed initial latest reply key asynchronously off the UI thread so startup never blocks on disk I/O
         let init_key = tokio::task::spawn_blocking(|| {
-            extract_latest_reply_info(None, 3, 96, 240.0).map(|(k, _)| k)
+            extract_latest_reply_info(None, 3, 96, 240.0, false).map(|(k, _)| k)
         })
         .await
         .ok()
@@ -3774,6 +3816,7 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                             let path_str = path.to_string_lossy().to_string();
                             match ev {
                                 TranscriptEvent::UserPrompt { .. } => {
+                                    hub.sync_turn_cursor(Some(&path_str));
                                     hub.mark_turn_activity(true, false);
                                     if !hub.is_preserving_recent_tool_error_for(AgentKind::Antigravity) {
                                         let (cur_state, _, _, _) = hub.state_and_source();
@@ -5316,8 +5359,51 @@ mod tests {
     fn explicit_missing_transcript_path_never_falls_back_to_global_scan() {
         let missing = std::env::temp_dir().join("nonexistent_agy_turn0_transcript_999999.jsonl");
         assert!(
-            extract_latest_reply_info(Some(&missing.to_string_lossy()), 3, 96, 240.0).is_none(),
+            extract_latest_reply_info(Some(&missing.to_string_lossy()), 3, 96, 240.0, true).is_none(),
             "explicit Turn-0 missing transcriptPath must return None immediately without global disk scan"
         );
+    }
+
+    #[test]
+    fn new_turn_user_input_never_replays_previous_reply_or_jumps_to_done() {
+        let raw_after_prompt = "\
+{\"step_index\":10,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-29T09:15:40Z\",\"content\":\"이전 턴의 완료 응답입니다.\"}\n\
+{\"step_index\":11,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-12-29T13:10:12Z\",\"content\":\"새 질문입니다\"}\n\
+{\"step_index\":12,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"CANCELED\",\"created_at\":\"2026-12-29T13:10:13Z\",\"content\":\"취소된 초안\"}\n";
+
+        assert!(
+            parse_latest_reply_from_raw(raw_after_prompt, "conv", 3, 96, true).is_none(),
+            "stop_at_user_input=true must never walk past USER_INPUT to return the previous turn's reply"
+        );
+        let prev = parse_latest_reply_from_raw(raw_after_prompt, "conv", 3, 96, false)
+            .expect("stop_at_user_input=false still resolves pre-turn key for cursor sync");
+        assert!(prev.1[0].contains("이전 턴의 완료 응답"));
+
+        // Stale pre-turn reply key must NEVER transition an active `thinking` turn to `done`
+        let hub = StateHub::new();
+        let _ = hub.handle_post_json(&json!({
+            "state": "thinking",
+            "source": "hook:PreInvocation",
+            "detail": "turn step 1",
+            "syncReplyCursor": false,
+            "ttl": 300.0,
+            "nextState": "idle"
+        }));
+        {
+            let mut g = hub.lock_inner();
+            g.turn_start_reply_key = Some(prev.0.clone());
+            g.last_reply_key = Some(prev.0.clone());
+        }
+        assert!(hub.uia_watch_status().active, "PreInvocation from inactive must start new turn even if inv != 0");
+        let epoch_after_first = hub.uia_watch_status().turn_epoch;
+        assert!(epoch_after_first >= 1);
+
+        hub.on_watcher_final_reply(prev.0, prev.1, None);
+        assert_eq!(
+            hub.snapshot().state,
+            "thinking",
+            "pre-turn reply key must never flip active thinking turn into done or replay bubbles"
+        );
+        assert!(hub.snapshot().bubbles.is_empty());
     }
 }

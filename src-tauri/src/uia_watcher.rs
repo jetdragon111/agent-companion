@@ -41,6 +41,7 @@ struct ParserRegexes {
     term_punct: Regex,
     running_focus: Regex,
     tool_activity: Regex,
+    tool_activity_strict: Regex,
     ui_tooltip: Regex,
     line_ref: Regex,
 }
@@ -48,9 +49,9 @@ struct ParserRegexes {
 fn parser_regexes() -> &'static ParserRegexes {
     static RE: OnceLock<ParserRegexes> = OnceLock::new();
     RE.get_or_init(|| ParserRegexes {
-        elapsed_timer: Regex::new(r"^(\d+h\s*)?(\d+m\s*)?\d+s$|^(\d+시간\s*)?(\d+분\s*)?\d+초$").unwrap(),
+        elapsed_timer: Regex::new(r"^(?:<\s*)?(\d+h\s*)?(\d+m\s*)?\d+s$|^(?:<\s*)?(\d+시간\s*)?(\d+분\s*)?\d+초$").unwrap(),
         worked_or_thought: Regex::new(
-            r"^(?:(Worked|Thought) for (\d+h\s*)?(\d+m\s*)?\d+[smh]?|(?:<\s*)?(?:(\d+(?:h|시간)\s*)?(\d+(?:m|분)\s*)?\d+(?:[smh]|초|분|시간)?)\s*동안\s*(?:작업|생각)함)(\s*[>›▾⌄])?$"
+            r"^(?:(Worked|Thought) for (?:<\s*)?(\d+h\s*)?(\d+m\s*)?\d+[smh]?|(?:<\s*)?(?:(\d+(?:h|시간)\s*)?(\d+(?:m|분)\s*)?\d+(?:[smh]|초|분|시간)?)\s*동안\s*(?:작업|생각)함)(\s*[>›▾⌄▸▼▶^v])?$"
         ).unwrap(),
         steps_ratio: Regex::new(r"^\d+/\d+\s+(?:steps?|단계|스텝)$|^\d+개\s*중\s*\d+번째\s*턴$").unwrap(),
         files_changed: Regex::new(r"^\d+\s+files?\s+changed$|^\d+개\s*파일\s*변경됨?$").unwrap(),
@@ -61,13 +62,57 @@ fn parser_regexes() -> &'static ParserRegexes {
             r"^(Preparing|Generating|Analyzing|Reading|Editing|Writing|Searching|Listing|Checking|Inspecting|Building|Testing|Verifying|Compiling|Loading|Saving|Updating|Running|Thinking|Planning|Working)\b"
         ).unwrap(),
         tool_activity: Regex::new(
-            r"^(Analyzed|Read|Viewed|Edited|Modified|Updated|Created|Wrote|Deleted|Removed|Ran|Executed|Searched|Listed|Inspected|Checked|Found|Opened|Fetched|Relocated|Background command|Command exited|Exit code|Ran command|Ran background command)\b"
+            r"^(Analyzed|Read|Viewed|Edited|Modified|Updated|Created|Wrote|Deleted|Removed|Ran|Executed|Searched|Listed|Inspected|Checked|Found|Opened|Fetched|Relocated|Background command|Command exited|Command output|Log output|Exit code|Ran command|Ran background command)\b"
+        ).unwrap(),
+        tool_activity_strict: Regex::new(
+            r"^(?:Ran(?:\s+(?:command|background\s+command))?|Background\s+command|Command\s+(?:exited|output)|Log\s+output|Exit\s+code|Analyzed|Viewed|Edited|Modified|Searched|Listed|Inspected|Fetched|Relocated|Executed|Wrote|Deleted|Removed)\b"
         ).unwrap(),
         ui_tooltip: Regex::new(
             r"(?i)^(Select model|Switch model|Current model|Model:|Add Context|Conversation mode|Planning mode|Fast mode|Ask anything|Type a message|Queue message|Send message|모델 선택|에이전트 권한|컨텍스트 창|대화:|무엇이든 물어보세요|메시지 입력|음성 메모|음성 모드|코드 블록 @멘션|변경\s*사항\s*검토|변경된\s*파일)"
         ).unwrap(),
         line_ref: Regex::new(r"(#L\d+|L#\d+|\bL\d+-L?\d+)").unwrap(),
     })
+}
+
+fn strip_leading_chrome_prefix(s: &str) -> &str {
+    s.trim_start_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '•' | '·' | '▪' | '▸' | '▹' | '►' | '▼' | '▾' | '⌄' | '›' | '>' | '✓' | '✔' | '✗' | '✕' | '●' | '○' | '◆' | '◇' | '-' | '\u{200B}' | '\u{FEFF}'
+            )
+    })
+}
+
+fn is_bare_tool_verb(s: &str) -> bool {
+    matches!(
+        strip_leading_chrome_prefix(s).trim(),
+        "Ran"
+            | "Running"
+            | "Analyzed"
+            | "Read"
+            | "Viewed"
+            | "Edited"
+            | "Modified"
+            | "Updated"
+            | "Created"
+            | "Wrote"
+            | "Deleted"
+            | "Removed"
+            | "Executed"
+            | "Searched"
+            | "Listed"
+            | "Inspected"
+            | "Checked"
+            | "Found"
+            | "Opened"
+            | "Fetched"
+            | "Relocated"
+    )
+}
+
+fn has_hangul(s: &str) -> bool {
+    s.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c) || ('\u{3131}'..='\u{318E}').contains(&c))
 }
 
 fn is_user_turn_marker(s: &str) -> bool {
@@ -242,25 +287,31 @@ fn is_chrome_noise_line(s: &str) -> bool {
         return true;
     }
     let re = parser_regexes();
-    let is_short_tool_log = s.chars().count() < 120
-        && !re.term_punct.is_match(s)
-        && (re.tool_activity.is_match(s) || re.line_ref.is_match(s) || re.running_focus.is_match(s));
-    let is_waiting_chrome = s.starts_with("Waiting for user input")
-        || s.starts_with("Other (")
-        || (s.starts_with("Asking ") && (s.ends_with(" question") || s.ends_with(" questions")))
-        || s.starts_with("사용자 입력 대기")
-        || s.starts_with("기타 (")
-        || s.starts_with("기타(")
-        || s.starts_with("제출 ")
-        || s.contains("개의 질문");
-    re.elapsed_timer.is_match(s)
-        || re.worked_or_thought.is_match(s)
-        || re.steps_ratio.is_match(s)
-        || re.files_changed.is_match(s)
-        || re.diff_count.is_match(s)
-        || re.time_ago.is_match(s)
-        || re.ui_tooltip.is_match(s)
+    let clean = strip_leading_chrome_prefix(s);
+    let char_len = clean.chars().count();
+    let is_strict_tool_log = char_len < 400
+        && !has_hangul(clean)
+        && re.tool_activity_strict.is_match(clean);
+    let is_short_tool_log = char_len < 160
+        && !re.term_punct.is_match(clean)
+        && (re.tool_activity.is_match(clean) || re.line_ref.is_match(clean) || re.running_focus.is_match(clean));
+    let is_waiting_chrome = clean.starts_with("Waiting for user input")
+        || clean.starts_with("Other (")
+        || (clean.starts_with("Asking ") && (clean.ends_with(" question") || clean.ends_with(" questions")))
+        || clean.starts_with("사용자 입력 대기")
+        || clean.starts_with("기타 (")
+        || clean.starts_with("기타(")
+        || clean.starts_with("제출 ")
+        || clean.contains("개의 질문");
+    re.elapsed_timer.is_match(clean)
+        || re.worked_or_thought.is_match(clean)
+        || re.steps_ratio.is_match(clean)
+        || re.files_changed.is_match(clean)
+        || re.diff_count.is_match(clean)
+        || re.time_ago.is_match(clean)
+        || re.ui_tooltip.is_match(clean)
         || is_waiting_chrome
+        || is_strict_tool_log
         || is_short_tool_log
 }
 
@@ -289,13 +340,26 @@ fn normalize_inline_chips(raw_lines: &[&str]) -> Vec<String> {
     while i < raw_lines.len() {
         let cur = raw_lines[i].trim();
         if cur == "\u{FFFC}" {
-            // Inline chip: attach next non-empty label onto previous line if it looks like mid-sentence
+            // Inline chip: attach next non-empty label onto previous line if it looks like mid-sentence,
+            // or if the previous line is a bare tool verb (e.g. `Ran` + chip + `inspect ...`) so the
+            // combined tool-activity line is filtered as a unit instead of leaking the summary text.
             if let Some(next_raw) = raw_lines.get(i + 1) {
                 let chip = next_raw.replace('\u{FFFC}', "").trim().to_string();
                 let next_after = raw_lines
                     .get(i + 2)
                     .map(|s| s.replace('\u{FFFC}', "").trim().to_string())
                     .unwrap_or_default();
+                let prev_tool_verb = out.last().map(|p| is_bare_tool_verb(p)).unwrap_or(false);
+                if prev_tool_verb && !chip.is_empty() && chip.chars().count() <= 160 {
+                    if let Some(last) = out.last_mut() {
+                        if !last.ends_with(' ') {
+                            last.push(' ');
+                        }
+                        last.push_str(&chip);
+                    }
+                    i += 2;
+                    continue;
+                }
                 let prev_open = out
                     .last()
                     .map(|p| {
@@ -419,7 +483,7 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
     let re = parser_regexes();
     let latest_work_idx = agent_raw_full
         .iter()
-        .rposition(|ln| re.worked_or_thought.is_match(ln.trim()));
+        .rposition(|ln| re.worked_or_thought.is_match(strip_leading_chrome_prefix(ln.trim())));
     let agent_raw = match latest_work_idx {
         Some(idx) => &agent_raw_full[idx + 1..],
         None => agent_raw_full,
@@ -517,7 +581,24 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
     let mut i = 0;
     while i < merged.len() {
         let line = merged[i].trim();
-        if line.is_empty() || is_step_status_line(line) || is_chrome_noise_line(line) {
+        if line.is_empty() || is_step_status_line(line) {
+            i += 1;
+            continue;
+        }
+        // If a bare tool verb (`Ran`, `Edited`, `Analyzed`, ...) was split onto its own line before
+        // the summary line (e.g. `Ran` / `inspect error-banner and hud-hidden CSS`), drop the pair.
+        if is_bare_tool_verb(line) {
+            if let Some(next) = merged.get(i + 1) {
+                let nt = next.trim();
+                if !nt.is_empty() && !has_hangul(nt) && nt.chars().count() < 180 {
+                    i += 2;
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if is_chrome_noise_line(line) {
             i += 1;
             continue;
         }
@@ -957,7 +1038,9 @@ pub fn is_stale_completed_turn(
     let same_prompt = (!last_completed_prompt_sig.is_empty()
         && parsed.prompt_sig == last_completed_prompt_sig)
         || (!prev_turn_prompt_sig.is_empty() && parsed.prompt_sig == prev_turn_prompt_sig);
-    let same_text = !last_completed_text.is_empty() && parsed.clean_text == last_completed_text;
+    let same_text = !last_completed_text.is_empty()
+        && (parsed.clean_text == last_completed_text
+            || parsed.clean_text.ends_with(last_completed_text));
     if same_text && (same_prompt || parsed.prompt_sig.is_empty()) {
         return true;
     }
@@ -1051,11 +1134,13 @@ pub fn spawn_uia_stream_watcher(hub: Arc<StateHub>) {
                             &prev_turn_prompt_sig,
                             seen_working_this_turn,
                         ) {
-                            if !parsed.prompt_sig.is_empty() && last_completed_prompt_sig.is_empty() {
-                                last_completed_prompt_sig = parsed.prompt_sig.clone();
-                            }
-                            if !parsed.clean_text.is_empty() && last_completed_text.is_empty() {
-                                last_completed_text = parsed.clean_text.clone();
+                            if !seen_working_this_turn {
+                                if !parsed.prompt_sig.is_empty() {
+                                    last_completed_prompt_sig = parsed.prompt_sig.clone();
+                                }
+                                if !parsed.clean_text.is_empty() {
+                                    last_completed_text = parsed.clean_text.clone();
+                                }
                             }
                             hub.sleep_uia(Duration::from_millis(220));
                             continue;
@@ -1587,5 +1672,46 @@ Probing live Korean UIA markers
 모델 선택, 현재: Gemini Neon 높음.";
         let pdr = parse_active_agent_turn(ko_draft).expect("Korean draft turn must parse");
         assert!(pdr.composer_has_draft);
+    }
+
+    #[test]
+    fn suppresses_expanded_ran_tool_summaries_and_stale_expanded_turns() {
+        let expanded_working = "\
+사용자가 말함
+CSS 확인해줘
+방금 전
+에이전트 작업 중
+Worked for <1s ▾
+Ran inspect error-banner and hud-hidden CSS
+✓ Ran inspect error-banner and hud-hidden CSS.
+Ran inspect error-banner and hud-hidden CSS Select-String -Path viewer\\style.css -Pattern \"error-banner|hud-hidden\" -Context 2,12 --verbose --extra-flag
+Ran
+\u{FFFC}
+inspect error-banner and hud-hidden CSS
+Command exited with code 0.
+메시지 입력란";
+        let p = parse_active_agent_turn(expanded_working).expect("expanded working turn parses");
+        assert!(!p.is_agent_said);
+        assert!(
+            p.clean_text.is_empty(),
+            "expanded Ran/tool logs must never leak into bubbles, got: {:?}",
+            p.clean_text
+        );
+
+        // Expanding a completed previous turn must still be treated as stale when its tail matches
+        let expanded_prev = ParsedAgentTurn {
+            prompt_sig: "이전 질문".to_string(),
+            is_agent_said: true,
+            waiting_kind: None,
+            composer_has_draft: false,
+            clean_text: "추가로 펼쳐진 문장\n이전 턴의 최종 응답입니다.".to_string(),
+        };
+        assert!(is_stale_completed_turn(
+            &expanded_prev,
+            "이전 질문",
+            "이전 턴의 최종 응답입니다.",
+            "이전 질문",
+            true
+        ));
     }
 }
