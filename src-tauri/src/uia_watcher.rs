@@ -51,34 +51,34 @@ struct ParserRegexes {
 fn parser_regexes() -> &'static ParserRegexes {
     static RE: OnceLock<ParserRegexes> = OnceLock::new();
     RE.get_or_init(|| ParserRegexes {
-        elapsed_timer: Regex::new(r"^(?:<\s*)?(\d+h\s*)?(\d+m\s*)?\d+s$|^(?:<\s*)?(\d+시간\s*)?(\d+분\s*)?\d+초$").unwrap(),
+        elapsed_timer: Regex::new(r"^(?:<[ \t]*)?([0-9]+h[ \t]*)?([0-9]+m[ \t]*)?[0-9]+s$|^(?:<[ \t]*)?([0-9]+시간[ \t]*)?([0-9]+분[ \t]*)?[0-9]+초$").unwrap(),
         worked_or_thought: Regex::new(
-            r"^(?:(Worked|Thought) for (?:<\s*)?(\d+h\s*)?(\d+m\s*)?\d+[smh]?|(?:<\s*)?(?:(\d+(?:h|시간)\s*)?(\d+(?:m|분)\s*)?\d+(?:[smh]|초|분|시간)?)\s*동안\s*(?:작업|생각)함)(\s*[>›▾⌄▸▼▶^v])?$"
+            r"^(?:(Worked|Thought) for (?:<[ \t]*)?([0-9]+h[ \t]*)?([0-9]+m[ \t]*)?[0-9]+[smh]?|(?:<[ \t]*)?(?:([0-9]+(?:h|시간)[ \t]*)?([0-9]+(?:m|분)[ \t]*)?[0-9]+(?:[smh]|초|분|시간)?)[ \t]*동안[ \t]*(?:작업|생각)함)([ \t]*[>›▾⌄▸▼▶^v])?$"
         ).unwrap(),
-        steps_ratio: Regex::new(r"^\d+/\d+\s+(?:steps?|단계|스텝)$|^\d+개\s*중\s*\d+번째\s*턴$").unwrap(),
-        files_changed: Regex::new(r"^\d+\s+files?\s+changed$|^\d+개\s*파일\s*변경됨?$").unwrap(),
-        diff_count: Regex::new(r"^[+-]\d+$").unwrap(),
-        time_ago: Regex::new(r"(?i)^(?:\d+[smhdw]\s+ago|just now|\d+(?:초|분|시간|일|주)\s*전|방금\s*전)$").unwrap(),
+        steps_ratio: Regex::new(r"^[0-9]+/[0-9]+[ \t]+(?:steps?|단계|스텝)$|^[0-9]+개[ \t]*중[ \t]*[0-9]+번째[ \t]*턴$").unwrap(),
+        files_changed: Regex::new(r"^[0-9]+[ \t]+files?[ \t]+changed$|^[0-9]+개[ \t]*파일[ \t]*변경됨?$").unwrap(),
+        diff_count: Regex::new(r"^[+-][0-9]+$").unwrap(),
+        time_ago: Regex::new(r"(?i-u)^(?:[0-9]+[smhdw][ \t]+ago|just now|[0-9]+(?:초|분|시간|일|주)[ \t]*전|방금[ \t]*전)$").unwrap(),
         term_punct: Regex::new(r"[.!?。！？]$").unwrap(),
         running_focus: Regex::new(
-            r"^(Preparing|Generating|Analyzing|Reading|Editing|Writing|Searching|Listing|Checking|Inspecting|Building|Testing|Verifying|Compiling|Loading|Saving|Updating|Running|Thinking|Planning|Working)\b"
+            r"(?-u:^(Preparing|Generating|Analyzing|Reading|Editing|Writing|Searching|Listing|Checking|Inspecting|Building|Testing|Verifying|Compiling|Loading|Saving|Updating|Running|Thinking|Planning|Working)\b)"
         ).unwrap(),
         tool_activity: Regex::new(
-            r"^(Analyzed|Read|Viewed|Edited|Modified|Updated|Created|Wrote|Deleted|Removed|Ran|Executed|Searched|Listed|Inspected|Checked|Found|Opened|Fetched|Relocated|Background command|Command exited|Command output|Log output|Exit code|Ran command|Ran background command)\b"
+            r"(?-u:^(Analyzed|Read|Viewed|Edited|Modified|Updated|Created|Wrote|Deleted|Removed|Ran|Executed|Searched|Listed|Inspected|Checked|Found|Opened|Fetched|Relocated|Background command|Command exited|Command output|Log output|Exit code|Ran command|Ran background command)\b)"
         ).unwrap(),
         tool_activity_unconditional: Regex::new(
-            r"^(?:Ran(?:\s+(?:command|background\s+command))?|Background\s+command|Command\s+(?:exited|output)|Log\s+output|Exit\s+code|Task\s+(?:id|logs|Description)|Duration:)\b"
+            r"(?-u:^(?:Ran(?:[ \t]+(?:command|background[ \t]+command))?|Background[ \t]+command|Command[ \t]+(?:exited|output)|Log[ \t]+output|Exit[ \t]+code|Task[ \t]+(?:id|logs|Description)|Duration:)\b)"
         ).unwrap(),
         tool_activity_strict: Regex::new(
-            r"^(?:Analyzed|Viewed|Edited|Modified|Searched|Listed|Inspected|Fetched|Relocated|Executed|Wrote|Deleted|Removed)\b"
+            r"(?-u:^(?:Analyzed|Viewed|Edited|Modified|Searched|Listed|Inspected|Fetched|Relocated|Executed|Wrote|Deleted|Removed)\b)"
         ).unwrap(),
         terminal_output_line: Regex::new(
-            r"^(?:PS\s+[A-Za-z]:\\|[A-Za-z0-9_.\-/\\]+:\d+:|---\s|\+\+\+\s|@@\s|test\s+\S+|test\s+result:|Compiling\s+|Finished\s+|Running\s+unittests|warning:|error\[E\d+\]|\[dev_ops\]|\[stage\]|\[QA\s|\|[-:\s|]+\|$|[-=]{6,}$)"
+            r"^(?:PS[ \t]+[A-Za-z]:\\|[A-Za-z0-9_.\-/\\]+:[0-9]+:|---[ \t]|\+\+\+[ \t]|@@[ \t]|test[ \t]+[^ \t\r\n]+|test[ \t]+result:|Compiling[ \t]+|Finished[ \t]+|Running[ \t]+unittests|warning:|error\[E[0-9]+\]|\[dev_ops\]|\[stage\]|\[QA[ \t]|\|[-: \t|]+\|$|[-=]{6,}$)"
         ).unwrap(),
         ui_tooltip: Regex::new(
-            r"(?i)^(Select model|Switch model|Current model|Model:|Add Context|Conversation mode|Planning mode|Fast mode|Ask anything|Type a message|Queue message|Send message|모델 선택|에이전트 권한|컨텍스트 창|대화:|무엇이든 물어보세요|메시지 입력|음성 메모|음성 모드|코드 블록 @멘션|변경\s*사항\s*검토|변경된\s*파일)"
+            r"(?i-u)^(Select model|Switch model|Current model|Model:|Add Context|Conversation mode|Planning mode|Fast mode|Ask anything|Type a message|Queue message|Send message|모델 선택|에이전트 권한|컨텍스트 창|대화:|무엇이든 물어보세요|메시지 입력|음성 메모|음성 모드|코드 블록 @멘션|변경[ \t]*사항[ \t]*검토|변경된[ \t]*파일)"
         ).unwrap(),
-        line_ref: Regex::new(r"(#L\d+|L#\d+|\bL\d+-L?\d+)").unwrap(),
+        line_ref: Regex::new(r"(?-u:#L[0-9]+|L#[0-9]+|\bL[0-9]+-L?[0-9]+)").unwrap(),
     })
 }
 
@@ -936,6 +936,7 @@ mod win_uia {
         uia: IUIAutomation,
         cached_hwnd: Option<HWND>,
         cached_tp: Option<IUIAutomationTextPattern>,
+        last_non_agy_fg: Option<isize>,
         last_resolve_fail: Option<Instant>,
         // MUST stay last so COM interfaces release BEFORE CoUninitialize() runs on Drop
         _com: ComGuard,
@@ -950,6 +951,7 @@ mod win_uia {
                 uia,
                 cached_hwnd: None,
                 cached_tp: None,
+                last_non_agy_fg: None,
                 last_resolve_fail: None,
                 _com: com,
             })
@@ -958,6 +960,7 @@ mod win_uia {
         pub fn clear_cache(&mut self) {
             self.cached_hwnd = None;
             self.cached_tp = None;
+            self.last_non_agy_fg = None;
             self.last_resolve_fail = None;
         }
 
@@ -1011,8 +1014,17 @@ mod win_uia {
             // Fast-path: reuse cached HWND while still valid, visible, and unminimized,
             // but follow focus immediately if the user switches to a different Antigravity window.
             let fg = unsafe { GetForegroundWindow() };
+            let fg_raw = fg.0 as isize;
             let hwnd = if let Some(cached) = self.cached_hwnd {
-                let switched_fg = fg != cached && is_antigravity_hwnd(fg);
+                let switched_fg = if fg == cached || self.last_non_agy_fg == Some(fg_raw) {
+                    false
+                } else if is_antigravity_hwnd(fg) {
+                    self.last_non_agy_fg = None;
+                    true
+                } else {
+                    self.last_non_agy_fg = Some(fg_raw);
+                    false
+                };
                 if switched_fg {
                     self.cached_hwnd = Some(fg);
                     self.cached_tp = None;

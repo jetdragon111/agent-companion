@@ -5,7 +5,7 @@
 
 import { WebGL2ParticleVFX } from "./vfx.js";
 
-const VERT_SRC = `#version 300 es
+const VERT_BODY = `
 precision highp float;
 precision highp int;
 
@@ -30,9 +30,12 @@ uniform vec4 uSoftJiggle;     // (primaryX, primaryY, secondaryX, secondaryY) in
 uniform vec4 uSoftJiggleAux;  // Independent right-side soft-body pair (chestRX, chestRY / thighRX, thighRY) in px
 uniform vec2 uPelvisSoft;     // (pelvisX, pelvisY) in px for torso_base groin musculature
 uniform vec4 uSoftImpulse;    // (pokeDx, pokeDy, pokeFracX, pokeFracY) localized elastic bounce
+#ifdef ENABLE_DAMAGE
 uniform int  uUseDamage;      // 1 when destruction damage mask is active on this layer
 uniform sampler2D uDamageTex; // RGBA8: R=breach/internal depth, G=cracks, B=scorch, A=heat
 uniform int  uHasInternalTex; // 1 when pixel-aligned rigid internal machinery texture is present
+uniform vec4 uBreachUvRect;   // (minU, minV, maxU, maxV) padded UV AABB of breached pixels on this layer
+#endif
 uniform vec2 uTexelSize;      // (1/rw, 1/rh) canonical pixel scale of layer texture
 
 out vec2 vTexCoord;
@@ -328,12 +331,15 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
 void main() {
   vec2 softDisp;
   vec2 deformed = applyLocalDeform(aLocalPos, aBBoxFrac, aSoftWeight, softDisp);
-  // Rigid endoskeleton lock: sample a tight canonical-pixel neighborhood (~34px radius with an
-  // intermediate 16px half-step so thin laser slits never slip between taps) across the denser
-  // soft-muscle mesh so EVERY triangle covering exposed internal steel locks uniformly to
-  // metalStiff = 1.0 (zero wobble / zero hollow parallax / zero ripple), while surrounding intact
-  // exterior muscle stays elastic just ~1 cell outside the breach rim.
-  if (uUseDamage == 1 && uHasInternalTex == 1 && dot(softDisp, softDisp) > 1e-6) {
+#ifdef ENABLE_DAMAGE
+  // Rigid endoskeleton lock: gated by uBreachUvRect so 90-100% of unbreached vertices skip all 13 textureLod taps.
+  if (
+    uUseDamage == 1 &&
+    uHasInternalTex == 1 &&
+    dot(softDisp, softDisp) > 1e-6 &&
+    aTexCoord.x >= uBreachUvRect.x && aTexCoord.x <= uBreachUvRect.z &&
+    aTexCoord.y >= uBreachUvRect.y && aTexCoord.y <= uBreachUvRect.w
+  ) {
     vec2 h1 = 16.0 * uTexelSize;
     vec2 r1 = 34.0 * uTexelSize;
     vec2 d1 = 24.0 * uTexelSize;
@@ -353,6 +359,7 @@ void main() {
     float metalStiff = smoothstep(0.32, 0.50, m / 0.62);
     deformed -= softDisp * metalStiff;
   }
+#endif
   vec3 worldPos = uWorldMat * vec3(deformed, 1.0);
   vec3 clipPos = uViewProj * worldPos;
   gl_Position = vec4(clipPos.xy, 0.0, 1.0);
@@ -365,7 +372,7 @@ void main() {
 }
 `;
 
-const FRAG_SRC = `#version 300 es
+const FRAG_BODY = `
 precision highp float;
 precision highp int;
 
@@ -396,10 +403,12 @@ uniform float uRimIntensity;      // 0..1 effective rim strength (scaled per lay
 uniform float uRimRadius;         // Per-layer rim feather radius in canonical px (tighter on face, wider on body)
 uniform sampler2D uRimMaskTex;    // Pre-baked 1/4-res R8 static ambient rim mask
 uniform int   uUseRimMask;
+#ifdef ENABLE_DAMAGE
 uniform int   uUseDamage;         // 1 when destruction damage mask is active on this layer
 uniform sampler2D uDamageTex;     // RGBA8: R=breach, G=cracks, B=scorch, A=live molten heat glow
 uniform int   uHasInternalTex;    // 0=procedural fallback, 1=internal anatomy texture, 2=transparent plate cutout (reveals underlying layer)
 uniform sampler2D uInternalTex;   // Optional pixel-aligned internal anatomy texture
+#endif
 
 out vec4 outColor;
 
@@ -546,6 +555,7 @@ void main() {
     rgb = mix(rgb, vec3(1.0, 0.32, 0.46), blushAmt);
   }
 
+#ifdef ENABLE_DAMAGE
   if (uUseDamage == 1 && uIsBloom == 0) {
     vec4 dmg = texture(uDamageTex, vTexCoord);
     float rawBreach = dmg.r;
@@ -559,14 +569,14 @@ void main() {
     // Phase D4: Physical Dent / Surface Buckling Pass on battered interior exterior armor
     // Strictly guarded away from silhouette edges & dark ink lines so outline sharpness stays 100% intact.
     float dentField = clamp(crack * 0.72 + scorch * 0.45 + breach * 0.35, 0.0, 1.0);
-    if (dentField > 0.14 && breach < 0.56) {
+    if (dentField > 0.14 && breach < 0.56 && fragLum > 0.08) {
+      float notInk = smoothstep(0.08, 0.22, fragLum);
       vec2 dStep = uTexelSize * 6.0;
       float aL = textureLod(uTex, vTexCoord - vec2(dStep.x, 0.0), 0.0).a;
       float aR = textureLod(uTex, vTexCoord + vec2(dStep.x, 0.0), 0.0).a;
       float aU = textureLod(uTex, vTexCoord - vec2(0.0, dStep.y), 0.0).a;
       float aD = textureLod(uTex, vTexCoord + vec2(0.0, dStep.y), 0.0).a;
       float interiorSafe = smoothstep(0.88, 0.98, min(min(aL, aR), min(aU, aD)));
-      float notInk = smoothstep(0.08, 0.22, fragLum);
       float dentWeight = interiorSafe * notInk * (1.0 - smoothstep(0.28, 0.56, breach));
       if (dentWeight > 0.01) {
         vec4 dL = texture(uDamageTex, vTexCoord - vec2(dStep.x, 0.0));
@@ -729,6 +739,7 @@ void main() {
       rgb = mix(rgb, hotCol, clamp(hVis * 0.92, 0.0, 0.95));
     }
   }
+#endif
 
   if (uRimIntensity > 0.002 && uIsBloom == 0) {
     float rimFactor = 0.0;
@@ -1207,29 +1218,27 @@ export class WebGL2RigEngine {
     return sh;
   }
 
-  _initProgram() {
+  _buildLayerProgram(withDamage) {
     const gl = this.gl;
-    const vs = this._compileShader(gl.VERTEX_SHADER, VERT_SRC);
-    const fs = this._compileShader(gl.FRAGMENT_SHADER, FRAG_SRC);
+    const prefix = withDamage ? "#version 300 es\n#define ENABLE_DAMAGE 1\n" : "#version 300 es\n";
+    const vs = this._compileShader(gl.VERTEX_SHADER, prefix + VERT_BODY);
+    const fs = this._compileShader(gl.FRAGMENT_SHADER, prefix + FRAG_BODY);
     const prog = gl.createProgram();
     gl.attachShader(prog, vs);
     gl.attachShader(prog, fs);
+    // Lock attribute locations across both Lean and Damage programs so VAOs bind seamlessly to either
+    gl.bindAttribLocation(prog, 0, "aLocalPos");
+    gl.bindAttribLocation(prog, 1, "aTexCoord");
+    gl.bindAttribLocation(prog, 2, "aBBoxFrac");
+    gl.bindAttribLocation(prog, 3, "aSoftWeight");
     gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
       throw new Error(`Program link error: ${gl.getProgramInfoLog(prog)}`);
     }
     gl.deleteShader(vs);
     gl.deleteShader(fs);
-    this.program = prog;
 
-    this.attribs = {
-      localPos: gl.getAttribLocation(prog, "aLocalPos"),
-      texCoord: gl.getAttribLocation(prog, "aTexCoord"),
-      bboxFrac: gl.getAttribLocation(prog, "aBBoxFrac"),
-      softWeight: gl.getAttribLocation(prog, "aSoftWeight"),
-    };
-
-    this.uniforms = {
+    const uniforms = {
       worldMat: gl.getUniformLocation(prog, "uWorldMat"),
       invMaskMat: gl.getUniformLocation(prog, "uInvMaskMat"),
       maskRect: gl.getUniformLocation(prog, "uMaskRect"),
@@ -1269,15 +1278,39 @@ export class WebGL2RigEngine {
       rimRadius: gl.getUniformLocation(prog, "uRimRadius"),
       rimMaskTex: gl.getUniformLocation(prog, "uRimMaskTex"),
       useRimMask: gl.getUniformLocation(prog, "uUseRimMask"),
-      useDamage: gl.getUniformLocation(prog, "uUseDamage"),
-      damageTex: gl.getUniformLocation(prog, "uDamageTex"),
-      hasInternalTex: gl.getUniformLocation(prog, "uHasInternalTex"),
-      internalTex: gl.getUniformLocation(prog, "uInternalTex"),
+      useDamage: withDamage ? gl.getUniformLocation(prog, "uUseDamage") : null,
+      damageTex: withDamage ? gl.getUniformLocation(prog, "uDamageTex") : null,
+      hasInternalTex: withDamage ? gl.getUniformLocation(prog, "uHasInternalTex") : null,
+      internalTex: withDamage ? gl.getUniformLocation(prog, "uInternalTex") : null,
+      breachUvRect: withDamage ? gl.getUniformLocation(prog, "uBreachUvRect") : null,
+    };
+    return { program: prog, uniforms, hasDamage: withDamage, staticDirty: true };
+  }
+
+  _initProgram() {
+    const gl = this.gl;
+    this._leanBundle = this._buildLayerProgram(false);
+    this._damageBundle = null;
+    this._activeBundle = this._leanBundle;
+    this.program = this._leanBundle.program;
+    this.uniforms = this._leanBundle.uniforms;
+    this.attribs = {
+      localPos: 0,
+      texCoord: 1,
+      bboxFrac: 2,
+      softWeight: 3,
     };
     this._staticUniformsDirty = true;
     this._bakeVao = gl.createVertexArray();
     this._bakeFbo = gl.createFramebuffer();
     this._initRimBakeProgram();
+  }
+
+  _ensureDamageProgram() {
+    if (!this._damageBundle) {
+      this._damageBundle = this._buildLayerProgram(true);
+    }
+    return this._damageBundle;
   }
 
   _ensureSuitBakeProgram() {
@@ -1374,12 +1407,14 @@ export class WebGL2RigEngine {
     const mh = Math.max(4, Math.round(rh / 4));
 
     const maskTex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, maskTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, mw, mh, 0, gl.RED, gl.UNSIGNED_BYTE, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this._bakeFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, maskTex, 0);
@@ -1447,6 +1482,7 @@ export class WebGL2RigEngine {
       // Lazily generate mipmaps on the raw torso texture only if user dials Suit Soften down to 0%
       if (!layer.hasMipmap && layer.texture) {
         const gl = this.gl;
+        gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, layer.texture);
         gl.generateMipmap(gl.TEXTURE_2D);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -1470,6 +1506,7 @@ export class WebGL2RigEngine {
 
     let outTex = this._bakedTorsoTex;
     let newlyAllocated = false;
+    gl.activeTexture(gl.TEXTURE0);
     if (!outTex || this._bakedTorsoW !== w || this._bakedTorsoH !== h) {
       this._disposeBakedTorso();
       outTex = gl.createTexture();
@@ -1485,6 +1522,7 @@ export class WebGL2RigEngine {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       newlyAllocated = true;
     }
+    gl.bindTexture(gl.TEXTURE_2D, null);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this._bakeFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, outTex, 0);
@@ -1923,6 +1961,35 @@ export class WebGL2RigEngine {
   }
 
   /**
+   * Free a single layer's internal anatomy textures after its severed debris finishes fading out.
+   */
+  releaseLayerInternal(layerId) {
+    if (!layerId) return;
+    const layer = this.layerMap.get(layerId);
+    if (!layer) return;
+    const gl = this.gl;
+    this._layerInternalPromises.delete(layerId);
+    if (layer.baseInternalTexture) {
+      gl.deleteTexture(layer.baseInternalTexture);
+      layer.baseInternalTexture = null;
+    }
+    layer.baseInternalSampleMap = null;
+    layer.internalTexture = null;
+    layer.internalSampleMap = null;
+    layer.activeInternalFile = null;
+    if (layer.poseAssets && layer.poseAssets.size > 0) {
+      for (const [poseName, pa] of layer.poseAssets.entries()) {
+        this._guardInternalPromises.delete(`${layerId}:${poseName}`);
+        if (pa?.internalTexture) {
+          gl.deleteTexture(pa.internalTexture);
+          pa.internalTexture = null;
+          pa.internalSampleMap = null;
+        }
+      }
+    }
+  }
+
+  /**
    * On-demand loader for a single layer's base internal anatomy texture (0.75x staged, no mipmaps -> -58% VRAM).
    * Triggered on first damage hit to that layer so undamaged parts consume 0 MB VRAM.
    */
@@ -2317,6 +2384,8 @@ export class WebGL2RigEngine {
       mouthFadeY: blush?.mouthFadeY || [324.0, 304.0],
     };
     this._staticUniformsDirty = true;
+    if (this._leanBundle) this._leanBundle.staticDirty = true;
+    if (this._damageBundle) this._damageBundle.staticDirty = true;
     if (this.vfx?.setConfig) {
       this.vfx.setConfig(this.manifest.rigConfig?.vfx || {}, {
         canvasWidth: this.canvasWidth,
@@ -2369,6 +2438,8 @@ export class WebGL2RigEngine {
         clipMaskLayer: null,
         isClipMask: clipMaskTargets.has(def.id),
         isTorso: def.id === "torso_base",
+        isCutoutPlate:
+          def.id === "brow_l" || def.id === "brow_r" || def.id === "dorsal_fin" || Boolean(def.breachCutout),
         emissive: !!def.emissive,
         canHaveRim: rimMeta.canHaveRim,
         rimScale: rimMeta.rimScale,
@@ -2767,6 +2838,7 @@ export class WebGL2RigEngine {
   _createTexture(source, needMipmap = true, allowLazyMipmap = false) {
     const gl = this.gl;
     const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     const sw = source.width || source.naturalWidth || 0;
@@ -4271,7 +4343,7 @@ export class WebGL2RigEngine {
         if (state.lastHipFeather !== 0.0) { gl.uniform1f(u.hipSeamFeather, 0.0); state.lastHipFeather = 0.0; }
         if (state.lastCableFade !== 1.0) { gl.uniform1f(u.cableRootFade, 1.0); state.lastCableFade = 1.0; }
         if (state.lastRimInt !== 0.0) { gl.uniform1f(u.rimIntensity, 0.0); state.lastRimInt = 0.0; }
-        if (state.lastUseDamage !== 0) { gl.uniform1i(u.useDamage, 0); state.lastUseDamage = 0; }
+        if (u.useDamage && state.lastUseDamage !== 0) { gl.uniform1i(u.useDamage, 0); state.lastUseDamage = 0; }
         gl.bindVertexArray(strip.vao);
         gl.uniform2f(u.tailAxis, 0.0, 1.0);
         gl.uniform1f(u.tailSegLen, 105.0);
@@ -4355,6 +4427,12 @@ export class WebGL2RigEngine {
     const torsoLayer = this._torsoLayer;
     const bakedTorsoTex = torsoLayer ? this._ensureTorsoSuitBake(torsoLayer) : null;
 
+    const destructionOn = Boolean(this.destruction?.enabled);
+    const activeBundle = destructionOn ? this._ensureDamageProgram() : this._leanBundle;
+    this._activeBundle = activeBundle;
+    this.program = activeBundle.program;
+    this.uniforms = activeBundle.uniforms;
+
     const gl = this.gl;
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -4362,39 +4440,46 @@ export class WebGL2RigEngine {
     gl.useProgram(this.program);
     gl.enable(gl.BLEND);
 
-    if (this._staticUniformsDirty) {
-      this._staticUniformsDirty = false;
-      gl.uniform2f(this.uniforms.headPivotPx, this.headPivotPx[0], this.headPivotPx[1]);
-      gl.uniform2f(this.uniforms.tailAxis, this.tailAxis[0], this.tailAxis[1]);
-      gl.uniform1f(this.uniforms.tailSegLen, this.tailSegLen);
+    if (this._staticUniformsDirty || activeBundle.staticDirty) {
+      if (this._staticUniformsDirty) {
+        this._staticUniformsDirty = false;
+        if (this._leanBundle) this._leanBundle.staticDirty = true;
+        if (this._damageBundle) this._damageBundle.staticDirty = true;
+      }
+      activeBundle.staticDirty = false;
+      const su = this.uniforms;
+      gl.uniform2f(su.headPivotPx, this.headPivotPx[0], this.headPivotPx[1]);
+      gl.uniform2f(su.tailAxis, this.tailAxis[0], this.tailAxis[1]);
+      gl.uniform1f(su.tailSegLen, this.tailSegLen);
       gl.uniform4f(
-        this.uniforms.tailBellyBulge,
+        su.tailBellyBulge,
         this.tailBellyBulge[0],
         this.tailBellyBulge[1],
         this.tailBellyBulge[2],
         this.tailBellyBulge[3]
       );
       gl.uniform4f(
-        this.uniforms.torsoZones,
+        su.torsoZones,
         this.torsoZones[0],
         this.torsoZones[1],
         this.torsoZones[2],
         this.torsoZones[3]
       );
-      gl.uniform2f(this.uniforms.blushCenterR, this.blushCfg.rightCenter[0], this.blushCfg.rightCenter[1]);
-      gl.uniform2f(this.uniforms.blushCenterL, this.blushCfg.leftCenter[0], this.blushCfg.leftCenter[1]);
-      gl.uniform2f(this.uniforms.blushRadius, this.blushCfg.radius[0], this.blushCfg.radius[1]);
-      gl.uniform2f(this.uniforms.blushMouthFadeY, this.blushCfg.mouthFadeY[0], this.blushCfg.mouthFadeY[1]);
-      gl.uniform1i(this.uniforms.tex, 0);
-      gl.uniform1i(this.uniforms.maskTex, 1);
-      gl.uniform1i(this.uniforms.rimMaskTex, 2);
-      gl.uniform1i(this.uniforms.damageTex, 3);
-      gl.uniform1i(this.uniforms.internalTex, 4);
-      gl.uniform1i(this.uniforms.useDamage, 0);
-      gl.uniform1i(this.uniforms.hasInternalTex, 0);
-      gl.uniform1f(this.uniforms.cableRootFade, 0.0);
-      gl.uniformMatrix3fv(this.uniforms.invMaskMat, false, this._identityMat);
-      gl.uniform4f(this.uniforms.maskRect, 0, 0, this.canvasWidth, this.canvasHeight);
+      gl.uniform2f(su.blushCenterR, this.blushCfg.rightCenter[0], this.blushCfg.rightCenter[1]);
+      gl.uniform2f(su.blushCenterL, this.blushCfg.leftCenter[0], this.blushCfg.leftCenter[1]);
+      gl.uniform2f(su.blushRadius, this.blushCfg.radius[0], this.blushCfg.radius[1]);
+      gl.uniform2f(su.blushMouthFadeY, this.blushCfg.mouthFadeY[0], this.blushCfg.mouthFadeY[1]);
+      gl.uniform1i(su.tex, 0);
+      gl.uniform1i(su.maskTex, 1);
+      gl.uniform1i(su.rimMaskTex, 2);
+      if (su.damageTex) gl.uniform1i(su.damageTex, 3);
+      if (su.internalTex) gl.uniform1i(su.internalTex, 4);
+      if (su.useDamage) gl.uniform1i(su.useDamage, 0);
+      if (su.hasInternalTex) gl.uniform1i(su.hasInternalTex, 0);
+      if (su.breachUvRect) gl.uniform4f(su.breachUvRect, 0.0, 0.0, 1.0, 1.0);
+      gl.uniform1f(su.cableRootFade, 0.0);
+      gl.uniformMatrix3fv(su.invMaskMat, false, this._identityMat);
+      gl.uniform4f(su.maskRect, 0, 0, this.canvasWidth, this.canvasHeight);
     }
 
     const viewProj = this._computeViewProj(this._lastViewProj);
@@ -4447,7 +4532,6 @@ export class WebGL2RigEngine {
     rState.lastTintB = -1;
     rState.lastIntensity = -1;
     rState.lastOpacity = -1;
-    const destructionOn = Boolean(this.destruction?.enabled);
 
     const danglingList = this.destruction?.getDanglingCables?.();
     const hasDangling = Boolean(danglingList && danglingList.length > 0 && this._danglingStripMesh);
@@ -4631,24 +4715,25 @@ export class WebGL2RigEngine {
         }
       }
 
-      // Bind damage slot TEXTURE3 only when Destruction Mode is active (avoids 20 redundant activeTexture calls/frame when OFF)
-      if (destructionOn) {
-        gl.activeTexture(gl.TEXTURE3);
+      // Bind damage slot TEXTURE3 only when Destruction Mode is active and this layer actually has a damage texture
+      if (destructionOn && u.useDamage) {
         const dmgTex = this.destruction.getLayerDamageTexture(layer.id);
         if (dmgTex) {
+          gl.activeTexture(gl.TEXTURE3);
           gl.bindTexture(gl.TEXTURE_2D, dmgTex);
           if (rState.lastUseDamage !== 1) {
             gl.uniform1i(u.useDamage, 1);
             rState.lastUseDamage = 1;
           }
-          const internalMode = layer.internalTexture
-            ? 1
-            : layer.id === "brow_l" || layer.id === "brow_r" || layer.id === "dorsal_fin" || layer.def?.breachCutout
-            ? 2
-            : 0;
+          const internalMode = layer.internalTexture ? 1 : layer.isCutoutPlate ? 2 : 0;
           if (internalMode === 1) {
             gl.activeTexture(gl.TEXTURE4);
             gl.bindTexture(gl.TEXTURE_2D, layer.internalTexture);
+            if (u.breachUvRect) {
+              const br = this.destruction.getLayerBreachUvRect?.(layer.id);
+              if (br) gl.uniform4f(u.breachUvRect, br[0], br[1], br[2], br[3]);
+              else gl.uniform4f(u.breachUvRect, 0.0, 0.0, 1.0, 1.0);
+            }
           }
           if (rState.lastHasInternal !== internalMode) {
             gl.uniform1i(u.hasInternalTex, internalMode);
@@ -4658,9 +4743,6 @@ export class WebGL2RigEngine {
           gl.uniform1i(u.useDamage, 0);
           rState.lastUseDamage = 0;
         }
-      } else if (rState.lastUseDamage !== 0) {
-        gl.uniform1i(u.useDamage, 0);
-        rState.lastUseDamage = 0;
       }
 
       gl.drawElements(gl.TRIANGLES, layer.mesh.count, gl.UNSIGNED_SHORT, 0);
@@ -4703,7 +4785,7 @@ export class WebGL2RigEngine {
           gl.uniform1f(u.rimIntensity, 0.0);
           rState.lastRimInt = 0.0;
         }
-        if (rState.lastUseDamage !== 0) {
+        if (u.useDamage && rState.lastUseDamage !== 0) {
           gl.uniform1i(u.useDamage, 0);
           rState.lastUseDamage = 0;
         }
@@ -4781,30 +4863,28 @@ export class WebGL2RigEngine {
           gl.uniform1f(u.intensity, 1.0);
           gl.uniform1f(u.opacity, d.opacity);
 
-          gl.activeTexture(gl.TEXTURE3);
-          const dmgTex = this.destruction.getLayerDamageTexture(layer.id);
-          if (dmgTex) {
-            gl.bindTexture(gl.TEXTURE_2D, dmgTex);
-            if (rState.lastUseDamage !== 1) {
-              gl.uniform1i(u.useDamage, 1);
-              rState.lastUseDamage = 1;
+          if (u.useDamage) {
+            const dmgTex = this.destruction.getLayerDamageTexture(layer.id);
+            if (dmgTex) {
+              gl.activeTexture(gl.TEXTURE3);
+              gl.bindTexture(gl.TEXTURE_2D, dmgTex);
+              if (rState.lastUseDamage !== 1) {
+                gl.uniform1i(u.useDamage, 1);
+                rState.lastUseDamage = 1;
+              }
+              const internalMode = layer.internalTexture ? 1 : layer.isCutoutPlate ? 2 : 0;
+              if (internalMode === 1) {
+                gl.activeTexture(gl.TEXTURE4);
+                gl.bindTexture(gl.TEXTURE_2D, layer.internalTexture);
+              }
+              if (rState.lastHasInternal !== internalMode) {
+                gl.uniform1i(u.hasInternalTex, internalMode);
+                rState.lastHasInternal = internalMode;
+              }
+            } else if (rState.lastUseDamage !== 0) {
+              gl.uniform1i(u.useDamage, 0);
+              rState.lastUseDamage = 0;
             }
-            const internalMode = layer.internalTexture
-              ? 1
-              : layer.id === "brow_l" || layer.id === "brow_r" || layer.def?.breachCutout
-              ? 2
-              : 0;
-            if (internalMode === 1) {
-              gl.activeTexture(gl.TEXTURE4);
-              gl.bindTexture(gl.TEXTURE_2D, layer.internalTexture);
-            }
-            if (rState.lastHasInternal !== internalMode) {
-              gl.uniform1i(u.hasInternalTex, internalMode);
-              rState.lastHasInternal = internalMode;
-            }
-          } else if (rState.lastUseDamage !== 0) {
-            gl.uniform1i(u.useDamage, 0);
-            rState.lastUseDamage = 0;
           }
           gl.drawElements(gl.TRIANGLES, layer.mesh.count, gl.UNSIGNED_SHORT, 0);
         }

@@ -451,6 +451,7 @@ body.destruct-arming .hud-toggle .hud-trace {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  contain: layout style paint;
   visibility: visible;
   transition: transform 0.2s ease, opacity 0.2s ease, visibility 0s linear 0s;
 }
@@ -1565,11 +1566,15 @@ body.destruction-mode:not(.destruction-hand-mode):not(.move-unlocked):not(.retre
   background: var(--bg-panel);
   border: 1px solid var(--border-panel);
   box-shadow: var(--shadow-pill);
+  contain: layout style paint;
   touch-action: none;
 }
 
 .destruction-bar.custom-pos {
+  left: 0;
+  top: 0;
   right: auto;
+  will-change: transform;
   box-shadow: var(--shadow-panel);
 }
 
@@ -1752,7 +1757,7 @@ body.destruction-mode .destruction-bar {
   transition: transform 0.16s ease;
 }
 
-/* Horizontal variant (top/bottom edge drag) — exact 44px thickness matching vertical mode */
+/* Horizontal variant (top/bottom edge drag) & short-window docked fallback — exact 44px thickness */
 .destruction-bar.horizontal {
   width: auto;
   height: 44px;
@@ -1789,7 +1794,6 @@ body.destruction-mode .destruction-bar {
   transform: rotate(-90deg);
 }
 
-/* Short-window automatic horizontal fallback when docked */
 @media (max-height: 460px) {
   .destruction-bar:not(.custom-pos) {
     top: 14px;
@@ -1801,33 +1805,12 @@ body.destruction-mode .destruction-bar {
     flex-direction: row;
   }
 
-  .destruction-bar:not(.custom-pos) .dbar-grip {
-    width: 16px;
-    height: 30px;
-  }
-
-  .destruction-bar:not(.custom-pos) .dbar-grip svg {
-    transform: rotate(90deg);
-  }
-
-  .destruction-bar:not(.custom-pos) .dtool-group {
-    flex-direction: row;
-  }
-
-  .destruction-bar:not(.custom-pos) .dbar-sep {
-    width: 1px;
-    height: 18px;
-    margin: 0 1px;
-  }
-
-  .destruction-bar:not(.custom-pos) .dbar-collapse {
-    width: 22px;
-    height: 30px;
-  }
-
-  .destruction-bar:not(.custom-pos) .dbar-collapse svg {
-    transform: rotate(-90deg);
-  }
+  .destruction-bar:not(.custom-pos) .dbar-grip { width: 16px; height: 30px; }
+  .destruction-bar:not(.custom-pos) .dbar-grip svg { transform: rotate(90deg); }
+  .destruction-bar:not(.custom-pos) .dtool-group { flex-direction: row; }
+  .destruction-bar:not(.custom-pos) .dbar-sep { width: 1px; height: 18px; margin: 0 1px; }
+  .destruction-bar:not(.custom-pos) .dbar-collapse { width: 22px; height: 30px; }
+  .destruction-bar:not(.custom-pos) .dbar-collapse svg { transform: rotate(-90deg); }
 }
 
 /* Collapsed rail state (shows grip + active tool + expand chevron) */
@@ -2042,7 +2025,9 @@ body.destruction-mode .destruction-bar {
   width: 100%;
   border-radius: 999px;
   background: var(--accent-destruct);
-  transition: width 0.2s ease;
+  transform-origin: left center;
+  transform: scaleX(1);
+  transition: transform 0.2s ease;
 }
 
 .repair-action-btn {
@@ -2196,6 +2181,7 @@ body.retreat-peek .bubble-stack {
   font-size: 13px;
   font-weight: 500;
   line-height: 1.25;
+  contain: layout style paint;
   cursor: pointer;
   opacity: 0;
   visibility: hidden;

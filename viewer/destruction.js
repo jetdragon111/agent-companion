@@ -131,8 +131,9 @@ function wrapAngle(a) {
 }
 
 function hash2(x, y, seed) {
-  const n = Math.sin(x * 127.1 + y * 311.7 + seed * 74.7) * 43758.5453123;
-  return n - Math.floor(n);
+  let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul((seed * 1000) | 0, 2147483647)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) * 2.3283064365386963e-10;
 }
 
 function valueNoise2D(x, y, seed) {
@@ -273,12 +274,14 @@ export class DestructionController {
     this._surfaces = new Map();
     this._breachSites = [];
     this._stampSeq = 1;
+    this._deterministicSeeded = false;
     this._dragLast = null;
+    this._dragSnapshotTimer = 0;
+    this._dragSnapshotDirty = false;
     this._toolSfxCooldowns = new Map();
     this._bubbleCooldown = 0;
     this._hitstopTimer = 0;
     this._hitstopCooldown = 0;
-    this._projectArmPoint = projectPointToArmSleeve;
 
     // Shared arm sleeve damage history for pose-swap sync (`normal` <-> `guard_high` <-> `guard_middle` <-> `guard_low`)
     this._armStamps = { left: [], right: [] };
@@ -368,14 +371,107 @@ export class DestructionController {
     this._onDebrisSfx = (sfxKey, meta) => {
       if (this._canPlayToolSfx(sfxKey, 0.16)) this.onSfx(sfxKey, meta);
     };
+    this._onDebrisExpired = (partId, renderPartIds) => {
+      if (!this.engine || typeof this.engine.releaseLayerInternal !== "function") return;
+      if (Array.isArray(renderPartIds) && renderPartIds.length > 0) {
+        for (let i = 0; i < renderPartIds.length; i++) {
+          this.engine.releaseLayerInternal(renderPartIds[i]);
+        }
+      } else if (partId) {
+        this.engine.releaseLayerInternal(partId);
+      }
+    };
     this._tmpOilAnchor = { layerId: "", lx: 0, ly: 0 };
     this._guardSolveOut = { rot: 0, tx: 0, ty: 0 };
+    this._breachUvOut = [0.0, 0.0, 1.0, 1.0];
     this._bfsVisBuf = null;
     this._bfsIntBuf = null;
     this._bfsSeenBuf = null;
     this._bfsQueueBuf = null;
+    this._bfsCompStart = null;
+    this._bfsCompLen = null;
+    this._bfsCompSumX = null;
+    this._bfsCompSumY = null;
+    this._bfsCompSolid = null;
 
     this._initCharacterConfig();
+  }
+
+  setDeterministicSeed(seed) {
+    const s = Number(seed);
+    if (Number.isFinite(s)) {
+      this._deterministicSeeded = true;
+      this._stampSeq = Math.max(1, Math.floor(Math.abs(s)));
+      if (this.status) this.status._randSeq = this._stampSeq;
+    } else {
+      this._deterministicSeeded = false;
+    }
+  }
+
+  isDeterministicSeeded() {
+    return this._deterministicSeeded;
+  }
+
+  hasLayer(partId) {
+    return Boolean(partId && this.engine?.layerMap?.has(partId));
+  }
+
+  tryPlayToolSfx(sfxKey, cooldownSec = 0, meta = {}) {
+    if (!this._canPlayToolSfx(sfxKey, cooldownSec)) return false;
+    this.onSfx(sfxKey, meta);
+    return true;
+  }
+
+  tryEmitBubble(key, cooldownSec = 4.0) {
+    if (!key || this._bubbleCooldown > 0) return false;
+    this.onBubble(key);
+    this._bubbleCooldown = cooldownSec;
+    return true;
+  }
+
+  notifyStateChange() {
+    this.onStateChange(this.getSnapshot());
+  }
+
+  projectArmPointForPart(partId, lx, ly) {
+    const armKey = partId === "arm_left" ? "left" : partId === "arm_right" ? "right" : null;
+    if (!armKey) return null;
+    const pose = this._armPoses[armKey] || "normal";
+    const bone = this._armBones[armKey]?.[pose] || this._armBones[armKey]?.normal;
+    if (!bone) return null;
+    return projectPointToArmSleeve(bone, lx, ly);
+  }
+
+  stampFireSoot(partId, lx, ly, initial = false) {
+    const surf = this._ensureSurface(partId);
+    if (!surf) return;
+    const r = initial ? 42 : 28;
+    const spec = {
+      breachRadiusPx: 0,
+      scorchRadiusPx: r,
+      scorchStrength: initial ? 0.55 : 0.32,
+      heatRadiusPx: initial ? 34 : 24,
+      heatStrength: initial ? 0.85 : 0.58,
+      heatRing: false,
+      crackRadiusPx: 0,
+      crackRays: 0,
+      seed: ++this._stampSeq,
+    };
+    this._stampSurface(surf, lx, ly, spec);
+  }
+
+  _ensureLayerInternalReady(layerId) {
+    if (!this.engine || typeof this.engine.ensureLayerInternalLoaded !== "function") return;
+    this.engine.ensureLayerInternalLoaded(layerId);
+    const layer = this.engine.layerMap?.get(layerId);
+    if (
+      (layerId === "arm_left" || layerId === "arm_right") &&
+      layer?.activePose &&
+      layer.activePose !== "normal" &&
+      typeof this.engine.ensureArmGuardInternalLoaded === "function"
+    ) {
+      this.engine.ensureArmGuardInternalLoaded(layerId, layer.activePose);
+    }
   }
 
   _createArmPursuitState(side) {
@@ -389,8 +485,6 @@ export class DestructionController {
       rot: 0,
       tx: 0,
       ty: 0,
-      swapOffX: 0,
-      swapOffY: 0,
       swapOffRot: 0,
       poseLockTimer: 0,
     };
@@ -477,8 +571,6 @@ export class DestructionController {
       overheatBoost: 0,
       fuelLevel: 1.0,
       oilLeakActive: false,
-      shortCircuitLevel: 0,
-      shortCircuitStunTimer: 0,
       coreShutdownConvulseTimer: 0,
       shockTimer: 0,
       partStatus: this.status ? this.status.flags : null,
@@ -877,6 +969,11 @@ export class DestructionController {
     this._bfsIntBuf = null;
     this._bfsSeenBuf = null;
     this._bfsQueueBuf = null;
+    this._bfsCompStart = null;
+    this._bfsCompLen = null;
+    this._bfsCompSumX = null;
+    this._bfsCompSumY = null;
+    this._bfsCompSolid = null;
   }
 
   repairAll(withEffects = true) {
@@ -944,6 +1041,26 @@ export class DestructionController {
     return surf.tex;
   }
 
+  /**
+   * Return padded UV AABB `[minU, minV, maxU, maxV]` covering all breached pixels on `layerId`
+   * (or `[2, 2, -1, -1]` when unbreached so VERT_BODY skips all 13 `textureLod` taps).
+   */
+  getLayerBreachUvRect(layerId) {
+    const out = this._breachUvOut;
+    const surf = this._surfaces.get(layerId);
+    if (!surf || surf.breachPx <= 0 || surf.bMinX > surf.bMaxX || surf.bMinY > surf.bMaxY) {
+      out[0] = 2.0; out[1] = 2.0; out[2] = -1.0; out[3] = -1.0;
+      return out;
+    }
+    const padU = 38.0 / Math.max(1.0, surf.texRect[2]);
+    const padV = 38.0 / Math.max(1.0, surf.texRect[3]);
+    out[0] = Math.max(0.0, surf.bMinX / surf.w - padU);
+    out[1] = Math.max(0.0, surf.bMinY / surf.h - padV);
+    out[2] = Math.min(1.0, (surf.bMaxX + 1) / surf.w + padU);
+    out[3] = Math.min(1.0, (surf.bMaxY + 1) / surf.h + padV);
+    return out;
+  }
+
   _ensureSurface(layerId) {
     let surf = this._surfaces.get(layerId);
     if (surf) return surf;
@@ -994,24 +1111,17 @@ export class DestructionController {
       hMinY: h,
       hMaxX: -1,
       hMaxY: -1,
+      bMinX: w,
+      bMinY: h,
+      bMaxX: -1,
+      bMaxY: -1,
+      staticAlphaMask: null,
       breachCount: 0,
       breachPx: 0,
       wearPx: 0,
       crackPx: 0,
     };
     this._surfaces.set(layerId, surf);
-    // Lazy-load this part's internal anatomy texture on first hit so it is ready with 0ms pop-in by breach time
-    if (this.engine && typeof this.engine.ensureLayerInternalLoaded === "function") {
-      this.engine.ensureLayerInternalLoaded(layerId);
-      if (
-        (layerId === "arm_left" || layerId === "arm_right") &&
-        layer.activePose &&
-        layer.activePose !== "normal" &&
-        typeof this.engine.ensureArmGuardInternalLoaded === "function"
-      ) {
-        this.engine.ensureArmGuardInternalLoaded(layerId, layer.activePose);
-      }
-    }
     return surf;
   }
 
@@ -1306,6 +1416,10 @@ export class DestructionController {
     const noiseFreqPx = 2.1 / Math.max(16.0, breachRPx || internalRPx || 32.0);
     const chipAng1 = hash2(seed, 3.7, 9.1) * Math.PI * 2;
     const chipAng2 = chipAng1 + 1.4 + hash2(seed, 8.3, 2.4) * 2.1;
+    const chipCos1 = Math.cos(chipAng1);
+    const chipSin1 = Math.sin(chipAng1);
+    const chipCos2 = Math.cos(chipAng2);
+    const chipSin2 = Math.sin(chipAng2);
 
     for (let py = iy0; py <= iy1; py++) {
       const dyPx = (py - my) * invMaskH;
@@ -1322,10 +1436,15 @@ export class DestructionController {
         const ellipDistPx = Math.hypot(rx, ry);
         const cx = srx + (px + 0.5) * invMaskW;
         const fbm = fbmNoise2D(cx * noiseFreqPx, cy * noiseFreqPx, seed) - 0.5;
-        const ang = Math.atan2(dyPx, dxPx);
-        const chip =
-          Math.max(0, Math.cos(ang - chipAng1) - 0.62) * 0.34 +
-          Math.max(0, Math.cos(ang - chipAng2) - 0.68) * 0.28;
+        let chip = 0;
+        if (distPx > 1e-4) {
+          const invD = 1.0 / distPx;
+          const ux = dxPx * invD;
+          const uy = dyPx * invD;
+          const c1 = ux * chipCos1 + uy * chipSin1 - 0.62;
+          const c2 = ux * chipCos2 + uy * chipSin2 - 0.68;
+          chip = (c1 > 0 ? c1 * 0.34 : 0) + (c2 > 0 ? c2 * 0.28 : 0);
+        }
 
         if (breachRPx > 2.0) {
           const canBreachCell =
@@ -1358,7 +1477,13 @@ export class DestructionController {
           }
         }
         const nextR = data[idx];
-        if (prevR < 115 && nextR >= 115) surf.breachPx++;
+        if (prevR < 115 && nextR >= 115) {
+          surf.breachPx++;
+          if (px < surf.bMinX) surf.bMinX = px;
+          if (py < surf.bMinY) surf.bMinY = py;
+          if (px > surf.bMaxX) surf.bMaxX = px;
+          if (py > surf.bMaxY) surf.bMaxY = py;
+        }
         if (prevR < 175 && nextR >= 175) surf.wearPx++;
 
         if (scorchRPx > 2.0 && distPx < scorchRPx) {
@@ -1396,146 +1521,195 @@ export class DestructionController {
     }
 
     if (breachRPx > 2.0 && !spec.skipIslandPrune) {
-      if (this._pruneFloatingArmorIslands(surf) > 0) {
-        this._markDirtyRect(surf, 0, 0, w - 1, h - 1);
-      }
+      this._pruneFloatingArmorIslands(surf);
     }
   }
 
   /**
+   * Prebake static exterior opacity (bit 0), internal/protected-neck opacity (bit 1) per surface cell
+   * once so `_pruneFloatingArmorIslands` runs with zero per-cell `sampleAlpha` lookups and zero heap allocations.
+   */
+  _ensureStaticAlphaMask(surf, layer) {
+    const extMap = layer?.sampleMap;
+    if (!extMap) return null;
+    const intMap = layer.internalSampleMap || null;
+    const isCutoutPlate =
+      layer.isCutoutPlate ??
+      (layer.id === "brow_l" || layer.id === "brow_r" || layer.id === "dorsal_fin" || Boolean(layer.def?.breachCutout));
+    const isCutoutMode = !layer.internalTexture && Boolean(isCutoutPlate);
+    const sig = (extMap ? 1 : 0) | (intMap ? 2 : 0) | (isCutoutMode ? 4 : 0);
+    if (surf.staticAlphaMask && surf._staticAlphaSig === sig && surf.staticAlphaMask.length === surf.w * surf.h) {
+      return surf.staticAlphaMask;
+    }
+    const { w, h, texRect } = surf;
+    const [rx, ry, rw, rh] = texRect;
+    const invW = rw / Math.max(1, w);
+    const invH = rh / Math.max(1, h);
+    const mask = new Uint8Array(w * h);
+    const isNeckGuardedLayer = surf.layerId === "torso_base" || surf.layerId === "neck_collar";
+    for (let my = 0; my < h; my++) {
+      const ly = ry + (my + 0.5) * invH;
+      const row = my * w;
+      for (let mx = 0; mx < w; mx++) {
+        const lx = rx + (mx + 0.5) * invW;
+        let bits = 0;
+        if (this._sampleMapAlpha(extMap, lx, ly) >= 34) bits |= 1;
+        const intOpaque = !isCutoutMode && intMap ? this._sampleMapAlpha(intMap, lx, ly) >= 28 : false;
+        if (intOpaque || (isNeckGuardedLayer && this._isProtectedNeckSocket(surf.layerId, lx, ly, intMap))) {
+          bits |= 2;
+        }
+        mask[row + mx] = bits;
+      }
+    }
+    surf.staticAlphaMask = mask;
+    surf._staticAlphaSig = sig;
+    return mask;
+  }
+
+  /**
    * Detect & break off small disconnected armor shards left floating in empty transparent space
-   * (e.g. outer shoulder/hip rims or tail/brow pieces severed from the main body) plus tiny
-   * isolated paint specks inside craters, emitting metal shrapnel particles from broken shards.
+   * plus tiny isolated paint specks inside craters using zero-alloc CSR slices into `_bfsQueueBuf`.
    */
   _pruneFloatingArmorIslands(surf) {
     const layer = this.engine?.layerMap?.get(surf.layerId);
-    const extMap = layer?.sampleMap;
-    if (!layer || !extMap || !surf?.data) return 0;
+    if (!layer || !layer.sampleMap || !surf?.data) return 0;
 
     const { data, w, h, texRect } = surf;
     const total = w * h;
     if (total <= 0 || total > 300000) return 0;
 
-    const isCutoutMode =
-      !layer.internalTexture &&
+    const staticMask = this._ensureStaticAlphaMask(surf, layer);
+    if (!staticMask) return 0;
+
+    const isCutoutPlate =
+      layer.isCutoutPlate ??
       (layer.id === "brow_l" || layer.id === "brow_r" || layer.id === "dorsal_fin" || Boolean(layer.def?.breachCutout));
-    const intMap = layer.internalSampleMap || null;
+    const isCutoutMode = !layer.internalTexture && Boolean(isCutoutPlate);
+    const canCutTransparent = Boolean(layer.internalSampleMap) || isCutoutMode;
 
     if (!this._bfsVisBuf || this._bfsVisBuf.length < total) {
       this._bfsVisBuf = new Uint8Array(total);
       this._bfsIntBuf = new Uint8Array(total);
       this._bfsSeenBuf = new Uint8Array(total);
       this._bfsQueueBuf = new Int32Array(total);
+      this._bfsCompStart = new Int32Array(2048);
+      this._bfsCompLen = new Int32Array(2048);
+      this._bfsCompSumX = new Float64Array(2048);
+      this._bfsCompSumY = new Float64Array(2048);
+      this._bfsCompSolid = new Uint8Array(2048);
     }
     const visBuf = this._bfsVisBuf;
-    const intBuf = this._bfsIntBuf;
     const seenBuf = this._bfsSeenBuf;
     const queue = this._bfsQueueBuf;
+    const compStart = this._bfsCompStart;
+    const compLen = this._bfsCompLen;
+    const compSumX = this._bfsCompSumX;
+    const compSumY = this._bfsCompSumY;
+    const compSolid = this._bfsCompSolid;
+    const maxComps = compStart.length;
 
     const [rx, ry, rw, rh] = texRect;
     const invW = rw / Math.max(1, w);
     const invH = rh / Math.max(1, h);
 
-    const sampleAlpha = (sm, lx, ly) => {
-      if (!sm) return 0;
-      const sx = Math.round((lx - (sm.offsetX || 0)) / sm.scale);
-      const sy = Math.round((ly - (sm.offsetY || 0)) / sm.scale);
-      if (sx < 0 || sx >= sm.width || sy < 0 || sy >= sm.height) return 0;
-      return sm.channels === 1 ? sm.data[sy * sm.width + sx] : sm.data[(sy * sm.width + sx) * 2];
-    };
-
-    const canCutTransparent = Boolean(intMap) || isCutoutMode;
     let prunedCount = 0;
-
-    const isNeckGuardedLayer = surf.layerId === "torso_base" || surf.layerId === "neck_collar";
+    let pMinX = w, pMinY = h, pMaxX = -1, pMaxY = -1;
 
     // Pass 1: Disconnected visible shards floating in transparent void (where internal texture is empty)
     if (canCutTransparent) {
-      for (let my = 0; my < h; my++) {
-        const ly = ry + (my + 0.5) * invH;
-        const row = my * w;
-        for (let mx = 0; mx < w; mx++) {
-          const lx = rx + (mx + 0.5) * invW;
-          const idx = row + mx;
-          const extOpaque = sampleAlpha(extMap, lx, ly) >= 34;
-          const intOpaque = !isCutoutMode && intMap ? sampleAlpha(intMap, lx, ly) >= 28 : false;
-          const protectedNeck = isNeckGuardedLayer && this._isProtectedNeckSocket(surf.layerId, lx, ly, intMap);
-          intBuf[idx] = intOpaque || protectedNeck ? 1 : 0;
-          visBuf[idx] = extOpaque && (data[idx * 4] < 120 || intOpaque || protectedNeck) ? 1 : 0;
-        }
+      for (let i = 0; i < total; i++) {
+        const m = staticMask[i];
+        visBuf[i] = (m & 1) !== 0 && (data[i * 4] < 120 || (m & 2) !== 0) ? 1 : 0;
       }
 
       seenBuf.fill(0, 0, total);
-      const comps = [];
+      let compCount = 0;
+      let qCursor = 0;
       let largestSize = 0;
       let largestIdx = -1;
 
       for (let i = 0; i < total; i++) {
         if (!visBuf[i] || seenBuf[i]) continue;
-        let head = 0;
-        let tail = 0;
+        const start = qCursor;
+        let head = start;
+        let tail = start;
         queue[tail++] = i;
         seenBuf[i] = 1;
-        const cells = [];
         let sumX = 0;
         let sumY = 0;
-        let hasSolidInternal = false;
+        let hasSolidInternal = 0;
 
         while (head < tail) {
           const cur = queue[head++];
-          cells.push(cur);
           const cx = cur % w;
           const cy = (cur / w) | 0;
           sumX += cx;
           sumY += cy;
-          if (intBuf[cur]) hasSolidInternal = true;
+          if ((staticMask[cur] & 2) !== 0) hasSolidInternal = 1;
 
           if (cx > 0 && visBuf[cur - 1] && !seenBuf[cur - 1]) { seenBuf[cur - 1] = 1; queue[tail++] = cur - 1; }
           if (cx + 1 < w && visBuf[cur + 1] && !seenBuf[cur + 1]) { seenBuf[cur + 1] = 1; queue[tail++] = cur + 1; }
           if (cy > 0 && visBuf[cur - w] && !seenBuf[cur - w]) { seenBuf[cur - w] = 1; queue[tail++] = cur - w; }
           if (cy + 1 < h && visBuf[cur + w] && !seenBuf[cur + w]) { seenBuf[cur + w] = 1; queue[tail++] = cur + w; }
         }
-
-        const cIdx = comps.length;
-        comps.push({ cells, sumX, sumY, hasSolidInternal });
-        if (cells.length > largestSize) {
-          largestSize = cells.length;
-          largestIdx = cIdx;
+        qCursor = tail;
+        const len = tail - start;
+        if (compCount < maxComps) {
+          compStart[compCount] = start;
+          compLen[compCount] = len;
+          compSumX[compCount] = sumX;
+          compSumY[compCount] = sumY;
+          compSolid[compCount] = hasSolidInternal;
+          if (len > largestSize) {
+            largestSize = len;
+            largestIdx = compCount;
+          }
+          compCount++;
         }
       }
 
-      if (comps.length > 1) {
-        // Keep dorsal_fin shard pruning conservative so a laser/chip notch never deletes half the small fin
+      if (compCount > 1) {
         const maxShardCells =
           isCutoutMode && layer.id === "dorsal_fin"
             ? Math.min(48, Math.round(largestSize * 0.14))
             : Math.max(260, Math.round(largestSize * 0.16));
         const vfx = this.engine?.vfx;
-        for (let ci = 0; ci < comps.length; ci++) {
+        for (let ci = 0; ci < compCount; ci++) {
           if (ci === largestIdx) continue;
-          const comp = comps[ci];
-          if (comp.cells.length > maxShardCells || comp.hasSolidInternal) continue;
+          const len = compLen[ci];
+          if (len > maxShardCells || compSolid[ci]) continue;
           prunedCount++;
+          const start = compStart[ci];
+          const end = start + len;
 
-          // Fill shard + 2-cell halo (strictly where internal is transparent) so linear-filter bevel rings vanish 100%
-          for (let k = 0; k < comp.cells.length; k++) {
-            const cur = comp.cells[k];
+          for (let k = start; k < end; k++) {
+            const cur = queue[k];
             const cx = cur % w;
             const cy = (cur / w) | 0;
             const y0 = Math.max(0, cy - 2);
             const y1 = Math.min(h - 1, cy + 2);
             const x0 = Math.max(0, cx - 2);
             const x1 = Math.min(w - 1, cx + 2);
+            if (x0 < pMinX) pMinX = x0;
+            if (y0 < pMinY) pMinY = y0;
+            if (x1 > pMaxX) pMaxX = x1;
+            if (y1 > pMaxY) pMaxY = y1;
             for (let ny = y0; ny <= y1; ny++) {
               const nrow = ny * w;
               for (let nx = x0; nx <= x1; nx++) {
                 const nIdx = nrow + nx;
-                if (intBuf[nIdx]) continue;
+                if ((staticMask[nIdx] & 2) !== 0) continue;
                 const dIdx = nIdx * 4;
                 const prevR = data[dIdx];
                 if (prevR < EXT_BREACH_CAP_BYTE) {
                   data[dIdx] = EXT_BREACH_CAP_BYTE;
-                  if (prevR < 115) surf.breachPx++;
+                  if (prevR < 115) {
+                    surf.breachPx++;
+                    if (nx < surf.bMinX) surf.bMinX = nx;
+                    if (ny < surf.bMinY) surf.bMinY = ny;
+                    if (nx > surf.bMaxX) surf.bMaxX = nx;
+                    if (ny > surf.bMaxY) surf.bMaxY = ny;
+                  }
                 }
                 if (nx === cx && ny === cy) {
                   data[dIdx + 1] = 0;
@@ -1546,9 +1720,9 @@ export class DestructionController {
             }
           }
 
-          if (vfx && comp.cells.length >= 6 && typeof vfx.spawnDamageImpact === "function") {
-            const lx = rx + (comp.sumX / comp.cells.length + 0.5) * invW;
-            const ly = ry + (comp.sumY / comp.cells.length + 0.5) * invH;
+          if (vfx && len >= 6 && typeof vfx.spawnDamageImpact === "function") {
+            const lx = rx + (compSumX[ci] / len + 0.5) * invW;
+            const ly = ry + (compSumY[ci] / len + 0.5) * invH;
             const wp = this.engine.transformLayerPoint(surf.layerId, lx, ly);
             vfx.spawnDamageImpact(wp.x, wp.y, {
               tool: "hammer",
@@ -1563,29 +1737,23 @@ export class DestructionController {
     }
 
     // Pass 2: Prune tiny isolated unbreached exterior paint specks (< 85 mask cells) stranded inside craters
-    for (let my = 0; my < h; my++) {
-      const ly = ry + (my + 0.5) * invH;
-      const row = my * w;
-      for (let mx = 0; mx < w; mx++) {
-        const lx = rx + (mx + 0.5) * invW;
-        const idx = row + mx;
-        visBuf[idx] = sampleAlpha(extMap, lx, ly) >= 34 && data[idx * 4] < 115 ? 1 : 0;
-      }
+    for (let i = 0; i < total; i++) {
+      visBuf[i] = (staticMask[i] & 1) !== 0 && data[i * 4] < 115 ? 1 : 0;
     }
     seenBuf.fill(0, 0, total);
-    const extComps = [];
+    let extCount = 0;
+    let extCursor = 0;
     let extLargest = 0;
     let extLargestIdx = -1;
     for (let i = 0; i < total; i++) {
       if (!visBuf[i] || seenBuf[i]) continue;
-      let head = 0;
-      let tail = 0;
+      const start = extCursor;
+      let head = start;
+      let tail = start;
       queue[tail++] = i;
       seenBuf[i] = 1;
-      const cells = [];
       while (head < tail) {
         const cur = queue[head++];
-        cells.push(cur);
         const cx = cur % w;
         const cy = (cur / w) | 0;
         if (cx > 0 && visBuf[cur - 1] && !seenBuf[cur - 1]) { seenBuf[cur - 1] = 1; queue[tail++] = cur - 1; }
@@ -1593,30 +1761,53 @@ export class DestructionController {
         if (cy > 0 && visBuf[cur - w] && !seenBuf[cur - w]) { seenBuf[cur - w] = 1; queue[tail++] = cur - w; }
         if (cy + 1 < h && visBuf[cur + w] && !seenBuf[cur + w]) { seenBuf[cur + w] = 1; queue[tail++] = cur + w; }
       }
-      const cIdx = extComps.length;
-      extComps.push(cells);
-      if (cells.length > extLargest) {
-        extLargest = cells.length;
-        extLargestIdx = cIdx;
+      extCursor = tail;
+      const len = tail - start;
+      if (extCount < maxComps) {
+        compStart[extCount] = start;
+        compLen[extCount] = len;
+        if (len > extLargest) {
+          extLargest = len;
+          extLargestIdx = extCount;
+        }
+        extCount++;
       }
     }
-    if (extComps.length > 1) {
-      for (let ci = 0; ci < extComps.length; ci++) {
+    if (extCount > 1) {
+      for (let ci = 0; ci < extCount; ci++) {
         if (ci === extLargestIdx) continue;
-        const cells = extComps[ci];
-        if (cells.length >= 85) continue;
+        const len = compLen[ci];
+        if (len >= 85) continue;
         prunedCount++;
-        for (let k = 0; k < cells.length; k++) {
-          const dIdx = cells[k] * 4;
+        const start = compStart[ci];
+        const end = start + len;
+        for (let k = start; k < end; k++) {
+          const cur = queue[k];
+          const cx = cur % w;
+          const cy = (cur / w) | 0;
+          if (cx < pMinX) pMinX = cx;
+          if (cy < pMinY) pMinY = cy;
+          if (cx > pMaxX) pMaxX = cx;
+          if (cy > pMaxY) pMaxY = cy;
+          const dIdx = cur * 4;
           const prevR = data[dIdx];
           if (prevR < EXT_BREACH_CAP_BYTE) {
             data[dIdx] = EXT_BREACH_CAP_BYTE;
-            if (prevR < 115) surf.breachPx++;
+            if (prevR < 115) {
+              surf.breachPx++;
+              if (cx < surf.bMinX) surf.bMinX = cx;
+              if (cy < surf.bMinY) surf.bMinY = cy;
+              if (cx > surf.bMaxX) surf.bMaxX = cx;
+              if (cy > surf.bMaxY) surf.bMaxY = cy;
+            }
           }
         }
       }
     }
 
+    if (prunedCount > 0 && pMinX <= pMaxX) {
+      this._markDirtyRect(surf, pMinX, pMinY, pMaxX, pMaxY);
+    }
     return prunedCount;
   }
 
@@ -1664,6 +1855,7 @@ export class DestructionController {
     if (layer?.texRect) {
       surf.texRect = [layer.texRect[0], layer.texRect[1], layer.texRect[2], layer.texRect[3]];
     }
+    surf.staticAlphaMask = null;
     surf.data.fill(0);
     if (surf.wear) surf.wear.fill(0);
     surf.hasHeat = false;
@@ -1672,6 +1864,10 @@ export class DestructionController {
     surf.hMinY = surf.h;
     surf.hMaxX = -1;
     surf.hMaxY = -1;
+    surf.bMinX = surf.w;
+    surf.bMinY = surf.h;
+    surf.bMaxX = -1;
+    surf.bMaxY = -1;
     surf.breachPx = 0;
     surf.wearPx = 0;
     surf.crackPx = 0;
@@ -1721,7 +1917,7 @@ export class DestructionController {
     });
   }
 
-  _resolveTargetLayer(hit) {
+  resolveTargetLayer(hit) {
     if (!hit) return null;
     if (DESTRUCTIBLE_LAYERS.has(hit.layerId)) {
       return {
@@ -1759,7 +1955,7 @@ export class DestructionController {
     return null;
   }
 
-  _zoneKeyFor(layerId, zone) {
+  getZoneKeyFor(layerId, zone) {
     if (
       layerId === "head_base" ||
       layerId === "brow_l" ||
@@ -2011,7 +2207,6 @@ export class DestructionController {
     const newlyBroken = !wasBroken && comp.broken;
     const newlyBlind = !wasBlind && this.faults.blind;
     if (newlyBroken) {
-      this.faults.shortCircuitLevel = clamp(this.faults.shortCircuitLevel + 0.22, 0, 1);
       const rect = this._componentRects[compKey];
       const ex = rect ? (rect[0] + rect[2]) * 0.5 : headLx;
       const ey = rect ? (rect[1] + rect[3]) * 0.5 : headLy;
@@ -2047,7 +2242,7 @@ export class DestructionController {
     if (!toolDef) return null;
     const dmgType = getDamageType(toolDef.damageType);
 
-    const target = this._resolveTargetLayer(hit);
+    const target = this.resolveTargetLayer(hit);
     if (!target || this.debris.isSevered(target.layerId)) return null;
 
     // Entering active combat immediately switches guard from calm rest to crisp combat alertness.
@@ -2088,7 +2283,7 @@ export class DestructionController {
 
     const prevBreach = this._sampleBreachAt(target.layerId, target.lx, target.ly);
     const isInternalHit = prevBreach >= EXT_BREACH_CAP * 0.72;
-    const zoneKey = this._zoneKeyFor(target.layerId, target.zone);
+    const zoneKey = this.getZoneKeyFor(target.layerId, target.zone);
     const isDragStep = Boolean(opts.isDragStep);
 
     // Strictly localized exterior armor fatigue: hitting left chest NEVER weakens right chest!
@@ -2108,53 +2303,18 @@ export class DestructionController {
       localWear >= 0.995;
     const didBreach = shouldBreach && !isInternalHit;
 
+    // Gate internal anatomy texture preload on meaningful wear/breach so light grazes consume 0 MB VRAM
+    if (localWear >= 0.28 || shouldBreach || isInternalHit || surf.breachPx > 0 || toolDef.isOrdnance) {
+      this._ensureLayerInternalReady(target.layerId);
+    }
+
     const baseStamp =
       typeof toolDef.buildStamp === "function"
         ? toolDef.buildStamp({ shouldBreach, isInternalHit, guarded, isDragStep, localWear })
         : { ...toolDef.stamp };
-    // Escalate visible armor breach/cracks as structural integrity nears failure so visual wear matches durability!
     const partInt = this._severIntegrity[target.layerId];
     const wearBoost = partInt !== undefined && partInt < 0.45 ? 1.28 : 1.0;
-    let breachRadiusPx = (baseStamp.breachRadiusPx || 0) * wearBoost;
-    let crackRadiusPx = (baseStamp.crackRadiusPx || 0) * (wearBoost > 1 ? 1.22 : 1.0);
-    let scorchRadiusPx = (baseStamp.scorchRadiusPx || 0) * (wearBoost > 1 ? 1.18 : 1.0);
-
-    // Thin solid cutout plate (`dorsal_fin`, ~80x181px): carve crisp metallic notches instead of
-    // giant craters and cap eroded transparent area (~28%) so the severed fin stays clearly visible
-    // as tumbling debris rather than dissolving into invisible pixels before breaking off.
-    if (target.layerId === "dorsal_fin") {
-      const finMaxBreachPx = 110; // ~28% of opaque dorsal_fin mask area
-      if (surf.breachPx >= finMaxBreachPx) {
-        breachRadiusPx = 0;
-      } else if (breachRadiusPx > 0) {
-        const finMaxR =
-          toolDef.damageType === "shear"
-            ? 11
-            : toolDef.damageType === "explosive"
-            ? 20
-            : toolDef.damageType === "pierce"
-            ? 15
-            : 17;
-        const finScale =
-          toolDef.damageType === "shear"
-            ? 0.48
-            : toolDef.damageType === "explosive"
-            ? 0.14
-            : 0.30;
-        breachRadiusPx = Math.min(finMaxR, (baseStamp.breachRadiusPx || 0) * finScale);
-      }
-      crackRadiusPx = Math.min(crackRadiusPx, 72);
-      scorchRadiusPx = Math.min(scorchRadiusPx, 68);
-    }
-
-    const spec = {
-      ...baseStamp,
-      breachRadiusPx,
-      breachStrength: breachRadiusPx > 0 ? baseStamp.breachStrength : 0,
-      crackRadiusPx,
-      scorchRadiusPx,
-      seed: ++this._stampSeq,
-    };
+    const spec = this._constrainStampForLayer(target.layerId, surf, toolDef, baseStamp, wearBoost);
 
     if (!opts.skipPrimaryStamp) {
       this._stampSurface(surf, target.lx, target.ly, spec);
@@ -2501,11 +2661,6 @@ export class DestructionController {
           statusPartId === "tail_back"));
     if (isElectronicHit && !this.faults.coreOffline) {
       const scPower = toolDef.shortCircuitPower ?? dmgType.shortCircuitWeight;
-      const scAdd =
-        toolDef.damageType === "shock"
-          ? isInternalHit ? 0.34 : 0.22
-          : scPower * 0.20;
-      this.faults.shortCircuitLevel = clamp(this.faults.shortCircuitLevel + scAdd, 0, 1);
       if (toolDef.damageType === "shock") {
         this.faults.shockTimer = Math.max(this.faults.shockTimer, isDragStep ? 0.28 : 0.48);
         if (statusPartId === "head_base" || statusPartId === "brow_l" || statusPartId === "brow_r") {
@@ -2711,7 +2866,26 @@ export class DestructionController {
       }
     }
 
-    this.onStateChange(this.getSnapshot());
+    const discreteChange =
+      !isDragStep ||
+      didBreach ||
+      newlyDisabledArm ||
+      newlyBrokenOptic ||
+      newlyBlind ||
+      newlyCoreOffline ||
+      newlyOilLeak ||
+      newlyOilRupture ||
+      newlyIgnitedFire ||
+      newlySeveredPart ||
+      triggeredShortCircuit ||
+      this.faults.totalHits === 1;
+    if (discreteChange || this._dragSnapshotTimer <= 0) {
+      this._dragSnapshotTimer = 0.12;
+      this._dragSnapshotDirty = false;
+      this.onStateChange(this.getSnapshot());
+    } else {
+      this._dragSnapshotDirty = true;
+    }
     return {
       guarded,
       guardSide,
@@ -2950,7 +3124,48 @@ export class DestructionController {
     return partId;
   }
 
-  _detonateStickyBomb(item, rig = null) {
+  _constrainStampForLayer(layerId, surf, toolDef, baseStamp, wearBoost = 1.0, extraOpts = null) {
+    let breachRadiusPx = (baseStamp.breachRadiusPx || 0) * wearBoost;
+    let crackRadiusPx = (baseStamp.crackRadiusPx || 0) * (wearBoost > 1 ? 1.22 : 1.0);
+    let scorchRadiusPx = (baseStamp.scorchRadiusPx || 0) * (wearBoost > 1 ? 1.18 : 1.0);
+
+    if (layerId === "dorsal_fin") {
+      const finMaxBreachPx = 110;
+      if (surf.breachPx >= finMaxBreachPx) {
+        breachRadiusPx = 0;
+      } else if (breachRadiusPx > 0) {
+        const finMaxR =
+          toolDef.damageType === "shear"
+            ? 11
+            : toolDef.damageType === "explosive"
+            ? 20
+            : toolDef.damageType === "pierce"
+            ? 15
+            : 17;
+        const finScale =
+          toolDef.damageType === "shear"
+            ? 0.48
+            : toolDef.damageType === "explosive"
+            ? 0.14
+            : 0.30;
+        breachRadiusPx = Math.min(finMaxR, (baseStamp.breachRadiusPx || 0) * finScale);
+      }
+      crackRadiusPx = Math.min(crackRadiusPx, 72);
+      scorchRadiusPx = Math.min(scorchRadiusPx, 68);
+    }
+
+    return {
+      ...baseStamp,
+      breachRadiusPx,
+      breachStrength: breachRadiusPx > 0 ? baseStamp.breachStrength : 0,
+      crackRadiusPx,
+      scorchRadiusPx,
+      seed: ++this._stampSeq,
+      ...(extraOpts || {}),
+    };
+  }
+
+  detonateStickyBomb(item, rig = null) {
     if (!item || !this.enabled) return null;
     const vfx = this.engine?.vfx;
     if (vfx && typeof vfx.spawnExplosion === "function") {
@@ -3053,7 +3268,7 @@ export class DestructionController {
     const toolDef = getDestructionTool(toolId);
     if (!toolDef || (toolDef.mode !== "drag" && toolDef.mode !== "hybrid")) return null;
 
-    const target = this._resolveTargetLayer(hit);
+    const target = this.resolveTargetLayer(hit);
     if (!target || this.debris?.isSevered(target.layerId)) {
       this._dragLast = null;
       return null;
@@ -3087,6 +3302,9 @@ export class DestructionController {
             stepWear = this._addArmorWear(surf, sx, sy, armorRadPx, stepWearDelta);
           }
           const stepShouldBreach = alreadyBreached || stepWear >= 0.995;
+          if (stepWear >= 0.28 || stepShouldBreach || alreadyBreached) {
+            this._ensureLayerInternalReady(target.layerId);
+          }
           const rawSpec =
             typeof toolDef.buildStamp === "function"
               ? toolDef.buildStamp({
@@ -3097,36 +3315,18 @@ export class DestructionController {
                   localWear: stepWear,
                 })
               : toolDef.stamp;
-          let stepBreachR = rawSpec.breachRadiusPx || 0;
-          let stepCrackR = rawSpec.crackRadiusPx || 0;
-          let stepScorchR = rawSpec.scorchRadiusPx || 0;
-          if (target.layerId === "dorsal_fin") {
-            if (surf.breachPx >= 110) {
-              stepBreachR = 0;
-            } else if (stepBreachR > 0) {
-              const finMaxR = toolDef.damageType === "shear" ? 11 : 17;
-              const finScale = toolDef.damageType === "shear" ? 0.48 : 0.30;
-              stepBreachR = Math.min(finMaxR, stepBreachR * finScale);
-            }
-            stepCrackR = Math.min(stepCrackR, 72);
-            stepScorchR = Math.min(stepScorchR, 68);
-          }
-          const stepSpec = {
-            ...rawSpec,
-            breachRadiusPx: stepBreachR,
-            breachStrength: stepBreachR > 0 ? rawSpec.breachStrength : 0,
-            crackRadiusPx: stepCrackR,
-            scorchRadiusPx: stepScorchR,
-            seed: ++this._stampSeq,
+          const stepSpec = this._constrainStampForLayer(target.layerId, surf, toolDef, rawSpec, 1.0, {
             skipIslandPrune: true,
-          };
-          if (stepBreachR > 2.0) anyBreach = true;
+          });
+          if (stepSpec.breachRadiusPx > 2.0) anyBreach = true;
           this._stampSurface(surf, sx, sy, stepSpec);
-          if (i === steps) this._recordArmSleeveStamp(target.layerId, sx, sy, stepSpec, stepWearDelta, armorRadPx);
+          if (i % 2 === 0 || i === steps) {
+            this._recordArmSleeveStamp(target.layerId, sx, sy, stepSpec, stepWearDelta, armorRadPx);
+          }
         }
         // Run island pruning ONCE after the entire drag interpolation burst instead of per step (up to 10x faster)
-        if (anyBreach && this._pruneFloatingArmorIslands(surf) > 0) {
-          this._markDirtyRect(surf, 0, 0, surf.w - 1, surf.h - 1);
+        if (anyBreach) {
+          this._pruneFloatingArmorIslands(surf);
         }
         skipPrimaryStamp = true;
       }
@@ -3149,6 +3349,10 @@ export class DestructionController {
 
   endDragTool() {
     this._dragLast = null;
+    if (this._dragSnapshotDirty) {
+      this._dragSnapshotDirty = false;
+      this.onStateChange(this.getSnapshot());
+    }
   }
 
   _stepArmPursuit(side, safeDt, wantGuard, goalX, goalY, speedScale, riseScale, W, H) {
@@ -3219,8 +3423,6 @@ export class DestructionController {
         const sdy = prevShield[1] - nextShield[1];
         const sideSign = side === "left" ? 1 : -1;
         // Purely rotational shoulder-locked arrival offset (0px shoulder translation/slip during pose swap!)
-        p.swapOffX = 0;
-        p.swapOffY = 0;
         p.swapOffRot = clamp((-sdy / 460) * 0.06 * sideSign, -0.06, 0.06);
       }
       this.engine.setLayerPose(layerId, desiredPose);
@@ -3232,11 +3434,7 @@ export class DestructionController {
 
     // Decay pose-swap arrival offset smoothly (~110ms crisp settle, zero alpha ghosting)
     const swapDecay = Math.exp(-16.5 * safeDt);
-    p.swapOffX *= swapDecay;
-    p.swapOffY *= swapDecay;
     p.swapOffRot *= swapDecay;
-    if (Math.abs(p.swapOffX) < 0.05) p.swapOffX = 0;
-    if (Math.abs(p.swapOffY) < 0.05) p.swapOffY = 0;
     if (Math.abs(p.swapOffRot) < 0.0005) p.swapOffRot = 0;
 
     // Solve clean collarbone-anchored rigid guard rotation + inward shoulder protraction
@@ -3258,8 +3456,8 @@ export class DestructionController {
     p.ty += (targetTy - p.ty) * kSteer;
 
     const finalRot = p.rot + p.swapOffRot;
-    const finalTx = p.tx + p.swapOffX;
-    const finalTy = p.ty + p.swapOffY;
+    const finalTx = p.tx;
+    const finalTy = p.ty;
 
     const guardName =
       this._armPoses[side] === "guard_high"
@@ -3500,6 +3698,7 @@ export class DestructionController {
 
     if (this._hitstopTimer > 0) this._hitstopTimer = Math.max(0, this._hitstopTimer - safeDt);
     if (this._hitstopCooldown > 0) this._hitstopCooldown = Math.max(0, this._hitstopCooldown - safeDt);
+    if (this._dragSnapshotTimer > 0) this._dragSnapshotTimer = Math.max(0, this._dragSnapshotTimer - safeDt);
     if (this._bubbleCooldown > 0) this._bubbleCooldown = Math.max(0, this._bubbleCooldown - safeDt);
     if (this.faults.opticGlitchTimer > 0) this.faults.opticGlitchTimer = Math.max(0, this.faults.opticGlitchTimer - safeDt);
     if (this.faults.shockTimer > 0) this.faults.shockTimer = Math.max(0, this.faults.shockTimer - safeDt);
@@ -3515,7 +3714,7 @@ export class DestructionController {
     }
 
     // Step 2D severed limb debris (with floor bounce/rest), ballistic ordnance & 3-segment FK dangling cables
-    this.debris.update(safeDt, this.engine, this._onDebrisSfx);
+    this.debris.update(safeDt, this.engine, this._onDebrisSfx, this._onDebrisExpired);
     this.ordnance.update(safeDt, this, rig);
     this.dangling.update(safeDt, this.engine);
     if (this._combatAlertTimer > 0) this._combatAlertTimer = Math.max(0, this._combatAlertTimer - safeDt);
@@ -3523,7 +3722,6 @@ export class DestructionController {
     // Step MDS per-part status effects (`short_circuit`, `fire`, `oil_leak`) independently per part!
     const statusFlags = this.status.update(safeDt);
     this.faults.partStatus = statusFlags;
-    this.faults.shortCircuitStunTimer = statusFlags.anyShorted ? 0.1 : 0;
     if (statusFlags.burningTorso) {
       this.faults.overheatBoost = Math.max(this.faults.overheatBoost, 1.35);
     }

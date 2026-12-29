@@ -290,8 +290,6 @@ export class WebGL2ParticleVFX {
     this._pool = [];
     this._evictIdx = 0;
     this._auraOut = [0, 0];
-    this._addScratch = new Float32Array(MAX_PARTICLES * INSTANCE_FLOATS);
-    this._fluidScratch = new Float32Array(MAX_FLUID_BLOBS * INSTANCE_FLOATS);
     this._fluidTime = 0;
     this._fluidIdleFrames = 0;
     this._fluidFbo = null;
@@ -496,7 +494,6 @@ export class WebGL2ParticleVFX {
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
       throw new Error(`VFX program link error: ${gl.getProgramInfoLog(prog)}`);
     }
-    gl.deleteShader(vs);
     gl.deleteShader(fs);
     this.program = prog;
     this.uViewProj = gl.getUniformLocation(prog, "uViewProj");
@@ -516,19 +513,24 @@ export class WebGL2ParticleVFX {
     gl.enableVertexAttribArray(locCorner);
     gl.vertexAttribPointer(locCorner, 2, gl.FLOAT, false, 0, 0);
 
-    // Dynamic per-instance buffer
-    this.instanceData = new Float32Array(MAX_PARTICLES * INSTANCE_FLOATS);
+    // Single contiguous per-instance buffer: [nonAdd | fluid | add] uploaded once per frame
+    const maxTotalInstances = MAX_PARTICLES + MAX_FLUID_BLOBS + 24;
+    this.instanceData = new Float32Array(maxTotalInstances * INSTANCE_FLOATS);
+    this._addStaging = new Float32Array((MAX_PARTICLES + 16) * INSTANCE_FLOATS);
+    this._fluidStaging = new Float32Array(MAX_FLUID_BLOBS * INSTANCE_FLOATS);
     this.instanceVbo = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
     gl.bufferData(gl.ARRAY_BUFFER, this.instanceData.byteLength, gl.DYNAMIC_DRAW);
 
     const stride = INSTANCE_FLOATS * 4;
+    this._instAttrs = [];
     const bindInst = (name, size, offsetFloats) => {
       const loc = gl.getAttribLocation(prog, name);
       if (loc < 0) return;
       gl.enableVertexAttribArray(loc);
       gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offsetFloats * 4);
       gl.vertexAttribDivisor(loc, 1);
+      this._instAttrs.push([loc, size, offsetFloats]);
     };
     bindInst("aPos", 2, 0);
     bindInst("aSize", 2, 2);
@@ -538,17 +540,16 @@ export class WebGL2ParticleVFX {
 
     gl.bindVertexArray(null);
 
-    // Unified 2D Metaball Fluid shaders (reuses `vao` & `instanceVbo` for field accumulation)
-    const fvs = this._compile(gl.VERTEX_SHADER, VFX_VERT_SRC);
+    // Unified 2D Metaball Fluid shaders (shares compiled VFX_VERT_SRC shader + `vao` & `instanceVbo`)
     const ffs = this._compile(gl.FRAGMENT_SHADER, FLUID_FIELD_FRAG_SRC);
     const fProg = gl.createProgram();
-    gl.attachShader(fProg, fvs);
+    gl.attachShader(fProg, vs);
     gl.attachShader(fProg, ffs);
     gl.linkProgram(fProg);
     if (!gl.getProgramParameter(fProg, gl.LINK_STATUS)) {
       throw new Error(`Fluid field program link error: ${gl.getProgramInfoLog(fProg)}`);
     }
-    gl.deleteShader(fvs);
+    gl.deleteShader(vs);
     gl.deleteShader(ffs);
     this.fluidFieldProgram = fProg;
     this.uFluidViewProj = gl.getUniformLocation(fProg, "uViewProj");
@@ -1836,9 +1837,10 @@ export class WebGL2ParticleVFX {
 
   _spawnWorkingData() {
     const isQuasar = this.theme === "quasar";
+    const bodyOff = this._getBodyOffset();
     const side = Math.random() < 0.5 ? -1 : 1;
-    const x = this.config.workingDataCenterX + side * rand(165, 430);
-    const y = rand(120, 640);
+    const x = this.config.workingDataCenterX + bodyOff.dx + side * rand(165, 430);
+    const y = rand(120, 640) + bodyOff.dy;
     const isGold = !isQuasar && Math.random() < 0.68;
     const isDeep = isQuasar && Math.random() < 0.52;
     const horiz = Math.random() < 0.72;
@@ -1857,12 +1859,13 @@ export class WebGL2ParticleVFX {
 
   /** Quasar-only: crisp electric-cobalt swirling light motes during `thinking` (high contrast on white armor). */
   _spawnQuasarThinkMote() {
-    const cx = this.config.workingDataCenterX || 884;
+    const bodyOff = this._getBodyOffset();
+    const cx = (this.config.workingDataCenterX || 884) + bodyOff.dx;
     const ang = rand(0, Math.PI * 2);
     const rx = rand(210, 390);
     const ry = rand(95, 220);
     const x = cx + Math.cos(ang) * rx;
-    const y = 320 + Math.sin(ang) * ry;
+    const y = 320 + bodyOff.dy + Math.sin(ang) * ry;
     const swirlSpd = rand(38, 72);
     const isDeep = Math.random() < 0.52;
     const sz = rand(18, 34);
@@ -2107,8 +2110,8 @@ export class WebGL2ParticleVFX {
     }
 
     const nonAddBuf = this.instanceData;
-    const addBuf = this._addScratch;
-    const fluidBuf = this._fluidScratch;
+    const addBuf = this._addStaging;
+    const fluidBuf = this._fluidStaging;
     let nonAddCount = 0;
     let addCount = 0;
     let fluidCount = 0;
@@ -2246,12 +2249,36 @@ export class WebGL2ParticleVFX {
     }
 
     const gl = this.gl;
+    const stride = INSTANCE_FLOATS * 4;
+    // Pack [nonAdd | fluid | add] contiguously and upload ONCE per frame (eliminates 3x offset-0 VBO stalls)
+    let writeInst = nonAddCount;
+    const fluidStart = writeInst;
+    if (fluidCount > 0) {
+      nonAddBuf.set(fluidBuf.subarray(0, fluidCount * INSTANCE_FLOATS), writeInst * INSTANCE_FLOATS);
+      writeInst += fluidCount;
+    }
+    const addStart = writeInst;
+    if (addCount > 0) {
+      nonAddBuf.set(addBuf.subarray(0, addCount * INSTANCE_FLOATS), writeInst * INSTANCE_FLOATS);
+      writeInst += addCount;
+    }
+
+    gl.bindVertexArray(this.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, nonAddBuf.subarray(0, writeInst * INSTANCE_FLOATS));
+
+    const bindBase = (baseInst) => {
+      const baseBytes = baseInst * stride;
+      for (let i = 0; i < this._instAttrs.length; i++) {
+        const a = this._instAttrs[i];
+        gl.vertexAttribPointer(a[0], a[1], gl.FLOAT, false, stride, baseBytes + a[2] * 4);
+      }
+    };
+
     if (nonAddCount > 0) {
       gl.useProgram(this.program);
       gl.uniformMatrix3fv(this.uViewProj, false, viewProj);
-      gl.bindVertexArray(this.vao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, nonAddBuf, 0, nonAddCount * INSTANCE_FLOATS);
+      bindBase(0);
       gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, nonAddCount);
     }
@@ -2262,7 +2289,6 @@ export class WebGL2ParticleVFX {
       const vpW = gl.drawingBufferWidth || gl.canvas?.width || 1;
       const vpH = gl.drawingBufferHeight || gl.canvas?.height || 1;
 
-      // Pass 1: Additive metaball density field accumulation into tiny offscreen FBO
       gl.bindFramebuffer(gl.FRAMEBUFFER, this._fluidFbo);
       gl.viewport(0, 0, this._fluidW, this._fluidH);
       gl.clearColor(0, 0, 0, 0);
@@ -2271,11 +2297,10 @@ export class WebGL2ParticleVFX {
       gl.uniformMatrix3fv(this.uFluidViewProj, false, viewProj);
       gl.bindVertexArray(this.vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, fluidBuf, 0, fluidCount * INSTANCE_FLOATS);
+      bindBase(fluidStart);
       gl.blendFunc(gl.ONE, gl.ONE);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, fluidCount);
 
-      // Pass 2: Fullscreen cel-shaded liquid threshold + black ink rim + wet specular composite
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, vpW, vpH);
       gl.useProgram(this.fluidCompProgram);
@@ -2295,7 +2320,7 @@ export class WebGL2ParticleVFX {
       gl.uniformMatrix3fv(this.uViewProj, false, viewProj);
       gl.bindVertexArray(this.vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, addBuf, 0, addCount * INSTANCE_FLOATS);
+      bindBase(addStart);
       gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, addCount);
     }

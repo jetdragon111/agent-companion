@@ -3,6 +3,7 @@ mod audio_reactive;
 mod bridge;
 mod fullscreen;
 pub mod hook;
+mod input_forward;
 mod skins;
 mod uia_watcher;
 mod updater;
@@ -122,6 +123,12 @@ struct PersistedSettings {
     retreat_peek_alerts: bool,
     #[serde(rename = "retreatHotkey")]
     retreat_hotkey: bool,
+    #[serde(rename = "lastUpdateCheckEpoch")]
+    last_update_check_epoch: u64,
+    #[serde(rename = "cachedLatestTag")]
+    cached_latest_tag: Option<String>,
+    #[serde(rename = "cachedReleaseUrl")]
+    cached_release_url: Option<String>,
 }
 
 impl Default for PersistedSettings {
@@ -139,6 +146,9 @@ impl Default for PersistedSettings {
             retreat_peek_amount: 0.35,
             retreat_peek_alerts: true,
             retreat_hotkey: false,
+            last_update_check_epoch: 0,
+            cached_latest_tag: None,
+            cached_release_url: None,
         }
     }
 }
@@ -378,6 +388,9 @@ fn save_persisted_settings(settings: &PersistedSettings) {
 }
 
 fn update_persisted_settings(state: &AppState, f: impl FnOnce(&mut PersistedSettings)) {
+    static PENDING_SETTINGS: OnceLock<Mutex<Option<PersistedSettings>>> = OnceLock::new();
+    static FLUSH_SCHEDULED: AtomicBool = AtomicBool::new(false);
+
     let snapshot = if let Ok(mut g) = state.settings.lock() {
         f(&mut g);
         Some(g.clone())
@@ -385,7 +398,25 @@ fn update_persisted_settings(state: &AppState, f: impl FnOnce(&mut PersistedSett
         None
     };
     if let Some(s) = snapshot {
-        tauri::async_runtime::spawn_blocking(move || save_persisted_settings(&s));
+        let slot = PENDING_SETTINGS.get_or_init(|| Mutex::new(None));
+        if let Ok(mut g) = slot.lock() {
+            *g = Some(s);
+        }
+        // Coalesce rapid slider/toggle writes into a single atomic disk flush after 150ms
+        if !FLUSH_SCHEDULED.swap(true, Ordering::AcqRel) {
+            tauri::async_runtime::spawn_blocking(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                FLUSH_SCHEDULED.store(false, Ordering::Release);
+                let latest = PENDING_SETTINGS
+                    .get_or_init(|| Mutex::new(None))
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.take());
+                if let Some(to_save) = latest {
+                    save_persisted_settings(&to_save);
+                }
+            });
+        }
     }
 }
 
@@ -826,10 +857,19 @@ fn append_app_log(filename: &str, line: &str) {
     };
     let _ = std::fs::create_dir_all(app_dir);
     let log_path = app_dir.join(filename);
-    // Keep diagnostic log compact (rotate if > 64 KB)
+    // Keep diagnostic log compact (rotate to `<stem>.prev.<ext>` if > 64 KB so last crash context is preserved)
     if let Ok(meta) = std::fs::metadata(&log_path) {
         if meta.len() > 65_536 {
-            let _ = std::fs::remove_file(&log_path);
+            let prev_name = if let Some(stem) = filename.strip_suffix(".log") {
+                format!("{stem}.prev.log")
+            } else {
+                format!("{filename}.prev")
+            };
+            let prev_path = app_dir.join(prev_name);
+            let _ = std::fs::remove_file(&prev_path);
+            if std::fs::rename(&log_path, &prev_path).is_err() {
+                let _ = std::fs::remove_file(&log_path);
+            }
         }
     }
     let ts = std::time::SystemTime::now()
@@ -1125,6 +1165,17 @@ fn record_and_broadcast_update(app: &AppHandle, res: &updater::UpdateCheckResult
         if let Ok(mut g) = st.latest_update.lock() {
             *g = Some(res.clone());
         }
+        let now_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let latest_tag = res.latest_version.clone();
+        let rel_url = res.release_url.clone();
+        update_persisted_settings(&st, |s| {
+            s.last_update_check_epoch = now_epoch;
+            s.cached_latest_tag = latest_tag;
+            s.cached_release_url = Some(rel_url);
+        });
     }
     if res.status == "available" {
         if let Some(win) = app.get_webview_window("main") {
@@ -1180,7 +1231,9 @@ fn open_release_page(url: Option<String>) -> Result<(), String> {
 fn log_frontend_event(kind: String, detail: String) {
     let k: String = kind.chars().take(40).collect();
     let d: String = detail.chars().take(240).collect();
-    append_app_log("lifecycle.log", &format!("FRONTEND [{k}] {d}"));
+    tauri::async_runtime::spawn_blocking(move || {
+        append_app_log("lifecycle.log", &format!("FRONTEND [{k}] {d}"));
+    });
 }
 
 #[tauri::command]
@@ -1221,114 +1274,9 @@ fn refresh_external_skins(app: &AppHandle, activate: Option<String>) -> Vec<Exte
     apply_discovered_skins(app, found, activate)
 }
 
-/// Event-driven background skins watcher using OS-native directory change notifications
-/// (`FindFirstChangeNotificationW` on Windows, 0% CPU while idle) so adding/updating/removing
-/// skin files or `.active` hot-reloads instantaneously with zero polling overhead.
 fn spawn_skins_watcher(app: AppHandle, last_skins_fp: Arc<Mutex<String>>) {
-    let _ = std::thread::Builder::new()
-        .name("skins-watcher".to_string())
-        .stack_size(512 * 1024)
-        .spawn(move || {
-        let initial = skins::skins_fingerprint();
-        if let Ok(mut fp) = last_skins_fp.lock() {
-            *fp = initial;
-        }
-
-        let check_and_refresh = || {
-            let (found, active, fp) = skins::discover_skins_with_fingerprint("skin://");
-            let changed = {
-                let mut guard = last_skins_fp.lock().unwrap_or_else(|e| e.into_inner());
-                if *guard != fp {
-                    *guard = fp;
-                    true
-                } else {
-                    false
-                }
-            };
-            if changed {
-                let _ = apply_discovered_skins(&app, found, active);
-            }
-        };
-
-        #[cfg(windows)]
-        {
-            use windows::core::HSTRING;
-            use windows::Win32::Foundation::{HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
-            use windows::Win32::Storage::FileSystem::{
-                FindCloseChangeNotification, FindFirstChangeNotificationW,
-                FindNextChangeNotification, FILE_NOTIFY_CHANGE_DIR_NAME,
-                FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
-            };
-            use windows::Win32::System::Threading::WaitForMultipleObjects;
-
-            let filter = FILE_NOTIFY_CHANGE_FILE_NAME
-                | FILE_NOTIFY_CHANGE_DIR_NAME
-                | FILE_NOTIFY_CHANGE_LAST_WRITE;
-
-            loop {
-                let mut watch_handles: Vec<HANDLE> = Vec::new();
-                for root in skins::candidate_skin_roots() {
-                    if !root.is_dir() {
-                        continue;
-                    }
-                    let wide = HSTRING::from(root.as_os_str());
-                    if let Ok(h) = unsafe { FindFirstChangeNotificationW(&wide, true, filter) } {
-                        if !h.is_invalid() {
-                            watch_handles.push(h);
-                        }
-                    }
-                }
-
-                if watch_handles.is_empty() {
-                    std::thread::sleep(Duration::from_secs(5));
-                    check_and_refresh();
-                    continue;
-                }
-
-                loop {
-                    let wait = unsafe { WaitForMultipleObjects(&watch_handles, false, 15_000) };
-                    let idx = wait.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
-                    if idx < watch_handles.len() {
-                        // Brief debounce so multi-file skin installs coalesce into one reload
-                        std::thread::sleep(Duration::from_millis(180));
-                        let rearm_ok = unsafe { FindNextChangeNotification(watch_handles[idx]) }.is_ok();
-                        check_and_refresh();
-                        if !rearm_ok {
-                            break;
-                        }
-                    } else if wait == WAIT_TIMEOUT {
-                        // Only rescan when a candidate root directory was created or removed;
-                        // existing roots are already monitored event-driven by FindFirstChangeNotificationW.
-                        let cur_dirs = skins::candidate_skin_roots()
-                            .into_iter()
-                            .filter(|p| p.is_dir())
-                            .count();
-                        if cur_dirs != watch_handles.len() {
-                            check_and_refresh();
-                            break;
-                        }
-                    } else if wait == WAIT_FAILED || idx >= watch_handles.len() {
-                        // Avoid 100% CPU tight spin if a watch handle became invalid
-                        std::thread::sleep(Duration::from_secs(1));
-                        break;
-                    }
-                }
-
-                for h in watch_handles {
-                    unsafe {
-                        let _ = FindCloseChangeNotification(h);
-                    }
-                }
-            }
-        }
-
-        #[cfg(not(windows))]
-        {
-            loop {
-                std::thread::sleep(Duration::from_millis(2000));
-                check_and_refresh();
-            }
-        }
+    skins::spawn_skins_watcher(last_skins_fp, move |found, active| {
+        let _ = apply_discovered_skins(&app, found, active);
     });
 }
 
@@ -1651,10 +1599,12 @@ fn spawn_global_cursor_poller(
             #[cfg(windows)]
             let mut desktop_probe = VirtualDesktopProbe::new();
 
+            let mut cached_win: Option<WebviewWindow> = app.get_webview_window("main");
             let mut last_pt: Option<(i32, i32)> = None;
             let mut last_win_rect: Option<(i32, i32, u32, u32)> = None;
             let mut last_scale: f64 = 0.0;
             let mut last_inside_window = false;
+            let mut last_emit_gaze: Option<(f64, f64)> = None;
             let mut idle_ticks: u32 = 0;
             let mut desktop_check_ticks: u32 = 0;
             let mut last_visible_state = true;
@@ -1676,7 +1626,10 @@ fn spawn_global_cursor_poller(
                 };
                 std::thread::sleep(Duration::from_millis(sleep_ms));
 
-                let Some(win) = app.get_webview_window("main") else {
+                if cached_win.is_none() {
+                    cached_win = app.get_webview_window("main");
+                }
+                let Some(ref win) = cached_win else {
                     continue;
                 };
 
@@ -1776,6 +1729,17 @@ fn spawn_global_cursor_poller(
                 let dx_norm = dx_px / (w_phys * 0.5).max(1.0);
                 let dy_norm = dy_px / (h_phys * 0.5).max(1.0);
 
+                // Distant-cursor gaze deadband: when cursor is outside the widget and didn't just cross
+                // the border, skip tiny sub-pixel IPC updates that produce imperceptible eye motion.
+                if !inside && !was_inside && !rect_changed {
+                    if let Some((prev_dx, prev_dy)) = last_emit_gaze {
+                        if (dx_norm - prev_dx).abs() < 0.012 && (dy_norm - prev_dy).abs() < 0.012 {
+                            continue;
+                        }
+                    }
+                }
+                last_emit_gaze = Some((dx_norm, dy_norm));
+
                 let _ = win.emit(
                     "global-cursor",
                     GlobalCursorPayload {
@@ -1805,6 +1769,19 @@ pub fn run() {
         return;
     };
     append_app_log("lifecycle.log", "START Agent Companion");
+
+    // Right-size the Tokio thread pool (2 async workers, max 4 blocking threads, 512 KB stacks)
+    // instead of spawning 16-32 idle threads on high-core CPUs (~10-20 MB RAM savings).
+    let _custom_rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(4)
+        .thread_stack_size(512 * 1024)
+        .enable_all()
+        .build()
+        .ok();
+    if let Some(ref rt) = _custom_rt {
+        tauri::async_runtime::set(rt.handle().clone());
+    }
     let hub = StateHub::new();
     let init_settings = load_persisted_settings();
     let move_unlocked = Arc::new(AtomicBool::new(false));
@@ -2121,10 +2098,57 @@ pub fn run() {
             );
             spawn_skins_watcher(app_handle.clone(), watcher_skins_fp);
 
-            // 5. Silent non-blocking startup update check (read-only GitHub Releases tag lookup)
+            // 5. Silent non-blocking startup update check with 12-hour cooldown so WinHTTP/Schannel
+            // DLLs (~3-6 MB RAM) aren't loaded on every app launch within 12 hours.
             let upd_handle = app_handle;
             tauri::async_runtime::spawn(async move {
+                const UPDATE_COOLDOWN_SEC: u64 = 12 * 3600;
                 tokio::time::sleep(Duration::from_millis(3500)).await;
+                let now_epoch = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let cached = {
+                    let st = upd_handle.state::<AppState>();
+                    st.settings.lock().ok().map(|s| {
+                        (
+                            s.last_update_check_epoch,
+                            s.cached_latest_tag.clone(),
+                            s.cached_release_url.clone(),
+                        )
+                    })
+                };
+                if let Some((last_epoch, Some(tag), url)) = cached {
+                    if last_epoch > 0 && now_epoch.saturating_sub(last_epoch) < UPDATE_COOLDOWN_SEC {
+                        let current = updater::current_app_version();
+                        let avail = updater::is_newer_version(&current, &tag);
+                        let res = updater::UpdateCheckResult {
+                            status: if avail { "available" } else { "up_to_date" }.to_string(),
+                            current_version: current,
+                            latest_version: Some(tag),
+                            release_url: updater::sanitize_release_url(url.as_deref()),
+                        };
+                        let st = upd_handle.state::<AppState>();
+                        if let Ok(mut g) = st.latest_update.lock() {
+                            *g = Some(res.clone());
+                        }
+                        if avail {
+                            if let Some(win) = upd_handle.get_webview_window("main") {
+                                let _ = win.emit(
+                                    "agy:update",
+                                    json!({
+                                        "status": res.status,
+                                        "currentVersion": res.current_version,
+                                        "latestVersion": res.latest_version,
+                                        "releaseUrl": res.release_url,
+                                        "notifyToast": true
+                                    }),
+                                );
+                            }
+                        }
+                        return;
+                    }
+                }
                 if let Ok(res) = tokio::task::spawn_blocking(updater::check_latest_release).await {
                     if res.status == "available" || res.status == "up_to_date" {
                         record_and_broadcast_update(&upd_handle, &res, res.status == "available");

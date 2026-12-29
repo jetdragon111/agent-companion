@@ -163,7 +163,12 @@ def _norm_reply_path(path: str) -> str:
     return os.path.normcase(p)
 
 
-def _read_latest_reply_from_file(path: str, max_sentences: int = 3, max_chars: int = 96) -> tuple[str | None, list[str]]:
+def _read_latest_reply_from_file(
+    path: str,
+    max_sentences: int = 3,
+    max_chars: int = 96,
+    stop_at_user_input: bool = True,
+) -> tuple[str | None, list[str]]:
     """Read tail of a single `transcript.jsonl` and extract `(reply_key, sentences)`."""
     try:
         with open(path, "rb") as f:
@@ -183,8 +188,14 @@ def _read_latest_reply_from_file(path: str, max_sentences: int = 3, max_chars: i
             continue
         if not isinstance(obj, dict):
             continue
-        is_model_reply = obj.get("type") == "PLANNER_RESPONSE" or (
-            obj.get("source") == "MODEL" and obj.get("type") not in ("GENERIC", "TOOL_RESULT")
+        typ = obj.get("type")
+        src = obj.get("source")
+        if stop_at_user_input and (typ == "USER_INPUT" or src == "USER_EXPLICIT"):
+            return None, []
+        if str(obj.get("status") or "").upper() == "CANCELED":
+            continue
+        is_model_reply = typ == "PLANNER_RESPONSE" or (
+            src == "MODEL" and typ not in ("GENERIC", "TOOL_RESULT")
         )
         if not is_model_reply:
             continue
@@ -205,12 +216,14 @@ def extract_latest_reply_info(
     max_sentences: int = 3,
     max_chars: int = 96,
     max_age_sec: float = 240.0,
+    stop_at_user_input: bool = True,
 ) -> tuple[str | None, list[str]]:
     """
     Zero-cost local extractor: reads the tail of the target (or most recently modified)
     Antigravity `transcript.jsonl` and returns `(reply_key, sentences)` for the latest
     `PLANNER_RESPONSE` containing visible text content.
-    Always falls back to scanning `brain_root` if `transcript_path` is missing or non-JSONL.
+    When an explicit `transcript_path` is provided (including Turn-0 before the file exists),
+    never falls back to scanning unrelated conversations synchronously.
     """
     if not brain_root:
         brain_root = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity", "brain")
@@ -224,13 +237,15 @@ def extract_latest_reply_info(
                 and real_tp != real_root
                 and os.path.isfile(real_tp)
             ):
-                key, sents = _read_latest_reply_from_file(
-                    real_tp, max_sentences=max_sentences, max_chars=max_chars
+                return _read_latest_reply_from_file(
+                    real_tp,
+                    max_sentences=max_sentences,
+                    max_chars=max_chars,
+                    stop_at_user_input=stop_at_user_input,
                 )
-                if key and sents:
-                    return key, sents
         except ValueError:
             pass
+        return None, []
 
     if not os.path.isdir(brain_root):
         return None, []
@@ -249,7 +264,10 @@ def extract_latest_reply_info(
     candidates.sort(key=lambda item: item[0], reverse=True)
     for _, path in candidates[:3]:
         key, sents = _read_latest_reply_from_file(
-            path, max_sentences=max_sentences, max_chars=max_chars
+            path,
+            max_sentences=max_sentences,
+            max_chars=max_chars,
+            stop_at_user_input=stop_at_user_input,
         )
         if key and sents:
             return key, sents
@@ -1261,7 +1279,7 @@ def _uia_parse_active_turn(doc_text: str) -> tuple[str, bool, str | None, bool, 
 
     you_idx = -1
     for idx in range(len(chat) - 1, -1, -1):
-        if chat[idx].strip() == "You said":
+        if chat[idx].strip() in ("You said", "사용자가 말함"):
             you_idx = idx
             break
     if you_idx < 0:
@@ -1270,12 +1288,12 @@ def _uia_parse_active_turn(doc_text: str) -> tuple[str, bool, str | None, bool, 
 
     agent_rel = -1
     for idx in range(len(turn) - 1, -1, -1):
-        if turn[idx].strip() in ("Agent working", "Agent said"):
+        if turn[idx].strip() in ("Agent working", "Agent said", "에이전트 작업 중", "에이전트가 말함"):
             agent_rel = idx
             break
     if agent_rel < 0:
         return None
-    is_agent_said = turn[agent_rel].strip() == "Agent said"
+    is_agent_said = turn[agent_rel].strip() in ("Agent said", "에이전트가 말함")
 
     prompt_sig = " ".join(
         s.strip()
@@ -1401,6 +1419,7 @@ class UiaStreamWatcher(threading.Thread):
     def _close_worker(self):
         proc = self._proc
         self._proc = None
+        self._out_q = None
         if proc is not None:
             try:
                 if proc.stdin:
@@ -1432,7 +1451,7 @@ class UiaStreamWatcher(threading.Thread):
         try:
             encoded = base64.b64encode(_PS_UIA_WORKER.encode("utf-16le")).decode("ascii")
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            self._proc = subprocess.Popen(
+            proc = subprocess.Popen(
                 ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -1442,28 +1461,39 @@ class UiaStreamWatcher(threading.Thread):
                 bufsize=1,
                 creationflags=flags,
             )
+            out_q: queue.Queue = queue.Queue(maxsize=4)
+
+            def _reader_loop(p=proc, q=out_q):
+                try:
+                    while p.stdout is not None:
+                        ln = p.stdout.readline()
+                        if not ln:
+                            q.put(None)
+                            break
+                        q.put(ln)
+                except Exception:
+                    try:
+                        q.put_nowait(None)
+                    except Exception:
+                        pass
+
+            threading.Thread(target=_reader_loop, daemon=True).start()
+            self._proc = proc
+            self._out_q = out_q
             return self._proc
         except Exception:
             self._proc = None
+            self._out_q = None
             return None
 
     def _poll_doc_text(self, cmd: str = "POLL") -> str:
         proc = self._ensure_worker()
-        if proc is None or proc.stdin is None or proc.stdout is None:
+        out_q = getattr(self, "_out_q", None)
+        if proc is None or proc.stdin is None or out_q is None:
             return ""
-        out_q: queue.Queue = queue.Queue(maxsize=1)
-
-        def _read_line():
-            try:
-                out_q.put(proc.stdout.readline())
-            except Exception:
-                out_q.put(None)
-
         try:
             proc.stdin.write(cmd + "\n")
             proc.stdin.flush()
-            reader = threading.Thread(target=_read_line, daemon=True)
-            reader.start()
             raw_line = out_q.get(timeout=2.5)
             if not raw_line:
                 return ""
@@ -1961,15 +1991,35 @@ def make_handler(hub: StateHub, directory: str):
                 return
             parsed = urlparse(self.path)
             if parsed.path == "/api/skins/reload":
+                activate_skin = None
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
                 except ValueError:
                     length = 0
                 if 0 < length <= 4096:
                     try:
-                        _ = self.rfile.read(length)
-                    except OSError:
+                        raw = self.rfile.read(length).decode("utf-8", errors="ignore")
+                        req_obj = json.loads(raw)
+                        if isinstance(req_obj, dict):
+                            act = req_obj.get("activate")
+                            if isinstance(act, str) and act.strip():
+                                activate_skin = act.strip().lower()
+                    except Exception:
                         pass
+                if activate_skin:
+                    marker_dir = _skin_roots()[-1] if _skin_roots() else None
+                    if marker_dir:
+                        try:
+                            os.makedirs(marker_dir, exist_ok=True)
+                            marker_path = os.path.join(marker_dir, ".active")
+                            if activate_skin == "standard":
+                                if os.path.exists(marker_path):
+                                    os.remove(marker_path)
+                            elif re.fullmatch(r"[a-z0-9_-]{1,64}", activate_skin):
+                                with open(marker_path, "w", encoding="utf-8") as mf:
+                                    mf.write(activate_skin + "\n")
+                        except OSError:
+                            pass
                 self._send_json(
                     {
                         "ok": True,
@@ -2044,33 +2094,6 @@ def make_handler(hub: StateHub, directory: str):
                     ttl = body.get("ttl")
                     next_state = str(body.get("nextState", "idle")).strip().lower()
 
-                    # Mid-turn report before tool execution: show `responding` with up to 3 sentences,
-                    # then continue straight into `working`.
-                    if body.get("checkMidTurnReply") and state == "working":
-                        mid_sents = hub.consume_new_reply(transcript_path=transcript_path)
-                        if mid_sents:
-                            payload = hub.set_sequence(
-                                [
-                                    {
-                                        "state": "responding",
-                                        "duration": max(3.8, 2.4 + 1.3 * len(mid_sents)),
-                                        "minDuration": 3.8,
-                                        "detail": "summary",
-                                        "bubbles": mid_sents,
-                                    },
-                                    {
-                                        "state": "working",
-                                        "detail": detail,
-                                        "bubble": bubble,
-                                    },
-                                ],
-                                source=source,
-                                detail=detail,
-                                transcript_path=transcript_path,
-                            )
-                            self._send_json({"ok": True, **payload})
-                            return
-
                     # PostInvocation guard: only enter `responding` if a fresh model reply exists.
                     if body.get("onlyIfNewReply"):
                         new_sents = bubbles or hub.consume_new_reply(transcript_path=transcript_path)
@@ -2078,20 +2101,8 @@ def make_handler(hub: StateHub, directory: str):
                             bubbles = new_sents
                             bubble = new_sents[0]
                         else:
-                            fb = str(body.get("fallbackState") or "").strip().lower()
-                            if not fb or fb not in VALID_STATES:
-                                self._send_json({"ok": True, **hub.snapshot()})
-                                return
-                            if fb == "working":
-                                cur = hub.snapshot()
-                                if cur.get("state") == "waiting" or (
-                                    cur.get("state") == "error"
-                                    and cur.get("source") == "hook:PostToolUse"
-                                    and (time.time() - float(cur.get("updatedAt") or 0.0)) < 2.5
-                                ):
-                                    self._send_json({"ok": True, **cur})
-                                    return
-                            state = fb
+                            self._send_json({"ok": True, **hub.snapshot()})
+                            return
 
                     if source == "hook:PreInvocation":
                         cur = hub.snapshot()

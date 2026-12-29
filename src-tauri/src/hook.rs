@@ -679,13 +679,45 @@ fn map_event(event: &Value) -> (Option<Value>, Value) {
     }
 }
 
+#[cfg(windows)]
+fn is_companion_instance_running() -> bool {
+    use windows::core::w;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+
+    unsafe {
+        match OpenMutexW(
+            SYNCHRONIZATION_SYNCHRONIZE,
+            false,
+            w!("Local\\AgentCompanion_SingleInstance_v1"),
+        ) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn is_companion_instance_running() -> bool {
+    true
+}
+
 fn post_to_bridge(payload: &Value) {
     let body = match serde_json::to_vec(payload) {
         Ok(b) => b,
         Err(_) => return,
     };
     let addr = SocketAddr::from(([127, 0, 0, 1], 8765));
-    let timeout = Duration::from_millis(350);
+    // Fast-fail in 15ms when Agent Companion is not running (avoids 350ms hook stall on every tool call),
+    // while still connecting cleanly if the Python fallback server is listening on 8765.
+    let timeout = if is_companion_instance_running() {
+        Duration::from_millis(350)
+    } else {
+        Duration::from_millis(15)
+    };
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, timeout) else {
         return;
     };

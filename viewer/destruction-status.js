@@ -211,7 +211,7 @@ registerStatusEffect({
     if (inst.sootAcc >= 0.42) {
       inst.sootAcc -= 0.42;
       mgr._stampFireSoot(inst, false);
-      const zoneKey = mgr.ctrl._zoneKeyFor(inst.partId, inst.partId === "torso_base" ? "abs" : "chest");
+      const zoneKey = mgr.ctrl.getZoneKeyFor(inst.partId, inst.partId === "torso_base" ? "abs" : "chest");
       if (mgr.ctrl.zones[zoneKey] !== undefined) {
         mgr.ctrl.zones[zoneKey] = clamp(mgr.ctrl.zones[zoneKey] - 0.008 * inst.intensity, 0, 1);
       }
@@ -250,13 +250,8 @@ registerStatusEffect({
             }
           }
           mgr.ctrl.onSfx("dmg_breach", {});
-          if (mgr.ctrl._bubbleCooldown <= 0) {
-            mgr.ctrl.onBubble("fuel_rupture");
-            mgr.ctrl._bubbleCooldown = 4.5;
-          }
-          if (typeof mgr.ctrl.onStateChange === "function") {
-            mgr.ctrl.onStateChange();
-          }
+          mgr.ctrl.tryEmitBubble("fuel_rupture", 4.5);
+          mgr.ctrl.notifyStateChange();
         }
       }
       // Keep flame alive while fuel feeds it
@@ -281,6 +276,7 @@ registerStatusEffect({
         const baseHeatStep = 14.5 * 0.35 * clamp(inst.intensity, 0.7, 1.35);
         for (let i = 0; i < neighbors.length; i++) {
           const nid = neighbors[i];
+          if (!mgr.ctrl.hasLayer(nid)) continue;
           if (mgr.hasEffect(nid, "fire")) continue;
           if (mgr.ctrl.debris?.isSevered(nid)) continue;
           // Conduct faster into oil-soaked neighbors, gentler into dry intact armor
@@ -335,6 +331,9 @@ export class PartStatusManager {
   }
 
   _nextRandLive() {
+    if (this.ctrl.isDeterministicSeeded?.()) {
+      return this._nextRand();
+    }
     return Math.random();
   }
 
@@ -446,12 +445,7 @@ export class PartStatusManager {
   }
 
   _attachArmSleeveCoords(inst) {
-    const armKey = inst.partId === "arm_left" ? "left" : inst.partId === "arm_right" ? "right" : null;
-    if (!armKey) return;
-    const pose = this.ctrl._armPoses?.[armKey] || "normal";
-    const bone = this.ctrl._armBones?.[armKey]?.[pose] || this.ctrl._armBones?.[armKey]?.normal;
-    if (!bone || typeof this.ctrl._projectArmPoint !== "function") return;
-    const uv = this.ctrl._projectArmPoint(bone, inst.lx, inst.ly);
+    const uv = this.ctrl.projectArmPointForPart(inst.partId, inst.lx, inst.ly);
     if (uv) {
       inst.sleeveT = uv.t;
       inst.sleeveS = uv.s;
@@ -481,7 +475,7 @@ export class PartStatusManager {
 
   applyEffect(effectId, partId, opts = {}) {
     const def = getStatusEffect(effectId);
-    if (!def || !partId) return null;
+    if (!def || !partId || !this.ctrl.hasLayer(partId)) return null;
     const key = this._key(partId, effectId);
     const existing = this.effects.get(key);
     const fallback = this._defaultPartLocalAnchor(partId);
@@ -522,7 +516,6 @@ export class PartStatusManager {
       stunTimer: 0,
       nextPulseTimer: 0,
       elapsed: 0,
-      newlyApplied: true,
     };
     this._attachArmSleeveCoords(inst);
     this.effects.set(key, inst);
@@ -531,7 +524,7 @@ export class PartStatusManager {
   }
 
   addPartHeat(partId, deltaHeat, anchor = null) {
-    if (!partId || deltaHeat <= 0) return false;
+    if (!partId || deltaHeat <= 0 || !this.ctrl.hasLayer(partId)) return false;
     const prev = this.partHeat.get(partId) || 0;
     const next = clamp(prev + deltaHeat, 0, PART_IGNITION_HEAT_THRESHOLD + 20);
     this.partHeat.set(partId, next);
@@ -601,44 +594,24 @@ export class PartStatusManager {
     if (inst.partId === "head_base" || inst.partId === "brow_l" || inst.partId === "brow_r") {
       this.ctrl.faults.opticGlitchTimer = Math.max(this.ctrl.faults.opticGlitchTimer, 0.70);
     }
-    if (!fromHit && this.ctrl._canPlayToolSfx("dmg_fault", 0.35)) {
-      this.ctrl.onSfx("dmg_fault", {});
+    if (!fromHit) {
+      this.ctrl.tryPlayToolSfx("dmg_fault", 0.35);
     }
-    if (!this._shortBubbleSent && this.ctrl._bubbleCooldown <= 0) {
+    if (!this._shortBubbleSent && this.ctrl.tryEmitBubble("short_circuit", 4.2)) {
       this._shortBubbleSent = true;
-      this.ctrl.onBubble("short_circuit");
-      this.ctrl._bubbleCooldown = 4.2;
     }
   }
 
   _emitFireIgnite(inst) {
     this._spawnPartFlame(inst, 1.35);
-    if (this.ctrl._canPlayToolSfx("dmg_fire", 0.35)) {
-      this.ctrl.onSfx("dmg_fire", {});
-    }
-    if (!this._fireBubbleSent && this.ctrl._bubbleCooldown <= 0) {
+    this.ctrl.tryPlayToolSfx("dmg_fire", 0.35);
+    if (!this._fireBubbleSent && this.ctrl.tryEmitBubble("part_fire", 4.2)) {
       this._fireBubbleSent = true;
-      this.ctrl.onBubble("part_fire");
-      this.ctrl._bubbleCooldown = 4.2;
     }
   }
 
   _stampFireSoot(inst, initial) {
-    const surf = this.ctrl._ensureSurface?.(inst.partId);
-    if (!surf) return;
-    const r = initial ? 42 : 28;
-    const spec = {
-      breachRadiusPx: 0,
-      scorchRadiusPx: r,
-      scorchStrength: initial ? 0.55 : 0.32,
-      heatRadiusPx: initial ? 34 : 24,
-      heatStrength: initial ? 0.85 : 0.58,
-      heatRing: false,
-      crackRadiusPx: 0,
-      crackRays: 0,
-      seed: ++this.ctrl._stampSeq,
-    };
-    this.ctrl._stampSurface(surf, inst.lx, inst.ly, spec);
+    this.ctrl.stampFireSoot(inst.partId, inst.lx, inst.ly, initial);
   }
 
   update(dt) {

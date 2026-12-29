@@ -403,6 +403,137 @@ pub fn resolve_skin_png(skin_id: &str, filename: &str) -> Option<PathBuf> {
     None
 }
 
+/// Event-driven background skins watcher using OS-native directory change notifications
+/// (`FindFirstChangeNotificationW` on Windows, 0% CPU while idle).
+/// Rearms `FindNextChangeNotification` immediately on `WAIT_OBJECT_0` and drains events until
+/// a 180ms quiet window elapses so multi-file skin installs never miss notifications or tear.
+pub fn spawn_skins_watcher<F>(
+    last_skins_fp: std::sync::Arc<std::sync::Mutex<String>>,
+    on_change: F,
+) where
+    F: Fn(Vec<ExternalSkin>, Option<String>) + Send + 'static,
+{
+    let _ = std::thread::Builder::new()
+        .name("skins-watcher".to_string())
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            let initial = skins_fingerprint();
+            if let Ok(mut fp) = last_skins_fp.lock() {
+                *fp = initial;
+            }
+
+            let check_and_refresh = || {
+                let (found, active, fp) = discover_skins_with_fingerprint("skin://");
+                let changed = {
+                    let mut guard = last_skins_fp.lock().unwrap_or_else(|e| e.into_inner());
+                    if *guard != fp {
+                        *guard = fp;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    on_change(found, active);
+                }
+            };
+
+            #[cfg(windows)]
+            {
+                use windows::core::HSTRING;
+                use windows::Win32::Foundation::{HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+                use windows::Win32::Storage::FileSystem::{
+                    FindCloseChangeNotification, FindFirstChangeNotificationW,
+                    FindNextChangeNotification, FILE_NOTIFY_CHANGE_DIR_NAME,
+                    FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+                };
+                use windows::Win32::System::Threading::WaitForMultipleObjects;
+
+                let filter = FILE_NOTIFY_CHANGE_FILE_NAME
+                    | FILE_NOTIFY_CHANGE_DIR_NAME
+                    | FILE_NOTIFY_CHANGE_LAST_WRITE;
+
+                loop {
+                    let mut watch_handles: Vec<HANDLE> = Vec::new();
+                    for root in candidate_skin_roots() {
+                        if !root.is_dir() {
+                            continue;
+                        }
+                        let wide = HSTRING::from(root.as_os_str());
+                        if let Ok(h) = unsafe { FindFirstChangeNotificationW(&wide, true, filter) }
+                        {
+                            if !h.is_invalid() {
+                                watch_handles.push(h);
+                            }
+                        }
+                    }
+
+                    if watch_handles.is_empty() {
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                        check_and_refresh();
+                        continue;
+                    }
+
+                    loop {
+                        let wait =
+                            unsafe { WaitForMultipleObjects(&watch_handles, false, 15_000) };
+                        let idx = wait.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+                        if idx < watch_handles.len() {
+                            // Rearm immediately BEFORE waiting for the 180ms quiet window so rapid
+                            // multi-file skin copies are coalesced without missing trailing writes.
+                            let mut broken =
+                                unsafe { FindNextChangeNotification(watch_handles[idx]) }.is_err();
+                            while !broken {
+                                let quiet =
+                                    unsafe { WaitForMultipleObjects(&watch_handles, false, 180) };
+                                let q_idx = quiet.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+                                if q_idx < watch_handles.len() {
+                                    if unsafe { FindNextChangeNotification(watch_handles[q_idx]) }
+                                        .is_err()
+                                    {
+                                        broken = true;
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                            check_and_refresh();
+                            if broken {
+                                break;
+                            }
+                        } else if wait == WAIT_TIMEOUT {
+                            let cur_dirs = candidate_skin_roots()
+                                .into_iter()
+                                .filter(|p| p.is_dir())
+                                .count();
+                            if cur_dirs != watch_handles.len() {
+                                check_and_refresh();
+                                break;
+                            }
+                        } else if wait == WAIT_FAILED || idx >= watch_handles.len() {
+                            std::thread::sleep(std::time::Duration::from_secs(1));
+                            break;
+                        }
+                    }
+
+                    for h in watch_handles {
+                        unsafe {
+                            let _ = FindCloseChangeNotification(h);
+                        }
+                    }
+                }
+            }
+
+            #[cfg(not(windows))]
+            {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(2000));
+                    check_and_refresh();
+                }
+            }
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

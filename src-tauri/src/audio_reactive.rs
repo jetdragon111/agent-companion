@@ -63,9 +63,9 @@ pub struct ThreeBandAnalyzer {
     // Fixed-40ms onset accumulator & periodicity ring buffer
     hop_samples: usize,
     hop_accum_samples: usize,
-    hop_sum_all_sq: f64,
-    hop_sum_bass_sq: f64,
-    hop_sum_mid_sq: f64,
+    hop_sum_all_sq: f32,
+    hop_sum_bass_sq: f32,
+    hop_sum_mid_sq: f32,
     hop_loudness_ref: f32,
     prev_hop_bass: f32,
     prev_hop_mid: f32,
@@ -149,10 +149,10 @@ impl ThreeBandAnalyzer {
         if self.hop_accum_samples == 0 {
             return;
         }
-        let inv_n = 1.0 / (self.hop_accum_samples as f64);
-        let rms_all = (self.hop_sum_all_sq * inv_n).sqrt() as f32;
-        let rms_b = (self.hop_sum_bass_sq * inv_n).sqrt() as f32;
-        let rms_m = (self.hop_sum_mid_sq * inv_n).sqrt() as f32;
+        let inv_n = 1.0f32 / (self.hop_accum_samples as f32);
+        let rms_all = (self.hop_sum_all_sq * inv_n).sqrt();
+        let rms_b = (self.hop_sum_bass_sq * inv_n).sqrt();
+        let rms_m = (self.hop_sum_mid_sq * inv_n).sqrt();
         self.hop_accum_samples = 0;
         self.hop_sum_all_sq = 0.0;
         self.hop_sum_bass_sq = 0.0;
@@ -206,9 +206,12 @@ impl ThreeBandAnalyzer {
         // so fractional beat periods (e.g. 120 BPM = 12.5 hops) keep high correlation at adjacent integer lags.
         let n = self.onset_count;
         let mut raw_buf = [0.0f32; ONSET_RING_LEN];
-        let start = if n == ONSET_RING_LEN { self.onset_pos } else { 0 };
-        for i in 0..n {
-            raw_buf[i] = self.onset_ring[(start + i) % ONSET_RING_LEN];
+        if n == ONSET_RING_LEN {
+            let tail = ONSET_RING_LEN - self.onset_pos;
+            raw_buf[..tail].copy_from_slice(&self.onset_ring[self.onset_pos..]);
+            raw_buf[tail..].copy_from_slice(&self.onset_ring[..self.onset_pos]);
+        } else {
+            raw_buf[..n].copy_from_slice(&self.onset_ring[..n]);
         }
         let mut buf = [0.0f32; ONSET_RING_LEN];
         let mut sum = 0.0f32;
@@ -337,10 +340,10 @@ impl ThreeBandAnalyzer {
             return (self.current_payload(), 0.0);
         }
 
-        let mut sum_all = 0.0f64;
-        let mut sum_b = 0.0f64;
-        let mut sum_m = 0.0f64;
-        let mut sum_h = 0.0f64;
+        let mut sum_all = 0.0f32;
+        let mut sum_b = 0.0f32;
+        let mut sum_m = 0.0f32;
+        let mut sum_h = 0.0f32;
 
         for &raw in samples {
             let x = if raw.is_finite() { raw.clamp(-2.0, 2.0) } else { 0.0 };
@@ -350,13 +353,13 @@ impl ThreeBandAnalyzer {
             let m = self.lp_mid - self.lp_bass;
             let h = x - self.lp_mid;
 
-            let x2 = (x as f64) * (x as f64);
-            let b2 = (b as f64) * (b as f64);
-            let m2 = (m as f64) * (m as f64);
+            let x2 = x * x;
+            let b2 = b * b;
+            let m2 = m * m;
             sum_all += x2;
             sum_b += b2;
             sum_m += m2;
-            sum_h += (h as f64) * (h as f64);
+            sum_h += h * h;
 
             self.hop_sum_all_sq += x2;
             self.hop_sum_bass_sq += b2;
@@ -367,11 +370,11 @@ impl ThreeBandAnalyzer {
             }
         }
 
-        let inv_n = 1.0 / (samples.len() as f64);
-        let rms_all = (sum_all * inv_n).sqrt() as f32;
-        let rms_b = (sum_b * inv_n).sqrt() as f32;
-        let rms_m = (sum_m * inv_n).sqrt() as f32;
-        let rms_h = (sum_h * inv_n).sqrt() as f32;
+        let inv_n = 1.0f32 / (samples.len() as f32);
+        let rms_all = (sum_all * inv_n).sqrt();
+        let rms_b = (sum_b * inv_n).sqrt();
+        let rms_m = (sum_m * inv_n).sqrt();
+        let rms_h = (sum_h * inv_n).sqrt();
 
         // Chunk-size-independent exponential smoothing coefficients (calibrated to 25ms reference step)
         let dt = (samples.len() as f32 / self.sample_rate_f).clamp(0.002, 0.25);

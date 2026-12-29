@@ -3190,7 +3190,6 @@ export class MechaSharkRig {
         this.destruction.threat.armRGuardAmt > 0.02 ||
         this.destruction.faults.shockTimer > 0 ||
         this.destruction.faults.coreShutdownConvulseTimer > 0 ||
-        this.destruction.faults.shortCircuitStunTimer > 0 ||
         this.destruction.faults.partStatus?.anyFire ||
         this.destruction.faults.partStatus?.anyShorted ||
         this.destruction.faults.selfAidAction !== "none" ||

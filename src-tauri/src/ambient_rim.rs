@@ -130,20 +130,21 @@ fn compute_sample_strips(
 
 #[derive(Default)]
 struct RimAccum {
-    sum_r: f64,
-    sum_g: f64,
-    sum_b: f64,
-    sum_w: f64,
-    sum_lum: f64,
+    sum_r: f32,
+    sum_g: f32,
+    sum_b: f32,
+    sum_w: f32,
+    sum_lum: f32,
     pixel_count: usize,
 }
 
 impl RimAccum {
     fn push_bgra(&mut self, bgra: &[u8]) {
+        const INV255: f32 = 1.0 / 255.0;
         for chunk in bgra.chunks_exact(4) {
-            let b = chunk[0] as f64 / 255.0;
-            let g = chunk[1] as f64 / 255.0;
-            let r = chunk[2] as f64 / 255.0;
+            let b = chunk[0] as f32 * INV255;
+            let g = chunk[1] as f32 * INV255;
+            let r = chunk[2] as f32 * INV255;
             let max_c = r.max(g).max(b);
             let min_c = r.min(g).min(b);
             let chroma = max_c - min_c;
@@ -164,10 +165,10 @@ impl RimAccum {
             return None;
         }
 
-        let mut r = (self.sum_r / self.sum_w) as f32;
-        let mut g = (self.sum_g / self.sum_w) as f32;
-        let mut b = (self.sum_b / self.sum_w) as f32;
-        let avg_lum = (self.sum_lum / self.pixel_count as f64) as f32;
+        let mut r = self.sum_r / self.sum_w;
+        let mut g = self.sum_g / self.sum_w;
+        let mut b = self.sum_b / self.sum_w;
+        let avg_lum = self.sum_lum / self.pixel_count as f32;
 
         let max_c = r.max(g).max(b);
         let min_c = r.min(g).min(b);
@@ -236,8 +237,8 @@ impl Win32RimCapture {
         use std::ffi::c_void;
         use windows::Win32::Graphics::Gdi::{
             CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-            SelectObject, SetBrushOrgEx, SetStretchBltMode, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-            DIB_RGB_COLORS, HALFTONE,
+            SelectObject, SetStretchBltMode, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, COLORONCOLOR,
+            DIB_RGB_COLORS,
         };
 
         unsafe {
@@ -250,14 +251,15 @@ impl Win32RimCapture {
             if mem_dc.is_invalid() {
                 return None;
             }
-            let _ = SetStretchBltMode(mem_dc, HALFTONE);
-            let _ = SetBrushOrgEx(mem_dc, 0, 0, None);
+            // COLORONCOLOR is ~3-5x faster than HALFTONE for 16x16 ambient color averaging
+            let _ = SetStretchBltMode(mem_dc, COLORONCOLOR);
 
+            // Single 16x32 DIB holds both strips side-by-side vertically so 1 GdiFlush() covers all strips
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                     biWidth: SAMPLE_W,
-                    biHeight: -SAMPLE_H, // top-down DIB
+                    biHeight: -(SAMPLE_H * 2), // top-down DIB for up to 2 strips
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB.0,
@@ -305,12 +307,12 @@ impl Win32RimCapture {
             if screen_dc.is_invalid() {
                 return None;
             }
-            let mut acc = RimAccum::default();
-            for r in strips {
+            let mut blitted = 0usize;
+            for r in strips.iter().take(2) {
                 let ok = StretchBlt(
                     self.mem_dc,
                     0,
-                    0,
+                    (blitted as i32) * SAMPLE_H,
                     SAMPLE_W,
                     SAMPLE_H,
                     Some(screen_dc),
@@ -322,12 +324,17 @@ impl Win32RimCapture {
                 )
                 .as_bool();
                 if ok {
-                    let _ = GdiFlush();
-                    let slice = std::slice::from_raw_parts(self.bits_ptr, self.byte_len);
-                    acc.push_bgra(slice);
+                    blitted += 1;
                 }
             }
             let _ = ReleaseDC(None, screen_dc);
+            if blitted == 0 {
+                return None;
+            }
+            let _ = GdiFlush();
+            let mut acc = RimAccum::default();
+            let slice = std::slice::from_raw_parts(self.bits_ptr, self.byte_len * blitted);
+            acc.push_bgra(slice);
             acc.finalize()
         }
     }

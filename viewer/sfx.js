@@ -95,7 +95,18 @@ export class MechaSharkSFX {
       this.ctx = new AC();
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.volume;
-      this.masterGain.connect(this.ctx.destination);
+      if (typeof this.ctx.createDynamicsCompressor === "function") {
+        this._limiter = this.ctx.createDynamicsCompressor();
+        this._limiter.threshold.value = -3;
+        this._limiter.knee.value = 6;
+        this._limiter.ratio.value = 12;
+        this._limiter.attack.value = 0.002;
+        this._limiter.release.value = 0.09;
+        this.masterGain.connect(this._limiter);
+        this._limiter.connect(this.ctx.destination);
+      } else {
+        this.masterGain.connect(this.ctx.destination);
+      }
       this._buildNoiseBuffer();
       return true;
     } catch (_) {
@@ -306,6 +317,9 @@ export class MechaSharkSFX {
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     osc.connect(g);
     g.connect(this.masterGain);
+    osc.onended = () => {
+      try { osc.disconnect(); g.disconnect(); } catch (_) {}
+    };
     osc.start(t0);
     const stopAt = t0 + dur + 0.02;
     osc.stop(stopAt);
@@ -330,6 +344,9 @@ export class MechaSharkSFX {
     src.connect(filt);
     filt.connect(g);
     g.connect(this.masterGain);
+    src.onended = () => {
+      try { src.disconnect(); filt.disconnect(); g.disconnect(); } catch (_) {}
+    };
     const maxOffset = Math.max(0, this.noiseBuffer.duration - dur - 0.05);
     const startOffset = maxOffset > 0 ? Math.random() * maxOffset : 0;
     src.start(t0, startOffset);

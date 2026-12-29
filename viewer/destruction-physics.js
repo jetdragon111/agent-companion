@@ -413,7 +413,7 @@ export class SeveredDebrisManager {
     return item;
   }
 
-  update(dt, engine, onSfx = null) {
+  update(dt, engine, onSfx = null, onExpired = null) {
     if (this.debris.length === 0) return;
     const safeDt = Math.max(0, Math.min(Number(dt) || 0, 0.05));
     const W = engine?.canvasWidth || 1752;
@@ -496,6 +496,9 @@ export class SeveredDebrisManager {
 
       if (d.opacity <= 0.005 || d.age > 16.0) {
         this.debris.splice(i, 1);
+        if (typeof onExpired === "function") {
+          onExpired(d.partId, d.renderPartIds);
+        }
       }
     }
   }
@@ -543,7 +546,7 @@ export class OrdnanceManager {
 
   launchStickyBomb(ctrl, hit, rig, opts = {}) {
     if (!ctrl || !hit) return null;
-    const target = ctrl._resolveTargetLayer(hit);
+    const target = ctrl.resolveTargetLayer(hit);
     if (!target) return null;
 
     const eng = ctrl.engine;
@@ -589,7 +592,6 @@ export class OrdnanceManager {
       blinkPhase: 0,
       beepAcc: 0,
       brushProgress: 0,
-      rig,
     };
 
     // Generous safety cap against runaway spam without silently deleting earlier planted bombs
@@ -606,9 +608,7 @@ export class OrdnanceManager {
     if (ctrl.hasWorkingVision() && rig?.stateName !== "sleeping") {
       ctrl.updateThreatPointer(worldPt.x, worldPt.y, true);
     }
-    if (ctrl._canPlayToolSfx("dmg_sticky_throw", 0.06)) {
-      ctrl.onSfx("dmg_sticky_throw", {});
-    }
+    ctrl.tryPlayToolSfx("dmg_sticky_throw", 0.06);
     return item;
   }
 
@@ -617,7 +617,7 @@ export class OrdnanceManager {
     // Check if an actively guarding arm moved physically in front of the landing coordinates!
     if (eng && typeof eng.hitTestCanvasPoint === "function") {
       const liveHit = eng.hitTestCanvasPoint(item.targetX, item.targetY);
-      const resolved = liveHit ? ctrl._resolveTargetLayer(liveHit) : null;
+      const resolved = liveHit ? ctrl.resolveTargetLayer(liveHit) : null;
       if (resolved && !ctrl.debris.isSevered(resolved.layerId)) {
         item.partId = resolved.layerId;
         item.lx = resolved.lx;
@@ -640,29 +640,17 @@ export class OrdnanceManager {
     item.x = item.targetX;
     item.y = item.targetY;
 
-    const armKey = item.partId === "arm_left" ? "left" : item.partId === "arm_right" ? "right" : null;
-    if (armKey) {
-      const pose = ctrl._armPoses?.[armKey] || "normal";
-      const bone = ctrl._armBones?.[armKey]?.[pose] || ctrl._armBones?.[armKey]?.normal;
-      if (bone && typeof ctrl._projectArmPoint === "function") {
-        const uv = ctrl._projectArmPoint(bone, item.lx, item.ly);
-        if (uv) {
-          item.sleeveT = uv.t;
-          item.sleeveS = uv.s;
-        }
-      }
+    const uv = ctrl.projectArmPointForPart(item.partId, item.lx, item.ly);
+    if (uv) {
+      item.sleeveT = uv.t;
+      item.sleeveS = uv.s;
     }
 
-    if (ctrl._canPlayToolSfx("dmg_sticky_attach", 0.08)) {
-      ctrl.onSfx("dmg_sticky_attach", {});
-    }
+    ctrl.tryPlayToolSfx("dmg_sticky_attach", 0.08);
     if (eng?.vfx?.spawnPartShortCircuit) {
       eng.vfx.spawnPartShortCircuit(item.x, item.y, 0.55);
     }
-    if (ctrl._bubbleCooldown <= 0) {
-      ctrl.onBubble("bomb_attached");
-      ctrl._bubbleCooldown = 3.8;
-    }
+    ctrl.tryEmitBubble("bomb_attached", 3.8);
   }
 
   syncArmPose(layerId, bone, unprojectFn) {
@@ -736,13 +724,11 @@ export class OrdnanceManager {
           it.beepAcc += safeDt * blinkHz;
           if (it.beepAcc >= 1.0) {
             it.beepAcc -= 1.0;
-            if (ctrl._canPlayToolSfx("dmg_sticky_beep", 0.09)) {
-              ctrl.onSfx("dmg_sticky_beep", { urgency });
-            }
+            ctrl.tryPlayToolSfx("dmg_sticky_beep", 0.09, { urgency });
           }
           if (it.fuse <= 0) {
             this.items.splice(i, 1);
-            ctrl._detonateStickyBomb(it, rig || it.rig);
+            ctrl.detonateStickyBomb(it, rig);
             continue;
           }
         }
@@ -801,7 +787,6 @@ export class DanglingCableManager {
   hasMovingCables() {
     for (let i = 0; i < this.items.length; i++) {
       const it = this.items[i];
-      if (it.detached) return true;
       if (Math.abs(it.v0) + Math.abs(it.v1) + Math.abs(it.v2) > 0.18) return true;
     }
     return false;
@@ -864,9 +849,6 @@ export class DanglingCableManager {
         restA1,
         restA2,
         massScale,
-        detached: false,
-        fallVy: 0,
-        fallVx: 0,
         opacity: 1.0,
         worldX: worldPt.x,
         worldY: worldPt.y,
@@ -905,7 +887,6 @@ export class DanglingCableManager {
     const clamped = clamp(Number(dv) || 0, -3.2, 3.2);
     for (let i = 0; i < this.items.length; i++) {
       const it = this.items[i];
-      if (it.detached) continue;
       const flipSign = it.flipX ? -1 : 1;
       const d = clamped * flipSign * (0.45 / Math.max(0.7, it.massScale || 1.0));
       it.v0 = clamp(it.v0 + d * 0.55, -4.5, 4.5);
@@ -923,19 +904,6 @@ export class DanglingCableManager {
     const vfx = engine?.vfx;
     for (let i = this.items.length - 1; i >= 0; i--) {
       const it = this.items[i];
-      if (it.detached) {
-        it.fallVy += 1950 * safeDt;
-        it.worldX += it.fallVx * safeDt;
-        it.worldY += it.fallVy * safeDt;
-        it.opacity = clamp(it.opacity - safeDt * 1.9, 0, 1);
-        it.a0 += (it.restA0 - it.a0) * Math.min(1, safeDt * 4.0);
-        it.a1 += (it.restA1 - it.a1) * Math.min(1, safeDt * 4.0);
-        it.a2 += (it.restA2 - it.a2) * Math.min(1, safeDt * 4.0);
-        if (it.opacity <= 0.01) {
-          this.items.splice(i, 1);
-        }
-        continue;
-      }
 
       const worldPt =
         engine && typeof engine.transformLayerPoint === "function"

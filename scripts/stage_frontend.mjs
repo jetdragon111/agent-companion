@@ -15,16 +15,57 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { PNG_SIG, paeth, decodeRgbaPng } from "./lib/png_rgba.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.dirname(__dirname);
 const DIST = path.join(ROOT, "dist");
 const CACHE_DIR = path.join(ROOT, ".cache", "staged_webp");
+const STAT_INDEX_PATH = path.join(CACHE_DIR, "stat-index.json");
 const VIEWER_SRC = path.join(ROOT, "viewer");
 const ASSETS_SRC = path.join(ROOT, "assets");
 const WEBP_CACHE_VERSION = "webp-lossless-q100-m6-v2";
 const INTERNAL_RESIZE_SCALE = 0.75;
 const DANGLING_RESIZE_SCALE = 0.5;
+
+let _statIndexCache = null;
+let _statIndexDirty = false;
+function loadStatIndex() {
+  if (_statIndexCache) return _statIndexCache;
+  try {
+    if (fs.existsSync(STAT_INDEX_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(STAT_INDEX_PATH, "utf-8"));
+      if (parsed && typeof parsed === "object") {
+        _statIndexCache = parsed;
+        return _statIndexCache;
+      }
+    }
+  } catch (_) {}
+  _statIndexCache = {};
+  return _statIndexCache;
+}
+function saveStatIndex() {
+  if (!_statIndexDirty || !_statIndexCache) return;
+  try {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    fs.writeFileSync(STAT_INDEX_PATH, JSON.stringify(_statIndexCache), "utf-8");
+    _statIndexDirty = false;
+  } catch (_) {}
+}
+function getFileSha256Fast(srcPath) {
+  const st = fs.statSync(srcPath);
+  const rel = path.relative(ROOT, srcPath).replace(/\\/g, "/");
+  const idx = loadStatIndex();
+  const prev = idx[rel];
+  if (prev && prev.size === st.size && prev.mtimeMs === st.mtimeMs && typeof prev.sha256 === "string") {
+    return { size: st.size, sha256: prev.sha256 };
+  }
+  const buf = fs.readFileSync(srcPath);
+  const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+  idx[rel] = { size: st.size, mtimeMs: st.mtimeMs, sha256 };
+  _statIndexDirty = true;
+  return { size: st.size, sha256 };
+}
 
 // Single-codebase edition selector:
 //   - "full" (default): includes opt-in 2.5D Destruction Mode (modules + internal/guard layers)
@@ -56,8 +97,6 @@ const LITE_EXCLUDED_VIEWER_FILES = new Set([
   "destruction-physics.js",
 ]);
 
-const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-
 // Precomputed CRC32 table for PNG chunk writing
 const CRC_TABLE = new Uint32Array(256);
 for (let n = 0; n < 256; n++) {
@@ -84,96 +123,6 @@ function makePngChunk(type, data) {
   if (len > 0) data.copy(out, 8);
   out.writeUInt32BE(crc32(out.subarray(4, 8 + len)), 8 + len);
   return out;
-}
-
-function paeth(a, b, c) {
-  const p = a + b - c;
-  const pa = Math.abs(p - a);
-  const pb = Math.abs(p - b);
-  const pc = Math.abs(p - c);
-  if (pa <= pb && pa <= pc) return a;
-  if (pb <= pc) return b;
-  return c;
-}
-
-function decodeRgbaPng(buf) {
-  if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIG)) return null;
-  let offset = 8;
-  let width = 0;
-  let height = 0;
-  let bitDepth = 0;
-  let colorType = 0;
-  let interlace = 0;
-  const idatChunks = [];
-
-  while (offset + 12 <= buf.length) {
-    const len = buf.readUInt32BE(offset);
-    const type = buf.toString("ascii", offset + 4, offset + 8);
-    const dataStart = offset + 8;
-    const dataEnd = dataStart + len;
-    if (dataEnd + 4 > buf.length) return null;
-
-    if (type === "IHDR") {
-      width = buf.readUInt32BE(dataStart);
-      height = buf.readUInt32BE(dataStart + 4);
-      bitDepth = buf[dataStart + 8];
-      colorType = buf[dataStart + 9];
-      interlace = buf[dataStart + 12];
-    } else if (type === "IDAT") {
-      idatChunks.push(buf.subarray(dataStart, dataEnd));
-    } else if (type === "IEND") {
-      break;
-    }
-    offset = dataEnd + 4;
-  }
-
-  // Only handle non-interlaced 8-bit RGBA PNGs (standard layer format)
-  if (width <= 0 || height <= 0 || bitDepth !== 8 || colorType !== 6 || interlace !== 0) {
-    return null;
-  }
-
-  const raw = zlib.inflateSync(Buffer.concat(idatChunks));
-  const bpp = 4;
-  const stride = width * bpp;
-  if (raw.length < (stride + 1) * height) return null;
-
-  const rgba = new Uint8Array(width * height * bpp);
-  for (let y = 0; y < height; y++) {
-    const filter = raw[y * (stride + 1)];
-    const srcOff = y * (stride + 1) + 1;
-    const dstOff = y * stride;
-    const prevOff = (y - 1) * stride;
-
-    if (filter === 0) {
-      rgba.set(raw.subarray(srcOff, srcOff + stride), dstOff);
-    } else if (filter === 1) {
-      for (let i = 0; i < stride; i++) {
-        const a = i >= bpp ? rgba[dstOff + i - bpp] : 0;
-        rgba[dstOff + i] = (raw[srcOff + i] + a) & 0xff;
-      }
-    } else if (filter === 2) {
-      for (let i = 0; i < stride; i++) {
-        const b = y > 0 ? rgba[prevOff + i] : 0;
-        rgba[dstOff + i] = (raw[srcOff + i] + b) & 0xff;
-      }
-    } else if (filter === 3) {
-      for (let i = 0; i < stride; i++) {
-        const a = i >= bpp ? rgba[dstOff + i - bpp] : 0;
-        const b = y > 0 ? rgba[prevOff + i] : 0;
-        rgba[dstOff + i] = (raw[srcOff + i] + ((a + b) >>> 1)) & 0xff;
-      }
-    } else if (filter === 4) {
-      for (let i = 0; i < stride; i++) {
-        const a = i >= bpp ? rgba[dstOff + i - bpp] : 0;
-        const b = y > 0 ? rgba[prevOff + i] : 0;
-        const c = y > 0 && i >= bpp ? rgba[prevOff + i - bpp] : 0;
-        rgba[dstOff + i] = (raw[srcOff + i] + paeth(a, b, c)) & 0xff;
-      }
-    } else {
-      return null;
-    }
-  }
-  return { width, height, rgba };
 }
 
 function encodeRgbaPng(rgba, width, height, fast = false) {
@@ -473,7 +422,7 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
 json.dump(results, sys.stdout)
 `;
 
-function computeWebpCacheKey(srcBuf, def, pad, exact, fixedCrop, resizeScale = 1.0) {
+function computeWebpCacheKey(srcSha256, def, pad, exact, fixedCrop, resizeScale = 1.0) {
   const h = crypto.createHash("sha256");
   h.update(WEBP_CACHE_VERSION);
   h.update("|");
@@ -485,7 +434,7 @@ function computeWebpCacheKey(srcBuf, def, pad, exact, fixedCrop, resizeScale = 1
   h.update("|");
   h.update(JSON.stringify(fixedCrop || def?.bbox || null));
   h.update("|");
-  h.update(srcBuf);
+  h.update(srcSha256);
   return h.digest("hex");
 }
 
@@ -604,8 +553,8 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
           if (!isVariant || isInternal) throw new Error(`Missing manifest layer PNG: ${srcPath}`);
           continue;
         }
-        const srcBuf = fs.readFileSync(srcPath);
-        fullBytes += srcBuf.length;
+        const { size: srcSize, sha256: srcSha256 } = getFileSha256Fast(srcPath);
+        fullBytes += srcSize;
 
         const webpName = name.replace(/\.png$/i, ".webp");
         const dstWebpPath = path.join(layersDst, webpName);
@@ -622,7 +571,7 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
           ? INTERNAL_RESIZE_SCALE
           : 1.0;
         const targetBbox = isPose ? (poseSpec?.bbox || null) : (def?.bbox || null);
-        const cacheKey = computeWebpCacheKey(srcBuf, { bbox: targetBbox }, pad, exact, fixedCrop, resizeScale);
+        const cacheKey = computeWebpCacheKey(srcSha256, { bbox: targetBbox }, pad, exact, fixedCrop, resizeScale);
         const cacheWebp = path.join(CACHE_DIR, `${cacheKey}.webp`);
         const cacheMeta = path.join(CACHE_DIR, `${cacheKey}.json`);
 
@@ -789,6 +738,7 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
       "utf-8"
     );
 
+    saveStatIndex();
     return {
       name: manifest.character || path.basename(srcDir),
       copiedLayers,
@@ -802,7 +752,11 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
     };
   }
 
-  for (const { name, def, poseSpec, isVariant, isInternal, isPose, isDangling } of stageTargets) {
+  const orderedPngTargets = [
+    ...stageTargets.filter((t) => !t.isVariant),
+    ...stageTargets.filter((t) => t.isVariant),
+  ];
+  for (const { name, def, poseSpec, isVariant, isInternal, isPose, isDangling } of orderedPngTargets) {
     const srcPath = path.join(layersSrc, name);
     if (!fs.existsSync(srcPath)) {
       if (!isVariant || isInternal) {
@@ -823,7 +777,7 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
       let cropBox = null;
       if (isVariant && isPose && Array.isArray(poseSpec?.cropRect) && poseSpec.cropRect.length === 4) {
         cropBox = poseSpec.cropRect;
-      } else if (isVariant && !isPose && Array.isArray(def.cropRect) && def.cropRect.length === 4) {
+      } else if (isVariant && !isPose && Array.isArray(def?.cropRect) && def.cropRect.length === 4) {
         cropBox = def.cropRect;
       } else {
         let minX = width;
@@ -842,7 +796,7 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
           }
         }
         if (maxX >= minX && maxY >= minY) {
-          const refBbox = isPose ? poseSpec?.bbox : def.bbox;
+          const refBbox = isPose ? poseSpec?.bbox : def?.bbox;
           if (Array.isArray(refBbox) && refBbox.length === 4) {
             minX = Math.min(minX, Math.floor(refBbox[0]));
             minY = Math.min(minY, Math.floor(refBbox[1]));
