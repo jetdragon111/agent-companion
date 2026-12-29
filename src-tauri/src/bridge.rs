@@ -391,13 +391,20 @@ fn build_codex_reply_key(norm_path: &str, turn_id: &str, text: &str) -> String {
     format!("{norm_path}#codex:{turn_id}:{head}")
 }
 
+#[derive(Debug)]
+enum ReplyScanResult {
+    Found(String, Vec<String>),
+    HitUserBoundary,
+    NotFound,
+}
+
 fn parse_latest_reply_from_raw(
     raw: &str,
     norm_path: &str,
     max_sentences: usize,
     max_chars: usize,
     stop_at_user_input: bool,
-) -> Option<(String, Vec<String>)> {
+) -> ReplyScanResult {
     for line in raw.lines().rev() {
         let ln = line.trim();
         if ln.is_empty() {
@@ -416,7 +423,7 @@ fn parse_latest_reply_from_raw(
             if let Some(payload) = map.get("payload") {
                 let ptype = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
                 if stop_at_user_input && matches!(ptype, "task_started" | "user_message") {
-                    return None;
+                    return ReplyScanResult::HitUserBoundary;
                 }
                 if ptype == "task_complete" || ptype == "turn_complete" || ptype == "turn_completed" {
                     let msg = payload
@@ -429,13 +436,13 @@ fn parse_latest_reply_from_raw(
                     if !sents.is_empty() {
                         let turn_id = payload.get("turn_id").and_then(|v| v.as_str()).unwrap_or("");
                         let key = build_codex_reply_key(norm_path, turn_id, &sents[0]);
-                        return Some((key, sents));
+                        return ReplyScanResult::Found(key, sents);
                     }
                 } else if ptype == "item_completed" {
                     if let Some(item) = payload.get("item") {
                         let itype = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
                         if stop_at_user_input && itype == "UserMessage" {
-                            return None;
+                            return ReplyScanResult::HitUserBoundary;
                         }
                         let phase = item.get("phase").and_then(|v| v.as_str()).unwrap_or("");
                         if itype == "AgentMessage" && (phase == "final_answer" || phase == "final") {
@@ -444,7 +451,7 @@ fn parse_latest_reply_from_raw(
                             if !sents.is_empty() {
                                 let turn_id = payload.get("turn_id").and_then(|v| v.as_str()).unwrap_or("");
                                 let key = build_codex_reply_key(norm_path, turn_id, &sents[0]);
-                                return Some((key, sents));
+                                return ReplyScanResult::Found(key, sents);
                             }
                         }
                     }
@@ -457,7 +464,7 @@ fn parse_latest_reply_from_raw(
                 let ptype = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
                 let role = payload.get("role").and_then(|v| v.as_str()).unwrap_or("");
                 if stop_at_user_input && ptype == "message" && role == "user" {
-                    return None;
+                    return ReplyScanResult::HitUserBoundary;
                 }
                 let phase = payload.get("phase").and_then(|v| v.as_str()).unwrap_or("");
                 if ptype == "message" && role == "assistant" && (phase == "final_answer" || phase == "final") {
@@ -470,7 +477,7 @@ fn parse_latest_reply_from_raw(
                             .and_then(|v| v.as_str())
                             .unwrap_or("");
                         let key = build_codex_reply_key(norm_path, turn_id, &sents[0]);
-                        return Some((key, sents));
+                        return ReplyScanResult::Found(key, sents);
                     }
                 }
             }
@@ -480,7 +487,7 @@ fn parse_latest_reply_from_raw(
         // Antigravity transcript.jsonl format
         let src = map.get("source").and_then(|v| v.as_str()).unwrap_or("");
         if stop_at_user_input && (typ == "USER_INPUT" || src == "USER_EXPLICIT") {
-            return None;
+            return ReplyScanResult::HitUserBoundary;
         }
         let status = map.get("status").and_then(|v| v.as_str()).unwrap_or("");
         if status.eq_ignore_ascii_case("CANCELED") {
@@ -512,10 +519,10 @@ fn parse_latest_reply_from_raw(
                 .unwrap_or("");
             let head: String = sents[0].chars().take(28).collect();
             let key = format!("{norm_path}#{step_idx}:{created_at}:{head}");
-            return Some((key, sents));
+            return ReplyScanResult::Found(key, sents);
         }
     }
-    None
+    ReplyScanResult::NotFound
 }
 
 fn read_latest_reply_from_file(
@@ -528,28 +535,19 @@ fn read_latest_reply_from_file(
     const FULL_TAIL_BYTES: u64 = 524_288;
     let norm_path = normalize_transcript_key_path(path);
     let (fast_raw, total_len) = read_tail_utf8_with_len(path, FAST_TAIL_BYTES)?;
-    if let Some(found) =
-        parse_latest_reply_from_raw(&fast_raw, &norm_path, max_sentences, max_chars, stop_at_user_input)
-    {
-        return Some(found);
-    }
-    if stop_at_user_input
-        && fast_raw.lines().rev().any(|ln| {
-            let Ok(v) = serde_json::from_str::<Value>(ln.trim()) else {
-                return false;
-            };
-            let typ = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
-            let src = v.get("source").and_then(|x| x.as_str()).unwrap_or("");
-            typ == "USER_INPUT" || src == "USER_EXPLICIT"
-        })
-    {
-        return None;
+    match parse_latest_reply_from_raw(&fast_raw, &norm_path, max_sentences, max_chars, stop_at_user_input) {
+        ReplyScanResult::Found(k, s) => return Some((k, s)),
+        ReplyScanResult::HitUserBoundary => return None,
+        ReplyScanResult::NotFound => {}
     }
     if total_len <= FAST_TAIL_BYTES {
         return None;
     }
     let (full_raw, _) = read_tail_utf8_with_len(path, FULL_TAIL_BYTES)?;
-    parse_latest_reply_from_raw(&full_raw, &norm_path, max_sentences, max_chars, stop_at_user_input)
+    match parse_latest_reply_from_raw(&full_raw, &norm_path, max_sentences, max_chars, stop_at_user_input) {
+        ReplyScanResult::Found(k, s) => Some((k, s)),
+        _ => None,
+    }
 }
 
 fn extract_latest_reply_info(
@@ -674,6 +672,119 @@ pub struct UiaWatchStatus {
     pub baseline_epoch: u64,
 }
 
+/// Consolidated per-turn Antigravity lifecycle & reply-cursor state shared across
+/// hook POSTs, the `transcript.jsonl` watcher, and scoped Windows UIA streaming.
+#[derive(Default)]
+struct AgyTurnState {
+    active: bool,
+    started_at: f64,
+    epoch: u64,
+    baseline_epoch: u64,
+    uia_stream_active: bool,
+    uia_stream_started_at: f64,
+    last_reply_key: Option<String>,
+    start_reply_key: Option<String>,
+    reply_cursor_seeded: bool,
+}
+
+impl AgyTurnState {
+    fn watch_status(&mut self, now: f64) -> UiaWatchStatus {
+        if self.active && (now - self.started_at) > 240.0 {
+            self.active = false;
+        }
+        UiaWatchStatus {
+            active: self.active,
+            turn_epoch: self.epoch,
+            baseline_epoch: self.baseline_epoch,
+        }
+    }
+
+    fn mark_activity(&mut self, now: f64, new_turn: bool, bump_baseline: bool) {
+        self.active = true;
+        self.started_at = now;
+        if new_turn {
+            self.epoch = self.epoch.wrapping_add(1);
+            self.uia_stream_active = false;
+            self.uia_stream_started_at = 0.0;
+        } else if bump_baseline {
+            self.baseline_epoch = self.baseline_epoch.wrapping_add(1);
+            self.uia_stream_active = false;
+        }
+    }
+
+    fn end_turn(&mut self) {
+        self.active = false;
+    }
+
+    fn seed_initial_if_unset(&mut self, key: Option<String>) {
+        self.reply_cursor_seeded = true;
+        if let Some(k) = key {
+            if self.last_reply_key.is_none() {
+                self.last_reply_key = Some(k.clone());
+            }
+            if self.start_reply_key.is_none() {
+                self.start_reply_key = Some(k);
+            }
+        }
+    }
+
+    fn sync_turn_start_key(&mut self, key: Option<String>) {
+        self.reply_cursor_seeded = true;
+        if let Some(k) = key {
+            self.last_reply_key = Some(k.clone());
+            self.start_reply_key = Some(k);
+        } else {
+            self.start_reply_key = None;
+        }
+    }
+
+    fn is_pre_turn_reply(&self, key: &str) -> bool {
+        self.start_reply_key.as_deref() == Some(key)
+    }
+
+    fn take_stop_uia_info(&mut self, now: f64, reset: bool) -> (bool, f64) {
+        let elapsed = if self.uia_stream_active && self.uia_stream_started_at > 0.0 {
+            (now - self.uia_stream_started_at).max(0.0)
+        } else {
+            0.0
+        };
+        let was_streamed = self.uia_stream_active;
+        if reset {
+            self.uia_stream_active = false;
+            self.uia_stream_started_at = 0.0;
+        }
+        (was_streamed, elapsed)
+    }
+}
+
+fn build_finish_sequence(responding_step: Option<SeqStep>) -> Vec<SeqStep> {
+    let mut steps = Vec::with_capacity(3);
+    if let Some(resp) = responding_step {
+        steps.push(resp);
+    }
+    steps.push(SeqStep {
+        state: "done".to_string(),
+        duration: 3.8,
+        min_duration: 3.8,
+        detail: "done".to_string(),
+        camera: None,
+        bubble: String::new(),
+        bubbles: Vec::new(),
+        extract_bubble: false,
+    });
+    steps.push(SeqStep {
+        state: "idle".to_string(),
+        duration: 0.0,
+        min_duration: 0.0,
+        detail: String::new(),
+        camera: None,
+        bubble: String::new(),
+        bubbles: Vec::new(),
+        extract_bubble: false,
+    });
+    steps
+}
+
 struct InnerState {
     seq: u64,
     timer_gen: u64,
@@ -681,20 +792,11 @@ struct InnerState {
     work_sec: f64,
     idle_sec: f64,
     work_last_ts: f64,
-    last_reply_key: Option<String>,
-    turn_start_reply_key: Option<String>,
-    reply_cursor_seeded: bool,
     active_agent: Option<AgentKind>,
     last_agent: Option<AgentKind>,
     active_agent_updated_at: f64,
     codex_turn_active_until: f64,
-    turn_active: bool,
-    turn_started_at: f64,
-    turn_epoch: u64,
-    baseline_epoch: u64,
-    uia_stream_active_this_turn: bool,
-    uia_stream_started_at: f64,
-    uia_stream_bubbles: Vec<String>,
+    turn: AgyTurnState,
     announced_heads: Vec<(f64, String)>,
     active_transcript_hint: Option<PathBuf>,
     active_codex_transcript_hint: Option<PathBuf>,
@@ -730,20 +832,11 @@ impl StateHub {
                 work_sec: 0.0,
                 idle_sec: 0.0,
                 work_last_ts: now,
-                last_reply_key: None,
-                turn_start_reply_key: None,
-                reply_cursor_seeded: false,
                 active_agent: None,
                 last_agent: None,
                 active_agent_updated_at: 0.0,
                 codex_turn_active_until: 0.0,
-                turn_active: false,
-                turn_started_at: 0.0,
-                turn_epoch: 0,
-                baseline_epoch: 0,
-                uia_stream_active_this_turn: false,
-                uia_stream_started_at: 0.0,
-                uia_stream_bubbles: Vec::new(),
+                turn: AgyTurnState::default(),
                 announced_heads: Vec::new(),
                 active_transcript_hint: None,
                 active_codex_transcript_hint: None,
@@ -771,21 +864,18 @@ impl StateHub {
 
     pub fn seed_initial_reply_key_if_unset(&self, key: Option<String>) {
         let mut g = self.lock_inner();
-        g.reply_cursor_seeded = true;
-        if let Some(k) = key {
-            if g.last_reply_key.is_none() {
-                g.last_reply_key = Some(k.clone());
-            }
-            if g.turn_start_reply_key.is_none() {
-                g.turn_start_reply_key = Some(k);
-            }
-        }
+        g.turn.seed_initial_if_unset(key);
+    }
+
+    pub fn record_turn_start_reply_key(&self, key: Option<String>) {
+        let mut g = self.lock_inner();
+        g.turn.sync_turn_start_key(key);
     }
 
     pub fn record_announced_reply_key(&self, key: String) {
         let mut g = self.lock_inner();
-        g.reply_cursor_seeded = true;
-        g.last_reply_key = Some(key);
+        g.turn.reply_cursor_seeded = true;
+        g.turn.last_reply_key = Some(key);
     }
 
     /// Lock-free, zero-allocation state category read for background pollers.
@@ -1196,14 +1286,7 @@ impl StateHub {
 
     pub fn uia_watch_status(&self) -> UiaWatchStatus {
         let mut g = self.lock_inner();
-        if g.turn_active && (now_secs() - g.turn_started_at) > 240.0 {
-            g.turn_active = false;
-        }
-        UiaWatchStatus {
-            active: g.turn_active,
-            turn_epoch: g.turn_epoch,
-            baseline_epoch: g.baseline_epoch,
-        }
+        g.turn.watch_status(now_secs())
     }
 
     /// Block with 0% CPU while no Antigravity turn is active; wakes immediately on `mark_turn_activity()`.
@@ -1231,18 +1314,7 @@ impl StateHub {
     pub fn mark_turn_activity(&self, new_turn: bool, bump_baseline: bool) {
         {
             let mut g = self.lock_inner();
-            g.turn_active = true;
-            g.turn_started_at = now_secs();
-            if new_turn {
-                g.turn_epoch = g.turn_epoch.wrapping_add(1);
-                g.uia_stream_active_this_turn = false;
-                g.uia_stream_started_at = 0.0;
-                g.uia_stream_bubbles.clear();
-            } else if bump_baseline {
-                g.baseline_epoch = g.baseline_epoch.wrapping_add(1);
-                g.uia_stream_active_this_turn = false;
-                g.uia_stream_bubbles.clear();
-            }
+            g.turn.mark_activity(now_secs(), new_turn, bump_baseline);
         }
         self.uia_wake.notify();
     }
@@ -1250,7 +1322,7 @@ impl StateHub {
     pub fn mark_turn_ended(&self) {
         {
             let mut g = self.lock_inner();
-            g.turn_active = false;
+            g.turn.end_turn();
         }
         self.uia_wake.notify();
     }
@@ -1283,11 +1355,11 @@ impl StateHub {
 
         let (should_broadcast, schedule_timer, gen, filtered) = {
             let mut g = self.lock_inner();
-            if !g.turn_active {
+            if !g.turn.active {
                 return;
             }
             let now = now_secs();
-            g.turn_started_at = now;
+            g.turn.started_at = now;
             let already_resp = g.current.state == "responding";
             let same_bubbles = clean == g.current.bubbles || (clean.is_empty() && already_resp);
             if already_resp && same_bubbles && !is_final {
@@ -1295,7 +1367,7 @@ impl StateHub {
             } else {
                 let newly = Self::prune_and_filter_announced(&mut g, clean.clone());
                 if !clean.is_empty() && newly.is_empty() {
-                    if is_final && (already_resp || g.uia_stream_active_this_turn) {
+                    if is_final && (already_resp || g.turn.uia_stream_active) {
                         // All sentences were already announced during live streaming of this turn;
                         // upgrade the pending decay timer to `done -> idle` without re-sending duplicate bubbles.
                         g.timer_gen = g.timer_gen.wrapping_add(1);
@@ -1308,12 +1380,9 @@ impl StateHub {
                         (false, false, g.timer_gen, Vec::new())
                     }
                 } else {
-                    if !g.uia_stream_active_this_turn {
-                        g.uia_stream_active_this_turn = true;
-                        g.uia_stream_started_at = now;
-                    }
-                    if !clean.is_empty() {
-                        g.uia_stream_bubbles = clean.clone();
+                    if !g.turn.uia_stream_active {
+                        g.turn.uia_stream_active = true;
+                        g.turn.uia_stream_started_at = now;
                     }
                     g.timer_gen = g.timer_gen.wrapping_add(1);
                     (true, true, g.timer_gen, newly)
@@ -1356,33 +1425,7 @@ impl StateHub {
                     g.timer_gen == gen && g.current.state == "responding"
                 };
                 if valid {
-                    let _ = hub.set_sequence(
-                        vec![
-                            SeqStep {
-                                state: "done".to_string(),
-                                duration: 3.8,
-                                min_duration: 3.8,
-                                detail: "done".to_string(),
-                                camera: None,
-                                bubble: String::new(),
-                                bubbles: Vec::new(),
-                                extract_bubble: false,
-                            },
-                            SeqStep {
-                                state: "idle".to_string(),
-                                duration: 0.0,
-                                min_duration: 0.0,
-                                detail: String::new(),
-                                camera: None,
-                                bubble: String::new(),
-                                bubbles: Vec::new(),
-                                extract_bubble: false,
-                            },
-                        ],
-                        "uia-finish",
-                        "done",
-                        None,
-                    );
+                    let _ = hub.set_sequence(build_finish_sequence(None), "uia-finish", "done", None);
                 }
             } else {
                 // Transition to `working` atomically on matching `gen`, then arm a 300s safety TTL to `idle`
@@ -1427,10 +1470,10 @@ impl StateHub {
     pub fn on_uia_waiting_state(self: &Arc<Self>, waiting: bool, detail: &str, bubble: &str) {
         let transition = {
             let mut g = self.lock_inner();
-            if !g.turn_active {
+            if !g.turn.active {
                 return;
             }
-            g.turn_started_at = now_secs();
+            g.turn.started_at = now_secs();
             if waiting {
                 if g.current.state == "waiting"
                     && (g.current.detail == detail || g.current.source == "watcher")
@@ -1474,11 +1517,7 @@ impl StateHub {
     pub fn sync_turn_cursor(&self, transcript_path: Option<&str>) {
         let key = extract_latest_reply_info(transcript_path, 3, 96, 240.0, false).map(|(k, _)| k);
         let mut g = self.lock_inner();
-        g.reply_cursor_seeded = true;
-        if let Some(k) = key {
-            g.last_reply_key = Some(k.clone());
-            g.turn_start_reply_key = Some(k);
-        }
+        g.turn.sync_turn_start_key(key);
     }
 
     pub fn consume_new_reply(&self, transcript_path: Option<&str>) -> Vec<String> {
@@ -1486,17 +1525,15 @@ impl StateHub {
             return Vec::new();
         };
         let mut g = self.lock_inner();
-        if !g.reply_cursor_seeded {
-            g.reply_cursor_seeded = true;
-            g.last_reply_key = Some(key);
+        if !g.turn.reply_cursor_seeded {
+            g.turn.reply_cursor_seeded = true;
+            g.turn.last_reply_key = Some(key);
             return Vec::new();
         }
-        if g.last_reply_key.as_deref() == Some(key.as_str())
-            || g.turn_start_reply_key.as_deref() == Some(key.as_str())
-        {
+        if g.turn.last_reply_key.as_deref() == Some(key.as_str()) || g.turn.is_pre_turn_reply(&key) {
             return Vec::new();
         }
-        g.last_reply_key = Some(key);
+        g.turn.last_reply_key = Some(key);
         Self::prune_and_filter_announced(&mut g, sents)
     }
 
@@ -1514,13 +1551,12 @@ impl StateHub {
             return Vec::new();
         };
         let mut g = self.lock_inner();
-        if require_new_this_turn && g.turn_start_reply_key.as_deref() == Some(key.as_str()) {
+        if require_new_this_turn && g.turn.is_pre_turn_reply(&key) {
             return Vec::new();
         }
-        g.reply_cursor_seeded = true;
-        g.last_reply_key = Some(key);
-        let _ = Self::prune_and_filter_announced(&mut g, sents.clone());
-        sents
+        g.turn.reply_cursor_seeded = true;
+        g.turn.last_reply_key = Some(key);
+        Self::prune_and_filter_announced(&mut g, sents)
     }
 
     /// Handle a completed text-only final reply detected by either the Antigravity
@@ -1561,20 +1597,20 @@ impl StateHub {
             if Self::should_ignore_for_arbitration(&g, watcher_source, incoming_preview_state, now) {
                 return;
             }
-            if g.turn_start_reply_key.as_deref() == Some(reply_key.as_str()) {
+            if g.turn.is_pre_turn_reply(&reply_key) {
                 return;
             }
-            let already_same_key = g.last_reply_key.as_deref() == Some(reply_key.as_str());
+            let already_same_key = g.turn.last_reply_key.as_deref() == Some(reply_key.as_str());
             if already_same_key && !is_active_agent_state(&g.current.state) {
                 return;
             }
             if kind == AgentKind::Antigravity {
-                g.turn_active = false;
+                g.turn.end_turn();
             } else if kind == AgentKind::Codex {
                 g.codex_turn_active_until = 0.0;
             }
-            g.reply_cursor_seeded = true;
-            g.last_reply_key = Some(reply_key);
+            g.turn.reply_cursor_seeded = true;
+            g.turn.last_reply_key = Some(reply_key);
             let fresh = if already_same_key {
                 Vec::new()
             } else {
@@ -1597,36 +1633,11 @@ impl StateHub {
             return;
         }
 
-        let make_finish_tail = || {
-            vec![
-                SeqStep {
-                    state: "done".to_string(),
-                    duration: 3.8,
-                    min_duration: 3.8,
-                    detail: "done".to_string(),
-                    camera: None,
-                    bubble: String::new(),
-                    bubbles: Vec::new(),
-                    extract_bubble: false,
-                },
-                SeqStep {
-                    state: "idle".to_string(),
-                    duration: 0.0,
-                    min_duration: 0.0,
-                    detail: String::new(),
-                    camera: None,
-                    bubble: String::new(),
-                    bubbles: Vec::new(),
-                    extract_bubble: false,
-                },
-            ]
-        };
-
         if !fresh_final.is_empty() {
             if cur_source == stop_src && self.enrich_active_responding(fresh_final.clone()) {
                 return;
             }
-            let mut steps = vec![SeqStep {
+            let steps = build_finish_sequence(Some(SeqStep {
                 state: "responding".to_string(),
                 duration: 2.0,
                 min_duration: 1.4,
@@ -1635,15 +1646,13 @@ impl StateHub {
                 bubble: String::new(),
                 bubbles: fresh_final,
                 extract_bubble: false,
-            }];
-            steps.extend(make_finish_tail());
+            }));
             let _ = self.set_sequence(steps, watcher_source, "replying", transcript_path);
         } else if (cur_state == "responding" || cur_state == "working" || cur_state == "thinking")
             && AgentKind::from_source(&cur_source) == kind
         {
-            let mut steps = Vec::new();
-            if cur_state == "responding" {
-                steps.push(SeqStep {
+            let resp = if cur_state == "responding" {
+                Some(SeqStep {
                     state: "responding".to_string(),
                     duration: 0.9,
                     min_duration: 0.9,
@@ -1652,10 +1661,11 @@ impl StateHub {
                     bubble: String::new(),
                     bubbles: Vec::new(),
                     extract_bubble: false,
-                });
-            }
-            steps.extend(make_finish_tail());
-            let _ = self.set_sequence(steps, watcher_source, "done", transcript_path);
+                })
+            } else {
+                None
+            };
+            let _ = self.set_sequence(build_finish_sequence(resp), watcher_source, "done", transcript_path);
         }
     }
 
@@ -1736,36 +1746,24 @@ impl StateHub {
             }
         }
 
-        let (gen, uia_already_streamed, uia_elapsed, uia_cached_bubbles) = {
+        let (gen, uia_already_streamed, uia_elapsed) = {
             let mut g = self.lock_inner();
             let now = now_secs();
             if Self::should_ignore_for_arbitration(&g, source, &steps[0].state, now) {
                 return Ok(g.current.clone());
             }
             g.timer_gen = g.timer_gen.wrapping_add(1);
-            let elapsed = if g.uia_stream_active_this_turn && g.uia_stream_started_at > 0.0 {
-                (now - g.uia_stream_started_at).max(0.0)
-            } else {
-                0.0
-            };
-            let was_streamed = g.uia_stream_active_this_turn;
-            let cached = g.uia_stream_bubbles.clone();
-            if source == "hook:Stop" {
-                g.uia_stream_active_this_turn = false;
-                g.uia_stream_started_at = 0.0;
-                g.uia_stream_bubbles.clear();
-            }
-            (g.timer_gen, was_streamed, elapsed, cached)
+            let (was_streamed, elapsed) = g.turn.take_stop_uia_info(now, source == "hook:Stop");
+            (g.timer_gen, was_streamed, elapsed)
         };
 
         let first = &steps[0];
         let first_need_extract =
             first.extract_bubble && first.bubble.is_empty() && first.bubbles.is_empty();
-        let mut first_bubbles =
+        // When UIA already streamed this turn's bubbles live, never re-broadcast cached duplicates
+        // or spin a redundant disk retry loop — emit only brand-new trailing sentences if any.
+        let first_bubbles =
             self.resolve_step_bubbles(first, transcript_path.as_deref(), first_need_extract);
-        if first_bubbles.is_empty() && first_need_extract && !uia_cached_bubbles.is_empty() {
-            first_bubbles = uia_cached_bubbles.clone();
-        }
         let first_b = first_bubbles.first().cloned().unwrap_or_default();
         let first_detail = if first.detail.is_empty() {
             detail
@@ -1785,7 +1783,8 @@ impl StateHub {
             return Ok(self.snapshot());
         };
 
-        if steps.len() > 1 || (first_need_extract && first_bubbles.is_empty()) {
+        let allow_bubble_retry = first_need_extract && first_bubbles.is_empty() && !uia_already_streamed;
+        if steps.len() > 1 || allow_bubble_retry {
             let hub = Arc::clone(self);
             let src = source.to_string();
             let stop_fast_finish =
@@ -1823,7 +1822,7 @@ impl StateHub {
                         if idx == 0 && stop_fast_finish {
                             // Live UIA streaming already played `responding` & bubbles in real time;
                             // transition briskly into `done` (bubbles stay readable independently).
-                            dur = if step_bubbles.len() > uia_cached_bubbles.len() {
+                            dur = if !step_bubbles.is_empty() {
                                 1.2
                             } else {
                                 0.7
@@ -1844,7 +1843,7 @@ impl StateHub {
                         let retry_deadline = start_t + Duration::from_millis(1400);
                         let mut next_retry = start_t + Duration::from_millis(160);
                         let mut waiting_for_bubble =
-                            idx == 0 && first_need_extract && cur_first_bubbles.is_empty();
+                            idx == 0 && allow_bubble_retry && cur_first_bubbles.is_empty();
 
                         loop {
                             let now_inst = tokio::time::Instant::now();
@@ -1918,19 +1917,34 @@ impl StateHub {
             .map(|s| s.to_string())
             .filter(|s| !s.is_empty());
 
-        // Guard out-of-order async Codex PreToolUse/PostToolUse hooks from clobbering `waiting`
-        // or a just-finished `Stop`/`FinalReply` turn.
-        if matches!(source, "codex:hook:PreToolUse" | "codex:hook:PostToolUse") {
-            let incoming_is_err = data
+        // Guard out-of-order PostToolUse hooks from clobbering `waiting`, `responding`/`done`,
+        // or a just-emitted `AllToolsDone` -> `thinking` transition.
+        if matches!(
+            source,
+            "hook:PostToolUse" | "codex:hook:PreToolUse" | "codex:hook:PostToolUse"
+        ) {
+            let incoming_state = data
                 .get("state")
                 .and_then(|v| v.as_str())
-                .map(|s| s.eq_ignore_ascii_case("error"))
-                .unwrap_or(false);
+                .unwrap_or("");
+            let incoming_is_err = incoming_state.eq_ignore_ascii_case("error");
             if !incoming_is_err {
                 let g = self.lock_inner();
                 let cur_kind = AgentKind::from_source(&g.current.source);
                 let age = now_secs() - g.current.updated_at;
-                if cur_kind == AgentKind::Codex
+                if source == "hook:PostToolUse"
+                    && incoming_state.eq_ignore_ascii_case("working")
+                    && cur_kind == AgentKind::Antigravity
+                    && (matches!(g.current.state.as_str(), "waiting" | "responding" | "done")
+                        || (g.current.state == "thinking"
+                            && g.current.source == "watcher"
+                            && g.current.detail == "analyzing results"
+                            && age < 1.5))
+                {
+                    return Ok(g.current.clone());
+                }
+                if matches!(source, "codex:hook:PreToolUse" | "codex:hook:PostToolUse")
+                    && cur_kind == AgentKind::Codex
                     && (g.current.state == "waiting"
                         || (matches!(g.current.state.as_str(), "responding" | "done" | "idle")
                             && matches!(g.current.source.as_str(), "codex:hook:Stop" | "codex:watcher")
@@ -2024,7 +2038,7 @@ impl StateHub {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 if extract_bubble && bubble.is_empty() && bubbles.is_empty() && !inline_sents.is_empty() {
-                    bubbles = inline_sents.clone();
+                    bubbles = self.filter_new_bubbles(inline_sents.clone());
                 }
                 steps.push(SeqStep {
                     state,
@@ -2069,7 +2083,7 @@ impl StateHub {
 
         if data.get("onlyIfNewReply").and_then(|v| v.as_bool()).unwrap_or(false) {
             let fresh = if !inline_sents.is_empty() {
-                inline_sents
+                self.filter_new_bubbles(inline_sents)
             } else {
                 self.consume_new_reply(transcript_path.as_deref())
             };
@@ -2144,6 +2158,7 @@ fn build_reply_key(path: &Path, obj: &Value, first_sentence: &str) -> String {
 #[derive(Debug, Clone)]
 enum TranscriptEvent {
     UserPrompt {
+        pre_turn_reply_key: Option<String>,
         sig: String,
     },
     SystemWake {
@@ -2170,7 +2185,7 @@ enum TranscriptEvent {
 impl TranscriptEvent {
     fn sig(&self) -> &str {
         match self {
-            TranscriptEvent::UserPrompt { sig }
+            TranscriptEvent::UserPrompt { sig, .. }
             | TranscriptEvent::SystemWake { sig }
             | TranscriptEvent::PlannerStep { sig, .. }
             | TranscriptEvent::ToolError { sig, .. }
@@ -2189,96 +2204,6 @@ fn is_finished_agy_tool_status(status: &str) -> bool {
 
 fn is_error_agy_tool_status(status: &str) -> bool {
     matches!(status, "ERROR" | "FAILED")
-}
-
-#[cfg(test)]
-fn parse_latest_transcript_event_from_raw(raw: &str) -> Option<TranscriptEvent> {
-    let mut done_tool_results: usize = 0;
-
-    for line in raw.lines().rev() {
-        let ln = line.trim();
-        if ln.is_empty() {
-            continue;
-        }
-        let Ok(obj) = serde_json::from_str::<Value>(ln) else {
-            continue;
-        };
-        let typ = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
-        let src = obj.get("source").and_then(|v| v.as_str()).unwrap_or("");
-        let status = obj.get("status").and_then(|v| v.as_str()).unwrap_or("");
-        let step_idx = obj.get("step_index").map(|v| v.to_string()).unwrap_or_default();
-        let created_at = obj.get("created_at").and_then(|v| v.as_str()).unwrap_or("");
-
-        // Brand-new user message before any model response -> agent is now thinking
-        if typ == "USER_INPUT" || src == "USER_EXPLICIT" {
-            return Some(TranscriptEvent::UserPrompt {
-                sig: format!("user|{step_idx}|{created_at}"),
-            });
-        }
-
-        // Background task / wakeup system message -> agent is thinking about the result
-        if typ == "SYSTEM_MESSAGE" && done_tool_results == 0 {
-            let content = obj.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            if !content.contains("was canceled") {
-                return Some(TranscriptEvent::SystemWake {
-                    sig: format!("sys|{step_idx}|{created_at}"),
-                });
-            }
-            continue;
-        }
-
-        // Count completed (DONE / ERROR / CANCELED) tool results written AFTER the latest PLANNER_RESPONSE
-        if typ == "GENERIC" || typ == "TOOL_RESULT" {
-            if is_finished_agy_tool_status(status) {
-                if done_tool_results == 0 && is_error_agy_tool_status(status) {
-                    return Some(TranscriptEvent::ToolError {
-                        detail: "tool error".to_string(),
-                        sig: format!("err|{step_idx}|{created_at}"),
-                    });
-                }
-                done_tool_results += 1;
-            }
-            continue;
-        }
-
-        if typ == "PLANNER_RESPONSE" {
-            let tc_count = obj
-                .get("tool_calls")
-                .and_then(|v| v.as_array())
-                .map(|a| a.len())
-                .unwrap_or(0);
-            let all_tools_done = tc_count > 0 && done_tool_results >= tc_count;
-            let base = step_signature(&obj);
-            let phase = if tc_count == 0 {
-                "reply"
-            } else if all_tools_done {
-                "done"
-            } else {
-                "run"
-            };
-            return Some(TranscriptEvent::PlannerStep {
-                obj,
-                all_tools_done,
-                sig: format!("plan|{phase}|{base}"),
-            });
-        }
-    }
-    None
-}
-
-#[cfg(test)]
-fn read_latest_transcript_event(path: &Path) -> Option<TranscriptEvent> {
-    const FAST_TAIL_BYTES: u64 = 16_384;
-    const FULL_TAIL_BYTES: u64 = 524_288;
-    let (fast_raw, total_len) = read_tail_utf8_with_len(path, FAST_TAIL_BYTES)?;
-    if let Some(ev) = parse_latest_transcript_event_from_raw(&fast_raw) {
-        return Some(ev);
-    }
-    if total_len <= FAST_TAIL_BYTES {
-        return None;
-    }
-    let (full_raw, _) = read_tail_utf8_with_len(path, FULL_TAIL_BYTES)?;
-    parse_latest_transcript_event_from_raw(&full_raw)
 }
 
 /// Chronological incremental parser for newly appended Antigravity `transcript.jsonl` lines.
@@ -2324,6 +2249,7 @@ fn parse_agy_delta_chunk(
             running_keepalive = None;
             last_mid_reply_key = None;
             user_prompt = Some(TranscriptEvent::UserPrompt {
+                pre_turn_reply_key: None,
                 sig: format!("user|{step_idx}|{created_at}"),
             });
             continue;
@@ -2436,14 +2362,6 @@ fn parse_agy_delta_chunk(
         .or(running_keepalive)
         .or(system_wake)
         .or(user_prompt)
-}
-
-#[cfg(test)]
-fn read_latest_planner_step(path: &Path) -> Option<Value> {
-    match read_latest_transcript_event(path) {
-        Some(TranscriptEvent::PlannerStep { obj, .. }) => Some(obj),
-        _ => None,
-    }
 }
 
 fn step_signature(obj: &Value) -> String {
@@ -2611,12 +2529,16 @@ fn poll_transcripts_tiered(
             continue;
         }
         let pending = pending_tools.entry(path.clone()).or_insert(0);
-        let Some(ev) = parse_agy_delta_chunk(&path, &chunk, pending) else {
+        let Some(mut ev) = parse_agy_delta_chunk(&path, &chunk, pending) else {
             continue;
         };
         let sig = ev.sig().to_string();
         if seen_keys.get(&path).map(|s| s.as_str()) == Some(sig.as_str()) {
             continue;
+        }
+        if let TranscriptEvent::UserPrompt { ref mut pre_turn_reply_key, .. } = ev {
+            // Resolve pre-turn reply key right here inside `spawn_blocking` so the Tokio loop does zero sync disk I/O
+            *pre_turn_reply_key = read_latest_reply_from_file(&path, 3, 96, false).map(|(k, _)| k);
         }
         seen_keys.insert(path.clone(), sig);
         events.push((path, ev));
@@ -3815,8 +3737,8 @@ pub fn spawn_transcript_watcher(hub: Arc<StateHub>) {
                         for (path, ev) in poll.events {
                             let path_str = path.to_string_lossy().to_string();
                             match ev {
-                                TranscriptEvent::UserPrompt { .. } => {
-                                    hub.sync_turn_cursor(Some(&path_str));
+                                TranscriptEvent::UserPrompt { pre_turn_reply_key, .. } => {
+                                    hub.record_turn_start_reply_key(pre_turn_reply_key);
                                     hub.mark_turn_activity(true, false);
                                     if !hub.is_preserving_recent_tool_error_for(AgentKind::Antigravity) {
                                         let (cur_state, _, _, _) = hub.state_and_source();
@@ -4760,8 +4682,16 @@ mod tests {
         );
         fs::write(&file, content).unwrap();
         assert!(
-            read_latest_planner_step(&file).is_none(),
+            read_latest_reply_from_file(&file, 3, 96, true).is_none(),
             "must return None when USER_INPUT is newer than the last PLANNER_RESPONSE"
+        );
+        let mut pending = 0usize;
+        assert!(
+            matches!(
+                parse_agy_delta_chunk(&file, content, &mut pending),
+                Some(TranscriptEvent::UserPrompt { .. })
+            ),
+            "incremental delta parser must emit UserPrompt (not old PlannerStep) when USER_INPUT is last"
         );
 
         // Once the model writes a new PLANNER_RESPONSE after USER_INPUT, return it normally
@@ -4770,12 +4700,9 @@ mod tests {
             content,
             r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:05:02Z","content":"새 응답입니다."}"#
         );
-        fs::write(&file, content2).unwrap();
-        let latest = read_latest_planner_step(&file).expect("new reply must be returned");
-        assert_eq!(
-            latest.get("content").and_then(|v| v.as_str()),
-            Some("새 응답입니다.")
-        );
+        fs::write(&file, &content2).unwrap();
+        let (_, sents) = read_latest_reply_from_file(&file, 3, 96, true).expect("new reply must be returned");
+        assert_eq!(sents[0], "새 응답입니다.");
 
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -4857,46 +4784,39 @@ mod tests {
 
     #[test]
     fn transcript_event_detects_user_prompt_running_tools_and_all_tools_done_thinking() {
-        let tmp = std::env::temp_dir().join(format!("mecha_shark_event_test_{}", std::process::id()));
-        let _ = fs::create_dir_all(&tmp);
-        let file = tmp.join("transcript.jsonl");
+        let file = Path::new("conv/transcript.jsonl");
+        let mut pending = 0usize;
 
         // 1. User prompt -> UserPrompt (thinking)
-        let s1 = "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-12-23T10:00:00Z\",\"content\":\"확인해줘\"}\n";
-        fs::write(&file, s1).unwrap();
+        let c1 = "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-12-23T10:00:00Z\",\"content\":\"확인해줘\"}\n";
         assert!(matches!(
-            read_latest_transcript_event(&file),
+            parse_agy_delta_chunk(file, c1, &mut pending),
             Some(TranscriptEvent::UserPrompt { .. })
         ));
+        assert_eq!(pending, 0);
 
         // 2. Model calls 2 tools, only 1 finished -> PlannerStep with all_tools_done = false (working)
-        let s2 = format!(
-            "{s1}\
-             {{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-23T10:00:01Z\",\"tool_calls\":[{{\"name\":\"read_file\"}},{{\"name\":\"read_file\"}}]}}\n\
-             {{\"step_index\":2,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"created_at\":\"2026-12-23T10:00:02Z\",\"content\":\"ok\"}}\n"
-        );
-        fs::write(&file, &s2).unwrap();
-        match read_latest_transcript_event(&file) {
+        let c2 = "\
+{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-23T10:00:01Z\",\"tool_calls\":[{\"name\":\"read_file\"},{\"name\":\"read_file\"}]}\n\
+{\"step_index\":2,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"created_at\":\"2026-12-23T10:00:02Z\",\"content\":\"ok\"}\n";
+        match parse_agy_delta_chunk(file, c2, &mut pending) {
             Some(TranscriptEvent::PlannerStep { all_tools_done, .. }) => {
                 assert!(!all_tools_done, "1 of 2 tools done must still be running (working)");
             }
             other => panic!("expected PlannerStep, got {other:?}"),
         }
+        assert_eq!(pending, 1);
 
-        // 3. Second tool finishes -> PlannerStep with all_tools_done = true (thinking, never clobber back to working)
-        let s3 = format!(
-            "{s2}\
-             {{\"step_index\":3,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"created_at\":\"2026-12-23T10:00:02Z\",\"content\":\"ok2\"}}\n"
+        // 3. Second tool finishes -> AllToolsDone (thinking, never clobber back to working)
+        let c3 = "{\"step_index\":3,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"created_at\":\"2026-12-23T10:00:02Z\",\"content\":\"ok2\"}\n";
+        assert!(
+            matches!(
+                parse_agy_delta_chunk(file, c3, &mut pending),
+                Some(TranscriptEvent::AllToolsDone { .. })
+            ),
+            "2 of 2 tools done must emit AllToolsDone (thinking)"
         );
-        fs::write(&file, &s3).unwrap();
-        match read_latest_transcript_event(&file) {
-            Some(TranscriptEvent::PlannerStep { all_tools_done, .. }) => {
-                assert!(all_tools_done, "2 of 2 tools done must signal thinking");
-            }
-            other => panic!("expected PlannerStep, got {other:?}"),
-        }
-
-        let _ = fs::remove_dir_all(&tmp);
+        assert_eq!(pending, 0);
     }
 
     #[test]
@@ -5372,12 +5292,26 @@ mod tests {
 {\"step_index\":12,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"CANCELED\",\"created_at\":\"2026-12-29T13:10:13Z\",\"content\":\"취소된 초안\"}\n";
 
         assert!(
-            parse_latest_reply_from_raw(raw_after_prompt, "conv", 3, 96, true).is_none(),
-            "stop_at_user_input=true must never walk past USER_INPUT to return the previous turn's reply"
+            matches!(
+                parse_latest_reply_from_raw(raw_after_prompt, "conv", 3, 96, true),
+                ReplyScanResult::HitUserBoundary
+            ),
+            "stop_at_user_input=true must stop at USER_INPUT and never return the previous turn's reply"
         );
-        let prev = parse_latest_reply_from_raw(raw_after_prompt, "conv", 3, 96, false)
-            .expect("stop_at_user_input=false still resolves pre-turn key for cursor sync");
+        let prev = match parse_latest_reply_from_raw(raw_after_prompt, "conv", 3, 96, false) {
+            ReplyScanResult::Found(k, s) => (k, s),
+            other => panic!("expected Found for cursor sync, got {other:?}"),
+        };
         assert!(prev.1[0].contains("이전 턴의 완료 응답"));
+
+        // Codex rollout boundary must also return HitUserBoundary (no double-parse or stale fallback)
+        let codex_after_prompt = "\
+{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"t1\",\"last_agent_message\":\"이전 Codex 응답입니다.\"}}\n\
+{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"새 Codex 질문\"}}\n";
+        assert!(matches!(
+            parse_latest_reply_from_raw(codex_after_prompt, "codex", 3, 96, true),
+            ReplyScanResult::HitUserBoundary
+        ));
 
         // Stale pre-turn reply key must NEVER transition an active `thinking` turn to `done`
         let hub = StateHub::new();
@@ -5391,8 +5325,8 @@ mod tests {
         }));
         {
             let mut g = hub.lock_inner();
-            g.turn_start_reply_key = Some(prev.0.clone());
-            g.last_reply_key = Some(prev.0.clone());
+            g.turn.start_reply_key = Some(prev.0.clone());
+            g.turn.last_reply_key = Some(prev.0.clone());
         }
         assert!(hub.uia_watch_status().active, "PreInvocation from inactive must start new turn even if inv != 0");
         let epoch_after_first = hub.uia_watch_status().turn_epoch;
@@ -5405,5 +5339,29 @@ mod tests {
             "pre-turn reply key must never flip active thinking turn into done or replay bubbles"
         );
         assert!(hub.snapshot().bubbles.is_empty());
+
+        // Late hook:PostToolUse(working) must NOT overwrite watcher AllToolsDone -> thinking
+        let _ = hub.set_state(
+            "thinking",
+            "watcher",
+            "analyzing results",
+            None,
+            Some(300.0),
+            "idle",
+            "",
+            Vec::new(),
+        );
+        let snap_after_late_post_tool = hub
+            .handle_post_json(&json!({
+                "state": "working",
+                "source": "hook:PostToolUse",
+                "detail": "run_command",
+                "bubble": "명령 실행 중..."
+            }))
+            .unwrap();
+        assert_eq!(
+            snap_after_late_post_tool.state, "thinking",
+            "late PostToolUse(working) must not clobber recent watcher AllToolsDone thinking"
+        );
     }
 }

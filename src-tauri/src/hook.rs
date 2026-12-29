@@ -898,12 +898,11 @@ fn map_codex_event(event: &Value) -> (Option<Value>, Value) {
             }
             (
                 Some(json!({
-                    "state": "working",
+                    "state": "thinking",
                     "source": "codex:hook:PostToolUse",
-                    "detail": tool_name,
-                    "bubble": tool_bubble(&tool_name),
+                    "detail": format!("{tool_name} done"),
                     "transcriptPath": transcript_path,
-                    "ttl": 180.0,
+                    "ttl": 300.0,
                     "nextState": "idle"
                 })),
                 json!({}),
@@ -1137,6 +1136,14 @@ mod tests {
         });
         let (p_err, _) = map_codex_event(&post_err);
         assert_eq!(p_err.unwrap()["state"], "error");
+
+        let post_ok = json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "exec_command",
+            "tool_response": { "exit_code": 0 }
+        });
+        let (p_ok, _) = map_codex_event(&post_ok);
+        assert_eq!(p_ok.unwrap()["state"], "thinking");
 
         let stop_ok = json!({
             "hook_event_name": "Stop",

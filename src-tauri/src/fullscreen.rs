@@ -463,6 +463,49 @@ pub fn map_forward_key_vk(code: &str, key: &str, alt: bool, ctrl: bool, meta: bo
     }
 }
 
+#[cfg(windows)]
+fn send_key_tap(vk: u16, extended: bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
+    };
+    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16 };
+    let base_flags = if extended {
+        KEYEVENTF_EXTENDEDKEY
+    } else {
+        Default::default()
+    };
+    let inputs = [
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    wScan: scan,
+                    dwFlags: base_flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    wScan: scan,
+                    dwFlags: base_flags | KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+    ];
+    unsafe {
+        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 /// Transfer OS focus to the next eligible Z-order window and replay an unsupported keystroke
 /// via `SendInput` once focus leaves the companion window (loop-safe).
 #[cfg(windows)]
@@ -474,10 +517,6 @@ pub fn forward_key_to_next_window(
     ctrl: bool,
     meta: bool,
 ) -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
-    };
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
 
     let Some((vk, extended)) = map_forward_key_vk(code, key, alt, ctrl, meta) else {
@@ -487,13 +526,19 @@ pub fn forward_key_to_next_window(
         return false;
     };
 
+    let self_raw = self_hwnd.0 as isize;
     unsafe {
         let _ = SetForegroundWindow(target);
+        // Fast-path: when focus leaves our window synchronously, replay immediately so fast
+        // multi-key typing stays strictly in FIFO order with zero thread-spawn latency.
+        if GetForegroundWindow().0 as isize != self_raw {
+            send_key_tap(vk, extended);
+            return true;
+        }
     }
 
-    let self_raw = self_hwnd.0 as isize;
     std::thread::spawn(move || {
-        // Wait briefly for OS focus transfer so SendInput never loops back into our own WebView2
+        // Fallback: wait briefly for async focus transfer so SendInput never loops back to self
         let mut left_self = false;
         for _ in 0..8 {
             let fg = unsafe { GetForegroundWindow() };
@@ -506,42 +551,7 @@ pub fn forward_key_to_next_window(
         if !left_self {
             return;
         }
-
-        let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16 };
-        let base_flags = if extended {
-            KEYEVENTF_EXTENDEDKEY
-        } else {
-            Default::default()
-        };
-        let inputs = [
-            INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VIRTUAL_KEY(vk),
-                        wScan: scan,
-                        dwFlags: base_flags,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            },
-            INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VIRTUAL_KEY(vk),
-                        wScan: scan,
-                        dwFlags: base_flags | KEYEVENTF_KEYUP,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            },
-        ];
-        unsafe {
-            let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
-        }
+        send_key_tap(vk, extended);
     });
     true
 }

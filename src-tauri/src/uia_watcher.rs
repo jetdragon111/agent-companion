@@ -41,7 +41,9 @@ struct ParserRegexes {
     term_punct: Regex,
     running_focus: Regex,
     tool_activity: Regex,
+    tool_activity_unconditional: Regex,
     tool_activity_strict: Regex,
+    terminal_output_line: Regex,
     ui_tooltip: Regex,
     line_ref: Regex,
 }
@@ -64,14 +66,45 @@ fn parser_regexes() -> &'static ParserRegexes {
         tool_activity: Regex::new(
             r"^(Analyzed|Read|Viewed|Edited|Modified|Updated|Created|Wrote|Deleted|Removed|Ran|Executed|Searched|Listed|Inspected|Checked|Found|Opened|Fetched|Relocated|Background command|Command exited|Command output|Log output|Exit code|Ran command|Ran background command)\b"
         ).unwrap(),
+        tool_activity_unconditional: Regex::new(
+            r"^(?:Ran(?:\s+(?:command|background\s+command))?|Background\s+command|Command\s+(?:exited|output)|Log\s+output|Exit\s+code|Task\s+(?:id|logs|Description)|Duration:)\b"
+        ).unwrap(),
         tool_activity_strict: Regex::new(
-            r"^(?:Ran(?:\s+(?:command|background\s+command))?|Background\s+command|Command\s+(?:exited|output)|Log\s+output|Exit\s+code|Analyzed|Viewed|Edited|Modified|Searched|Listed|Inspected|Fetched|Relocated|Executed|Wrote|Deleted|Removed)\b"
+            r"^(?:Analyzed|Viewed|Edited|Modified|Searched|Listed|Inspected|Fetched|Relocated|Executed|Wrote|Deleted|Removed)\b"
+        ).unwrap(),
+        terminal_output_line: Regex::new(
+            r"^(?:PS\s+[A-Za-z]:\\|[A-Za-z0-9_.\-/\\]+:\d+:|---\s|\+\+\+\s|@@\s|test\s+\S+|test\s+result:|Compiling\s+|Finished\s+|Running\s+unittests|warning:|error\[E\d+\]|\[dev_ops\]|\[stage\]|\[QA\s|\|[-:\s|]+\|$|[-=]{6,}$)"
         ).unwrap(),
         ui_tooltip: Regex::new(
             r"(?i)^(Select model|Switch model|Current model|Model:|Add Context|Conversation mode|Planning mode|Fast mode|Ask anything|Type a message|Queue message|Send message|모델 선택|에이전트 권한|컨텍스트 창|대화:|무엇이든 물어보세요|메시지 입력|음성 메모|음성 모드|코드 블록 @멘션|변경\s*사항\s*검토|변경된\s*파일)"
         ).unwrap(),
         line_ref: Regex::new(r"(#L\d+|L#\d+|\bL\d+-L?\d+)").unwrap(),
     })
+}
+
+fn is_expanded_tool_boundary(line: &str) -> bool {
+    let clean = strip_leading_chrome_prefix(line.trim());
+    if clean.is_empty() {
+        return false;
+    }
+    if matches!(
+        clean,
+        "Show output" | "Hide output" | "출력 표시" | "출력 숨기기" | "Command output:" | "Log output:"
+    ) {
+        return true;
+    }
+    let re = parser_regexes();
+    let char_len = clean.chars().count();
+    re.steps_ratio.is_match(clean)
+        || (char_len < 400 && re.tool_activity_unconditional.is_match(clean))
+        || (char_len < 400 && !has_hangul(clean) && re.tool_activity_strict.is_match(clean))
+}
+
+fn is_expanded_thought_header(line: &str) -> bool {
+    let clean = strip_leading_chrome_prefix(line.trim());
+    let is_thought = clean.starts_with("Thought for ") || clean.contains("동안 생각함");
+    let has_expanded_chevron = clean.ends_with('▾') || clean.ends_with('⌄') || clean.ends_with('▼');
+    is_thought && has_expanded_chevron
 }
 
 fn strip_leading_chrome_prefix(s: &str) -> &str {
@@ -289,6 +322,7 @@ fn is_chrome_noise_line(s: &str) -> bool {
     let re = parser_regexes();
     let clean = strip_leading_chrome_prefix(s);
     let char_len = clean.chars().count();
+    let is_unconditional_tool_log = char_len < 400 && re.tool_activity_unconditional.is_match(clean);
     let is_strict_tool_log = char_len < 400
         && !has_hangul(clean)
         && re.tool_activity_strict.is_match(clean);
@@ -311,6 +345,7 @@ fn is_chrome_noise_line(s: &str) -> bool {
         || re.time_ago.is_match(clean)
         || re.ui_tooltip.is_match(clean)
         || is_waiting_chrome
+        || is_unconditional_tool_log
         || is_strict_tool_log
         || is_short_tool_log
 }
@@ -484,6 +519,9 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
     let latest_work_idx = agent_raw_full
         .iter()
         .rposition(|ln| re.worked_or_thought.is_match(strip_leading_chrome_prefix(ln.trim())));
+    let expanded_thought_anchor = latest_work_idx
+        .map(|idx| is_expanded_thought_header(agent_raw_full[idx]))
+        .unwrap_or(false);
     let agent_raw = match latest_work_idx {
         Some(idx) => &agent_raw_full[idx + 1..],
         None => agent_raw_full,
@@ -575,7 +613,29 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
         }
     }
 
-    let merged = normalize_inline_chips(agent_raw);
+    let merged_all = normalize_inline_chips(agent_raw);
+
+    // When a `Worked for ...` / `Thought for ...` section is expanded, anchor past its last
+    // tool-step marker (`Ran ...`, `Edited ...`, `Show output`, `Hide output`, etc.) so any
+    // expanded internal thinking paragraphs above the tool steps are discarded structurally.
+    let mut in_command_output = false;
+    let merged: &[String] = if latest_work_idx.is_some() && waiting_kind.is_none() {
+        if let Some(last_tool_idx) = merged_all.iter().rposition(|ln| is_expanded_tool_boundary(ln)) {
+            let marker = strip_leading_chrome_prefix(merged_all[last_tool_idx].trim());
+            if matches!(marker, "Hide output" | "출력 숨기기" | "Command output:" | "Log output:") {
+                in_command_output = true;
+            }
+            &merged_all[last_tool_idx + 1..]
+        } else if !is_agent_said && expanded_thought_anchor {
+            // Active `Agent working` turn with an explicitly expanded `Thought for Xs ▾` block
+            // and no tool/reply boundary yet: suppress internal reasoning prose.
+            &[]
+        } else {
+            &merged_all
+        }
+    } else {
+        &merged_all
+    };
 
     let mut body_lines: Vec<String> = Vec::new();
     let mut i = 0;
@@ -590,7 +650,7 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
         if is_bare_tool_verb(line) {
             if let Some(next) = merged.get(i + 1) {
                 let nt = next.trim();
-                if !nt.is_empty() && !has_hangul(nt) && nt.chars().count() < 180 {
+                if !nt.is_empty() && nt.chars().count() < 180 {
                     i += 2;
                     continue;
                 }
@@ -599,8 +659,25 @@ pub fn parse_active_agent_turn(doc_text: &str) -> Option<ParsedAgentTurn> {
             continue;
         }
         if is_chrome_noise_line(line) {
+            if matches!(
+                strip_leading_chrome_prefix(line),
+                "Hide output" | "출력 숨기기" | "Command output:" | "Log output:"
+            ) {
+                in_command_output = true;
+            }
             i += 1;
             continue;
+        }
+        if re.terminal_output_line.is_match(line) {
+            i += 1;
+            continue;
+        }
+        if in_command_output {
+            if !has_hangul(line) && (line.contains('\\') || line.contains("::") || line.contains("=>") || line.starts_with('>')) {
+                i += 1;
+                continue;
+            }
+            in_command_output = false;
         }
         // Skip checklist step titles immediately followed by Done / In progress / Not started / ...
         if let Some(next) = merged.get(i + 1) {
@@ -1682,21 +1759,59 @@ CSS 확인해줘
 방금 전
 에이전트 작업 중
 Worked for <1s ▾
+Thought for 4s ▾
+Initial analysis points to a CSS positioning bug in style.css that needs inspection.
 Ran inspect error-banner and hud-hidden CSS
 ✓ Ran inspect error-banner and hud-hidden CSS.
+Ran 한글 명령 요약 테스트
 Ran inspect error-banner and hud-hidden CSS Select-String -Path viewer\\style.css -Pattern \"error-banner|hud-hidden\" -Context 2,12 --verbose --extra-flag
 Ran
 \u{FFFC}
 inspect error-banner and hud-hidden CSS
+Hide output
 Command exited with code 0.
+viewer\\style.css:2259: .error-banner {
+test result: ok. 60 passed; 0 failed
 메시지 입력란";
         let p = parse_active_agent_turn(expanded_working).expect("expanded working turn parses");
         assert!(!p.is_agent_said);
         assert!(
             p.clean_text.is_empty(),
-            "expanded Ran/tool logs must never leak into bubbles, got: {:?}",
+            "expanded Ran/thought/output logs must never leak into bubbles, got: {:?}",
             p.clean_text
         );
+
+        // Expanded Thought block during active `Agent working` (no tool step yet) must stay silent
+        let expanded_thought_only = "\
+사용자가 말함
+원인 찾아줘
+방금 전
+에이전트 작업 중
+Thought for 6s ▾
+Initial reasoning about why the hook fired before transcript flush.
+메시지 입력란";
+        let pt = parse_active_agent_turn(expanded_thought_only).expect("expanded thought parses");
+        assert!(pt.clean_text.is_empty(), "expanded Thought prose leaked: {:?}", pt.clean_text);
+
+        // Completed turn with expanded thought + tool + Hide output must still extract ONLY the final Korean reply
+        let expanded_done = "\
+사용자가 말함
+수정해줘
+1분 전
+에이전트가 말함
+Worked for 2m ▾
+Thought for 5s
+Internal English reasoning before editing the file.
+Ran 한글 빌드 확인
+Hide output
+Command exited with code 0.
+viewer\\index.html:1770: const prevCueReady = armCueReady;
+두 가지 문제를 모두 수정하고 빌드까지 완료했습니다.
+복사
+대답이 마음에 들어요";
+        let pd = parse_active_agent_turn(expanded_done).expect("expanded completed turn parses");
+        assert!(pd.is_agent_said);
+        assert_eq!(pd.clean_text, "두 가지 문제를 모두 수정하고 빌드까지 완료했습니다.");
 
         // Expanding a completed previous turn must still be treated as stale when its tail matches
         let expanded_prev = ParsedAgentTurn {

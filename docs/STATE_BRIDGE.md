@@ -66,7 +66,7 @@ Installed via **HUD (`⚙` / `H`) > Agent Sync & System > Antigravity Global Hoo
 |---|---|---|
 | `SessionStart` | `idle` | Clears turn tracking |
 | `PreInvocation` | `thinking` (`ttl: 300s`) | Starts a new turn and syncs reply cursor on `invocationNum == 0` or when previous turn was inactive; preserves recent `PostToolUse` error flash (`<2.2s`) |
-| `PostToolUse` | `error` (`2.5s -> thinking`) / `thinking` / `working` | `ask_question` & `request_review` return to `thinking`; `update_focus`/`update_steps` are ignored; other tools emit `working` + localized tool bubble |
+| `PostToolUse` | `error` (`2.5s -> thinking`) / `thinking` / `working` | `ask_question` & `request_review` return to `thinking`; `update_focus`/`update_steps` are ignored; other tools emit `working` + localized tool bubble (guarded against clobbering `waiting`/`responding`/`done` or a just-emitted watcher `AllToolsDone` `thinking`) |
 | `PostInvocation` | `responding` (`onlyIfNewReply: true`) | Never clobbers `thinking`/`waiting`/`error` when no new visible reply exists |
 | `Stop` | `error` / `idle` / `responding -> done (3.8s) -> idle` | Emits `{"decision": "stop"}` on stdout so Antigravity completes cleanly |
 
@@ -84,7 +84,7 @@ Installed via **HUD (`⚙` / `H`) > Agent Sync & System > Antigravity Global Hoo
 - **Scoped Windows UIA (`src-tauri/src/uia_watcher.rs`)**:
   - Sleeps on a `WakeSignal` Condvar at `0%` CPU whenever no Antigravity turn is active (and is **never** woken by Codex activity).
   - Supports both **English** and **Korean** localized Antigravity desktop UIs (`You said` / `사용자가 말함`, `Agent working` / `에이전트 작업 중`, `Agent said` / `에이전트가 말함`, EN/KO composer footers, action bars, and permission/choice buttons).
-  - Captures live streaming text (`responding`) and approval/choice prompts (`waiting`), deduplicating sentence heads (`announced_heads`) against hooks and transcript polling, stripping expanded tool-step rows (including long, prefixed, punctuated, or chip-split `Ran ...` / `Command exited ...` lines), and snapshotting per-conversation completed turns before `Agent working` renders.
+  - Captures live streaming text (`responding`) and approval/choice prompts (`waiting`), deduplicating sentence heads (`announced_heads`) against hooks and transcript polling, structurally anchoring past expanded tool/thought/output blocks (`Ran ...`, `Hide output`, expanded `Thought for ...`, terminal output lines), and snapshotting per-conversation completed turns before `Agent working` renders.
 
 ---
 
