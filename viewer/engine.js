@@ -3056,25 +3056,39 @@ export class WebGL2RigEngine {
     }
 
     if (sampleMap.channels !== 2) return 0.0;
+    const metalRadius = radius + 1; // +1 cell (~20px) detects adjacent metallic plates behind dark silhouette ink outlines
     let sumW = 0;
     let sumSoft = 0;
+    let metalW = 0;
+    let solidMusclePx = 0;
 
-    for (let dy = -radius; dy <= radius; dy++) {
+    for (let dy = -metalRadius; dy <= metalRadius; dy++) {
       const sy = cy + dy;
       if (sy < 0 || sy >= height) continue;
       const rowBase = sy * width;
-      for (let dx = -radius; dx <= radius; dx++) {
+      const inMainY = dy >= -radius && dy <= radius;
+      for (let dx = -metalRadius; dx <= metalRadius; dx++) {
         const sx = cx + dx;
         if (sx < 0 || sx >= width) continue;
         const idx = (rowBase + sx) * 2;
         const a = data[idx];
         if (a < 36) continue;
         const w = a / 255.0;
-        sumSoft += (data[idx + 1] / 255.0) * w;
-        sumW += w;
+        const sb = data[idx + 1];
+        if (inMainY && dx >= -radius && dx <= radius) {
+          sumSoft += (sb / 255.0) * w;
+          sumW += w;
+          if (a >= 200 && sb >= 140) solidMusclePx++;
+        }
+        // Reject dark antialiased silhouette ink outlines on rigid grey armor plates
+        if (a >= 160 && sb <= 38) metalW += w;
       }
     }
-    return sumW > 0.001 ? sumSoft / sumW : 0.0;
+    if (sumW <= 0.001) return 0.0;
+    const avgSoft = sumSoft / sumW;
+    const hasMuscleMass = smoothstepJS(4.0, 12.0, solidMusclePx);
+    const noAdjacentMetal = 1.0 - smoothstepJS(0.18, 0.42, metalW / Math.max(sumW, 1.0));
+    return avgSoft * hasMuscleMass * noAdjacentMetal;
   }
 
   _createGridMesh(bbox, cols, rows, softSampleMap = null, layerId = null, texRect = null) {

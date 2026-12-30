@@ -2612,31 +2612,21 @@ function runSuite9PhysicalDestruction(manifest) {
 
     // 9g) Selective internal anatomy physics: chest/abs stay rigid, torso groin & pelvis stay elastic,
     // and arm/leg internals activate elastic physics on ALL exposed black muscles (including deltoid,
-    // forearm, upper/outer thigh & calf previously under grey exterior armor) while locking cylinders/motors/hands/feet
+    // forearm, upper/outer thigh & calf previously under grey exterior armor) while locking cylinders/motors/hands/feet.
+    // Also verify intact exterior outer-thigh armor silhouette outlines stay 100% rigid (0 deformation bleed).
     const intSoftEng = {
       manifest,
       canvasWidth: manifest.canvas.width,
       canvasHeight: manifest.canvas.height,
       _getInternalSoftRule: WebGL2RigEngine.prototype._getInternalSoftRule,
       _isOutsideSoftBounds: WebGL2RigEngine.prototype._isOutsideSoftBounds,
+      _sampleMuscleSoftness: WebGL2RigEngine.prototype._sampleMuscleSoftness,
       _sampleInternalMuscleSoftness: WebGL2RigEngine.prototype._sampleInternalMuscleSoftness,
     };
-    const torsoChestSoft = intSoftEng._sampleInternalMuscleSoftness(null, 876, 715, "torso_base");
-    const torsoAbsSoft = intSoftEng._sampleInternalMuscleSoftness(null, 876, 1150, "torso_base");
-    const torsoGroinSoft = intSoftEng._sampleInternalMuscleSoftness(null, 876, 1440, "torso_base");
-    const pelvisIntSoft = intSoftEng._sampleInternalMuscleSoftness(null, 876, 1380, "pelvis_base");
-    assert(
-      torsoChestSoft === 0 && torsoAbsSoft === 0,
-      `[Suite 9] Torso chest/abs internal core & fuel tank must stay rigid (0), got chest=${torsoChestSoft}, abs=${torsoAbsSoft}`
-    );
-    assert(
-      torsoGroinSoft >= 0.99 && pelvisIntSoft === 1.0,
-      `[Suite 9] Torso groin & pelvis internal must stay elastic (>=0.99), got groin=${torsoGroinSoft}, pelvis=${pelvisIntSoft}`
-    );
-
-    const buildPacked2ChInternalMap = (layerId) => {
+    const buildPacked2ChMap = (layerId, useInternal) => {
       const ldef = manifest.layers.find((l) => l.id === layerId);
-      const img = decodeRgbaPng(fs.readFileSync(path.join(SHARK_ASSETS_DIR, ldef.internalFile)));
+      const rel = useInternal ? ldef.internalFile : ldef.file;
+      const img = decodeRgbaPng(fs.readFileSync(path.join(SHARK_ASSETS_DIR, rel)));
       const sm4 = buildSampleMap(img, ldef);
       const smCfg = manifest.rigConfig?.softMuscle || {};
       const [lumLo, lumHi] = smCfg.lumRange || [78, 108];
@@ -2670,9 +2660,39 @@ function runSuite9PhysicalDestruction(manifest) {
       };
     };
 
+    // Intact exterior outer thigh armor edge on leg_left & leg_right must remain 0.0 (no silhouette ink warp!)
+    const legLExtMap = buildPacked2ChMap("leg_left", false);
+    const legRExtMap = buildPacked2ChMap("leg_right", false);
+    for (const [x, y] of [[1330, 1335], [1370, 1501], [1370, 1626]]) {
+      const v = intSoftEng._sampleMuscleSoftness(legLExtMap, x, y, "leg_left");
+      assert(v <= 0.05, `[Suite 9] Intact leg_left outer armor edge (${x},${y}) must stay rigid (<=0.05), got ${v.toFixed(3)}`);
+    }
+    for (const [x, y] of [[422, 1336], [382, 1460], [382, 1626]]) {
+      const v = intSoftEng._sampleMuscleSoftness(legRExtMap, x, y, "leg_right");
+      assert(v <= 0.05, `[Suite 9] Intact leg_right outer armor edge (${x},${y}) must stay rigid (<=0.05), got ${v.toFixed(3)}`);
+    }
+    // Inner thigh muscle on intact leg_left must still stay strongly elastic (>= 0.85)
+    assert(
+      intSoftEng._sampleMuscleSoftness(legLExtMap, 1020, 1542, "leg_left") >= 0.85,
+      "[Suite 9] Intact leg_left inner thigh muscle must remain strongly elastic"
+    );
+
+    const torsoChestSoft = intSoftEng._sampleInternalMuscleSoftness(null, 876, 715, "torso_base");
+    const torsoAbsSoft = intSoftEng._sampleInternalMuscleSoftness(null, 876, 1150, "torso_base");
+    const torsoGroinSoft = intSoftEng._sampleInternalMuscleSoftness(null, 876, 1440, "torso_base");
+    const pelvisIntSoft = intSoftEng._sampleInternalMuscleSoftness(null, 876, 1380, "pelvis_base");
+    assert(
+      torsoChestSoft === 0 && torsoAbsSoft === 0,
+      `[Suite 9] Torso chest/abs internal core & fuel tank must stay rigid (0), got chest=${torsoChestSoft}, abs=${torsoAbsSoft}`
+    );
+    assert(
+      torsoGroinSoft >= 0.99 && pelvisIntSoft === 1.0,
+      `[Suite 9] Torso groin & pelvis internal must stay elastic (>=0.99), got groin=${torsoGroinSoft}, pelvis=${pelvisIntSoft}`
+    );
+
     for (const limbId of ["arm_left", "leg_left"]) {
       const ldef = manifest.layers.find((l) => l.id === limbId);
-      const sm = buildPacked2ChInternalMap(limbId);
+      const sm = buildPacked2ChMap(limbId, true);
       const [bx0, by0, bx1, by1] = ldef.bbox;
       const cols = ldef.mesh.cols, rows = ldef.mesh.rows;
       let elasticCnt = 0;

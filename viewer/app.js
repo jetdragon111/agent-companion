@@ -1087,7 +1087,7 @@ export async function bootApp() {
   const DEFAULT_RELEASES_URL = "https://github.com/jetdragon111/agent-companion/releases/latest";
   const updateState = {
     status: "idle",
-    currentVersion: manifest.version || "2.1.0",
+    currentVersion: manifest.version || "2.1.1",
     latestVersion: null,
     releaseUrl: DEFAULT_RELEASES_URL,
   };

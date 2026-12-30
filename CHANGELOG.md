@@ -2,6 +2,13 @@
 
 All notable changes to Agent Companion are documented in this file.
 
+## v2.1.1
+
+- Downscaled large body, limb, wing, tail, and guard exterior textures to `0.80x` during staging (keeping face and eye layers at `1.0x`) and capped HiDPI canvas DPR at `1.5`, cutting GPU layer RGBA by 22-34% and Full binary size by ~1.5 MB.
+- Upgraded Mecha-Shark Destruction Mode internal physics so exposed black muscles on arms, legs, and groin keep full elasticity while chest core, belly fuel tank, and limb hydraulic cylinders and motors lock rigidly, and fixed intact outer-thigh armor silhouette outlines from warping during inner-thigh pulls.
+- Coupled part severance durability and HUD Outer Armor directly to real opaque eroded pixels across all weapons (fixing laser cutter desync and ghost wing zones), refactored viewer scripts into ES modules, and cleaned up dead buffers and duplicated drag-stamping code.
+- Hardened Antigravity and Codex bridge turn tracking, reply deduplication, unhandled key forwarding, hide/peek settings persistence, and boot-sole landing dust placement.
+
 ## v2.1.0
 
 - Added fullscreen auto-hide and manual edge retreat (Full Hide / Partial Hide styles, opt-in `Ctrl+Alt+H` shortcut, and punchy leap-in landing VFX).
