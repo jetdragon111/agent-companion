@@ -25,6 +25,7 @@ const STAT_INDEX_PATH = path.join(CACHE_DIR, "stat-index.json");
 const VIEWER_SRC = path.join(ROOT, "viewer");
 const ASSETS_SRC = path.join(ROOT, "assets");
 const WEBP_CACHE_VERSION = "webp-lossless-q100-m6-v2";
+const BODY_RESIZE_SCALE = 0.8;
 const INTERNAL_RESIZE_SCALE = 0.75;
 const DANGLING_RESIZE_SCALE = 0.5;
 
@@ -444,6 +445,28 @@ function shouldKeepExactTransparentRgb(def) {
   return id === "head_base" || id === "jaw_lower";
 }
 
+function shouldKeepFullResolution(def) {
+  const id = def?.id || "";
+  // Keep compact face, eye, brow, jaw, and fin/horn layers at 1.0x for crisp Face Focus / zoom-in
+  return (
+    Boolean(def?.emissive) ||
+    Boolean(def?.clipMask) ||
+    id === "head_base" ||
+    id === "jaw_lower" ||
+    id === "mouth_inner" ||
+    id === "brow_l" ||
+    id === "brow_r" ||
+    id === "eyelid_l" ||
+    id === "eyelid_r" ||
+    id === "eye_iris_l" ||
+    id === "eye_iris_r" ||
+    id === "eye_sclera_l" ||
+    id === "eye_sclera_r" ||
+    id === "dorsal_fin" ||
+    id === "horns"
+  );
+}
+
 function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxipng = false, pythonWebpBin = null) {
   const manifestPath = path.join(srcDir, manifestRel);
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
@@ -569,6 +592,8 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
           ? DANGLING_RESIZE_SCALE
           : isInternal && def
           ? INTERNAL_RESIZE_SCALE
+          : def && !shouldKeepFullResolution(def)
+          ? BODY_RESIZE_SCALE
           : 1.0;
         const targetBbox = isPose ? (poseSpec?.bbox || null) : (def?.bbox || null);
         const cacheKey = computeWebpCacheKey(srcSha256, { bbox: targetBbox }, pad, exact, fixedCrop, resizeScale);
@@ -818,9 +843,14 @@ function stageCharacterDir(srcDir, dstDir, manifestRel = "manifest.json", useOxi
         let outRgba = cropRgba(rgba, width, rx0, ry0, rw, rh);
         let outW = rw;
         let outH = rh;
-        if (isInternal && def) {
-          outW = Math.max(1, Math.round(rw * INTERNAL_RESIZE_SCALE));
-          outH = Math.max(1, Math.round(rh * INTERNAL_RESIZE_SCALE));
+        const layerScale = isInternal && def
+          ? INTERNAL_RESIZE_SCALE
+          : def && !shouldKeepFullResolution(def)
+          ? BODY_RESIZE_SCALE
+          : 1.0;
+        if (layerScale < 0.999) {
+          outW = Math.max(1, Math.round(rw * layerScale));
+          outH = Math.max(1, Math.round(rh * layerScale));
           outRgba = resizeRgbaBilinear(outRgba, rw, rh, outW, outH);
         }
         const outPng = encodeRgbaPng(outRgba, outW, outH, useOxipng);

@@ -2612,9 +2612,103 @@ function runSuite9PhysicalDestruction(manifest) {
       dmg.threat.armLGuardPose === "guard_high",
       `[Suite 9] Hovering over slumped head must raise guard_high, got ${dmg.threat.armLGuardPose}`
     );
+
+    // 9g) Selective internal anatomy physics: chest/abs stay rigid, torso groin & pelvis stay elastic,
+    // and arm/leg internals separate elastic black muscle from rigid hydraulic cylinders & joint motors
+    const intSoftEng = {
+      manifest,
+      canvasWidth: manifest.canvas.width,
+      canvasHeight: manifest.canvas.height,
+      _getInternalSoftRule: WebGL2RigEngine.prototype._getInternalSoftRule,
+      _sampleInternalMuscleSoftness: WebGL2RigEngine.prototype._sampleInternalMuscleSoftness,
+    };
+    const torsoChestSoft = intSoftEng._sampleInternalMuscleSoftness(null, 876, 715, "torso_base");
+    const torsoAbsSoft = intSoftEng._sampleInternalMuscleSoftness(null, 876, 1150, "torso_base");
+    const torsoGroinSoft = intSoftEng._sampleInternalMuscleSoftness(null, 876, 1440, "torso_base");
+    const pelvisIntSoft = intSoftEng._sampleInternalMuscleSoftness(null, 876, 1380, "pelvis_base");
+    assert(
+      torsoChestSoft === 0 && torsoAbsSoft === 0,
+      `[Suite 9] Torso chest/abs internal core & fuel tank must stay rigid (0), got chest=${torsoChestSoft}, abs=${torsoAbsSoft}`
+    );
+    assert(
+      torsoGroinSoft >= 0.99 && pelvisIntSoft === 1.0,
+      `[Suite 9] Torso groin & pelvis internal must stay elastic (>=0.99), got groin=${torsoGroinSoft}, pelvis=${pelvisIntSoft}`
+    );
+
+    const buildPacked2ChInternalMap = (layerId) => {
+      const ldef = manifest.layers.find((l) => l.id === layerId);
+      const img = decodeRgbaPng(fs.readFileSync(path.join(SHARK_ASSETS_DIR, ldef.internalFile)));
+      const sm4 = buildSampleMap(img, ldef);
+      const smCfg = manifest.rigConfig?.softMuscle || {};
+      const [lumLo, lumHi] = smCfg.lumRange || [78, 108];
+      const [steelLo, steelHi] = smCfg.coolSteelRange || [8, 14];
+      const [inkLo, inkHi] = smCfg.pureInkRange || [14, 26];
+      const pxCount = sm4.width * sm4.height;
+      const packed = new Uint8Array(pxCount * 2);
+      for (let i = 0, j = 0, k = 0; i < pxCount; i++, j += 4, k += 2) {
+        const a = sm4.data[j + 3];
+        packed[k] = a;
+        if (a < 36) {
+          packed[k + 1] = 0;
+          continue;
+        }
+        const r = sm4.data[j], g = sm4.data[j + 1], b = sm4.data[j + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const dark = 1.0 - smoothstep(lumLo, lumHi, lum);
+        const notSteel = 1.0 - smoothstep(steelLo, steelHi, b - r);
+        const notInk = smoothstep(inkLo, inkHi, lum);
+        packed[k + 1] = Math.round(dark * notSteel * (0.20 + 0.80 * notInk) * 255);
+      }
+      return {
+        offsetX: sm4.offsetX,
+        offsetY: sm4.offsetY,
+        width: sm4.width,
+        height: sm4.height,
+        scale: sm4.scale,
+        channels: 2,
+        uniformSoft: false,
+        data: packed,
+      };
+    };
+
+    for (const limbId of ["arm_left", "leg_left"]) {
+      const ldef = manifest.layers.find((l) => l.id === limbId);
+      const sm = buildPacked2ChInternalMap(limbId);
+      const [bx0, by0, bx1, by1] = ldef.bbox;
+      const cols = ldef.mesh.cols, rows = ldef.mesh.rows;
+      let elasticCnt = 0;
+      let rigidCnt = 0;
+      for (let r = 0; r <= rows; r++) {
+        const py = Math.max(0, by0 - 16) + (Math.min(manifest.canvas.height, by1 + 16) - Math.max(0, by0 - 16)) * (r / rows);
+        const ny = py / manifest.canvas.height;
+        if (limbId === "arm_left" && (ny <= 0.285 || ny >= 0.475)) continue;
+        if (limbId === "leg_left" && ny >= 0.765) continue;
+        for (let c = 0; c <= cols; c++) {
+          const px = Math.max(0, bx0 - 16) + (Math.min(manifest.canvas.width, bx1 + 16) - Math.max(0, bx0 - 16)) * (c / cols);
+          const sx = Math.round((px - sm.offsetX) / sm.scale);
+          const sy = Math.round((py - sm.offsetY) / sm.scale);
+          if (sx < 0 || sx >= sm.width || sy < 0 || sy >= sm.height) continue;
+          if (sm.data[(sy * sm.width + sx) * 2] < 36) continue;
+          const v = intSoftEng._sampleInternalMuscleSoftness(sm, px, py, limbId);
+          if (v >= 0.65) elasticCnt++;
+          else if (v <= 0.15) rigidCnt++;
+        }
+      }
+      assert(
+        elasticCnt >= 25 && rigidCnt >= 8,
+        `[Suite 9] ${limbId} internal colorMask must separate elastic black muscles (${elasticCnt}) from rigid cylinders/motors (${rigidCnt})`
+      );
+      // Extremities below softMuscle.bounds (hand/shin) must stay 0.0
+      const extY = limbId === "arm_left" ? 1200 : 1900;
+      const extX = Math.round((bx0 + bx1) * 0.5);
+      assert(
+        intSoftEng._sampleInternalMuscleSoftness(sm, extX, extY, limbId) === 0,
+        `[Suite 9] ${limbId} metal extremity internal must remain rigid (0)`
+      );
+    }
   }
 
-  return { checks: 103 };
+  return { checks: 109 };
 }
 
 function main() {

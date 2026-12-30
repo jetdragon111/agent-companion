@@ -334,6 +334,36 @@
           1310
         ]
       },
+      "internalSoftMuscle": {
+        "layers": {
+          "arm_left": {
+            "mode": "colorMask"
+          },
+          "arm_right": {
+            "mode": "colorMask"
+          },
+          "leg_left": {
+            "mode": "colorMask"
+          },
+          "leg_right": {
+            "mode": "colorMask"
+          },
+          "pelvis_base": {
+            "mode": "elastic"
+          },
+          "torso_base": {
+            "mode": "rigid",
+            "elasticRegions": [
+              {
+                "minNormY": 0.565,
+                "fadeNormY": 0.022,
+                "minNormX": 0.28,
+                "maxNormX": 0.72
+              }
+            ]
+          }
+        }
+      },
       "guardCalibration": {
         "left": {
           "collarAnchor": [

@@ -13,6 +13,9 @@ in vec2  aLocalPos;   // Pixel position in master canvas (0..W, 0..H)
 in vec2  aTexCoord;   // Normalized UV in master canvas (0..1, 0..1)
 in vec2  aBBoxFrac;   // Normalized (0..1, 0..1) inside layer's bounding box
 in float aSoftWeight; // Baked 0..1 synthetic black-musculature softness weight
+#ifdef ENABLE_DAMAGE
+in float aInternalSoftWeight; // Baked 0..1 internal anatomy elasticity (0=rigid metal/cylinders, 1=black muscle/groin)
+#endif
 
 uniform mat3 uWorldMat;       // Layer world transform (pixel space -> pixel space)
 uniform mat3 uInvMaskMat;     // Inverse world transform of clipping mask layer
@@ -332,10 +335,12 @@ void main() {
   vec2 softDisp;
   vec2 deformed = applyLocalDeform(aLocalPos, aBBoxFrac, aSoftWeight, softDisp);
 #ifdef ENABLE_DAMAGE
-  // Rigid endoskeleton lock: gated by uBreachUvRect so 90-100% of unbreached vertices skip all 13 textureLod taps.
+  // Rigid endoskeleton lock: gated by uBreachUvRect & aInternalSoftWeight so unbreached or elastic internal
+  // muscle/groin vertices skip all 13 textureLod taps while rigid cores, fuel tank, cylinders & motors lock cleanly.
   if (
     uUseDamage == 1 &&
     uHasInternalTex == 1 &&
+    aInternalSoftWeight < 0.999 &&
     dot(softDisp, softDisp) > 1e-6 &&
     aTexCoord.x >= uBreachUvRect.x && aTexCoord.x <= uBreachUvRect.z &&
     aTexCoord.y >= uBreachUvRect.y && aTexCoord.y <= uBreachUvRect.w
@@ -356,7 +361,7 @@ void main() {
     m = max(m, textureLod(uDamageTex, clamp(aTexCoord + vec2( d1.x, -d1.y), vec2(0.002), vec2(0.998)), 0.0).r);
     m = max(m, textureLod(uDamageTex, clamp(aTexCoord + vec2(-d1.x,  d1.y), vec2(0.002), vec2(0.998)), 0.0).r);
     m = max(m, textureLod(uDamageTex, clamp(aTexCoord + vec2( d1.x,  d1.y), vec2(0.002), vec2(0.998)), 0.0).r);
-    float metalStiff = smoothstep(0.32, 0.50, m / 0.62);
+    float metalStiff = smoothstep(0.32, 0.50, m / 0.62) * (1.0 - aInternalSoftWeight);
     deformed -= softDisp * metalStiff;
   }
 #endif
@@ -1231,6 +1236,9 @@ export class WebGL2RigEngine {
     gl.bindAttribLocation(prog, 1, "aTexCoord");
     gl.bindAttribLocation(prog, 2, "aBBoxFrac");
     gl.bindAttribLocation(prog, 3, "aSoftWeight");
+    if (withDamage) {
+      gl.bindAttribLocation(prog, 4, "aInternalSoftWeight");
+    }
     gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
       throw new Error(`Program link error: ${gl.getProgramInfoLog(prog)}`);
@@ -1299,6 +1307,7 @@ export class WebGL2RigEngine {
       texCoord: 1,
       bboxFrac: 2,
       softWeight: 3,
+      internalSoftWeight: 4,
     };
     this._staticUniformsDirty = true;
     this._bakeVao = gl.createVertexArray();
@@ -1501,8 +1510,8 @@ export class WebGL2RigEngine {
 
     const gl = this.gl;
     const tRect = layer.texRect || [0, 0, this.canvasWidth, this.canvasHeight];
-    const w = Math.max(1, Math.round(tRect[2]));
-    const h = Math.max(1, Math.round(tRect[3]));
+    const w = Math.max(1, Math.round(layer.texWidth > 0 ? Math.min(layer.texWidth, tRect[2]) : tRect[2]));
+    const h = Math.max(1, Math.round(layer.texHeight > 0 ? Math.min(layer.texHeight, tRect[3]) : tRect[3]));
 
     let outTex = this._bakedTorsoTex;
     let newlyAllocated = false;
@@ -1628,9 +1637,12 @@ export class WebGL2RigEngine {
       relFile.startsWith("blob:");
     const url = isDirectUrl ? relFile : this.assetsBaseUrl + relFile;
     const desiredRect = this._computeDesiredCropRect(def);
-    const decoded = await this._loadImageSource(url, desiredRect, prefetchedBlobPromise);
+    // `allowScaledCrop = true` maps 0.80x staged body/limb textures cleanly onto canonical `desiredRect`
+    const decoded = await this._loadImageSource(url, desiredRect, prefetchedBlobPromise, true);
     try {
       const { source, texRect } = decoded;
+      const texWidth = source.width || source.naturalWidth || Math.round(texRect[2]);
+      const texHeight = source.height || source.naturalHeight || Math.round(texRect[3]);
       const isMaskLayer = this.manifest.layers.some((l) => l.clipMask === def.id);
       const isBakedTorsoSource =
         def.id === "torso_base" &&
@@ -1663,6 +1675,8 @@ export class WebGL2RigEngine {
         sampleMap,
         mesh,
         texRect,
+        texWidth,
+        texHeight,
       };
       const oldCached = this._layerAssetCache.get(cacheKey);
       this._layerAssetCache.set(cacheKey, asset);
@@ -1772,6 +1786,8 @@ export class WebGL2RigEngine {
       layer.rimMaskTex = base.rimMaskTex || null;
       layer.hasMipmap = Boolean(base.hasMipmap);
       layer.texRect = base.texRect;
+      layer.texWidth = base.texWidth || 0;
+      layer.texHeight = base.texHeight || 0;
       layer.invTexW = 1.0 / (base.texRect ? base.texRect[2] : this.canvasWidth);
       layer.invTexH = 1.0 / (base.texRect ? base.texRect[3] : this.canvasHeight);
       layer.mesh = base.mesh;
@@ -1787,6 +1803,8 @@ export class WebGL2RigEngine {
       layer.rimMaskTex = pa.rimMaskTex || null;
       layer.hasMipmap = Boolean(pa.hasMipmap);
       layer.texRect = pa.texRect;
+      layer.texWidth = pa.texWidth || 0;
+      layer.texHeight = pa.texHeight || 0;
       layer.invTexW = 1.0 / (pa.texRect ? pa.texRect[2] : this.canvasWidth);
       layer.invTexH = 1.0 / (pa.texRect ? pa.texRect[3] : this.canvasHeight);
       layer.mesh = pa.mesh;
@@ -1915,6 +1933,7 @@ export class WebGL2RigEngine {
       layer.internalTexture = null;
       layer.internalSampleMap = null;
       layer.activeInternalFile = null;
+      this._clearMeshInternalSoftness(layer.basePoseAsset?.mesh || layer.mesh);
       if (layer.poseAssets && layer.poseAssets.size > 0) {
         for (const pa of layer.poseAssets.values()) {
           if (pa?.internalTexture) {
@@ -1923,6 +1942,7 @@ export class WebGL2RigEngine {
           if (pa) {
             pa.internalTexture = null;
             pa.internalSampleMap = null;
+            this._clearMeshInternalSoftness(pa.mesh);
           }
         }
       }
@@ -1977,6 +1997,7 @@ export class WebGL2RigEngine {
     layer.internalTexture = null;
     layer.internalSampleMap = null;
     layer.activeInternalFile = null;
+    this._clearMeshInternalSoftness(layer.basePoseAsset?.mesh || layer.mesh);
     if (layer.poseAssets && layer.poseAssets.size > 0) {
       for (const [poseName, pa] of layer.poseAssets.entries()) {
         this._guardInternalPromises.delete(`${layerId}:${poseName}`);
@@ -1985,6 +2006,7 @@ export class WebGL2RigEngine {
           pa.internalTexture = null;
           pa.internalSampleMap = null;
         }
+        this._clearMeshInternalSoftness(pa?.mesh);
       }
     }
   }
@@ -2034,13 +2056,15 @@ export class WebGL2RigEngine {
           }
           // Skip mipmaps on recessed internal anatomy textures (-25% VRAM, crisp behind breach openings)
           const tex = this._createTexture(decoded.source, false);
-          const intSampleMap = this._buildLayerSampleMap(decoded.source, decoded.texRect, false);
+          const needIntSoft = this._needsInternalSoftMap(layer.id);
+          const intSampleMap = this._buildLayerSampleMap(decoded.source, decoded.texRect, needIntSoft);
           if (layer.baseInternalTexture) {
             this.gl.deleteTexture(layer.baseInternalTexture);
           }
           layer.baseInternalTexture = tex;
           layer.baseInternalSampleMap = intSampleMap;
           layer.activeInternalFile = targetFile;
+          this._updateMeshInternalSoftness(layer.basePoseAsset?.mesh || layer.mesh, layer.id, intSampleMap);
           if (layer.activePose === "normal") {
             layer.internalTexture = tex;
             layer.internalSampleMap = intSampleMap;
@@ -2102,12 +2126,14 @@ export class WebGL2RigEngine {
             };
             const desiredRect = this._computeDesiredCropRect(poseDefProxy);
             try {
-              const decoded = await this._loadImageSource(url, desiredRect);
+              const decoded = await this._loadImageSource(url, desiredRect, null, true);
               try {
                 if (reqId !== this._internalReqId || guardReqId !== this._guardReqId || !this.destruction?.enabled) {
                   return false;
                 }
                 const { source, texRect } = decoded;
+                const texWidth = source.width || source.naturalWidth || Math.round(texRect[2]);
+                const texHeight = source.height || source.naturalHeight || Math.round(texRect[3]);
                 const texture = this._createTexture(source, true);
                 const rimMeta = this._layerRimMeta(layer.def);
                 const rimMaskTex = rimMeta.canHaveRim
@@ -2131,17 +2157,24 @@ export class WebGL2RigEngine {
                   sampleMap,
                   mesh,
                   texRect,
+                  texWidth,
+                  texHeight,
                   bbox: poseDefProxy.bbox,
                   zOverride: typeof poseSpec.zOverride === "number" ? poseSpec.zOverride : 120,
                   internalTexture: oldPa?.internalTexture && !forceReload ? oldPa.internalTexture : null,
                   internalSampleMap: oldPa?.internalSampleMap && !forceReload ? oldPa.internalSampleMap : null,
                 };
+                if (newPa.internalTexture) {
+                  this._updateMeshInternalSoftness(newPa.mesh, layer.id, newPa.internalSampleMap);
+                }
                 layer.poseAssets.set(poseName, newPa);
                 if (layer.activePose === poseName) {
                   layer.texture = newPa.texture;
                   layer.rimMaskTex = newPa.rimMaskTex || null;
                   layer.hasMipmap = Boolean(newPa.hasMipmap);
                   layer.texRect = newPa.texRect;
+                  layer.texWidth = newPa.texWidth || 0;
+                  layer.texHeight = newPa.texHeight || 0;
                   layer.invTexW = 1.0 / (newPa.texRect ? newPa.texRect[2] : this.canvasWidth);
                   layer.invTexH = 1.0 / (newPa.texRect ? newPa.texRect[3] : this.canvasHeight);
                   layer.mesh = newPa.mesh;
@@ -2215,12 +2248,14 @@ export class WebGL2RigEngine {
           const curPa = layer.poseAssets.get(poseName);
           if (!curPa) return false;
           const tex = this._createTexture(piDecoded.source, false);
-          const sm = this._buildLayerSampleMap(piDecoded.source, piDecoded.texRect, false);
+          const needIntSoft = this._needsInternalSoftMap(layer.id);
+          const sm = this._buildLayerSampleMap(piDecoded.source, piDecoded.texRect, needIntSoft);
           if (curPa.internalTexture) {
             this.gl.deleteTexture(curPa.internalTexture);
           }
           curPa.internalTexture = tex;
           curPa.internalSampleMap = sm;
+          this._updateMeshInternalSoftness(curPa.mesh, layer.id, sm);
           if (layer.activePose === poseName) {
             layer.internalTexture = tex;
             layer.internalSampleMap = sm;
@@ -2460,6 +2495,8 @@ export class WebGL2RigEngine {
         rimMaskTex: asset.rimMaskTex || null,
         hasMipmap: Boolean(asset.hasMipmap),
         texRect: tRect,
+        texWidth: asset.texWidth || 0,
+        texHeight: asset.texHeight || 0,
         invTexW: 1.0 / (tRect ? tRect[2] : this.canvasWidth),
         invTexH: 1.0 / (tRect ? tRect[3] : this.canvasHeight),
         mesh: asset.mesh,
@@ -2474,6 +2511,8 @@ export class WebGL2RigEngine {
           rimMaskTex: asset.rimMaskTex || null,
           hasMipmap: Boolean(asset.hasMipmap),
           texRect: tRect,
+          texWidth: asset.texWidth || 0,
+          texHeight: asset.texHeight || 0,
           mesh: asset.mesh,
           sampleMap: asset.sampleMap,
           bbox: def.bbox,
@@ -2539,6 +2578,7 @@ export class WebGL2RigEngine {
     if (asset.texture) gl.deleteTexture(asset.texture);
     if (asset.rimMaskTex) gl.deleteTexture(asset.rimMaskTex);
     if (asset.mesh) {
+      if (asset.mesh.intSoftVbo) gl.deleteBuffer(asset.mesh.intSoftVbo);
       if (asset.mesh.vbo) gl.deleteBuffer(asset.mesh.vbo);
       if (asset.mesh.ibo) gl.deleteBuffer(asset.mesh.ibo);
       if (asset.mesh.vao) gl.deleteVertexArray(asset.mesh.vao);
@@ -2658,15 +2698,22 @@ export class WebGL2RigEngine {
           rimMaskTex: asset.rimMaskTex || null,
           hasMipmap: Boolean(asset.hasMipmap),
           texRect: asset.texRect,
+          texWidth: asset.texWidth || 0,
+          texHeight: asset.texHeight || 0,
           mesh: asset.mesh,
           sampleMap: asset.sampleMap,
           bbox: layer.def.bbox,
         };
+        if (layer.baseInternalTexture) {
+          this._updateMeshInternalSoftness(asset.mesh, layer.id, layer.baseInternalSampleMap);
+        }
         if (layer.activePose === "normal") {
           layer.texture = asset.texture;
           layer.rimMaskTex = asset.rimMaskTex || null;
           layer.hasMipmap = Boolean(asset.hasMipmap);
           layer.texRect = asset.texRect;
+          layer.texWidth = asset.texWidth || 0;
+          layer.texHeight = asset.texHeight || 0;
           layer.invTexW = 1.0 / (asset.texRect ? asset.texRect[2] : this.canvasWidth);
           layer.invTexH = 1.0 / (asset.texRect ? asset.texRect[3] : this.canvasHeight);
           layer.sampleMap = asset.sampleMap;
@@ -3094,7 +3141,157 @@ export class WebGL2RigEngine {
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
 
     gl.bindVertexArray(null);
-    return { vao, vbo, ibo, count: indices.length };
+    return {
+      vao,
+      vbo,
+      ibo,
+      intSoftVbo: null,
+      count: indices.length,
+      bbox: [x0, y0, x1, y1],
+      cols,
+      rows,
+      vertCount: (rows + 1) * (cols + 1),
+    };
+  }
+
+  _getInternalSoftRule(layerId) {
+    if (!layerId) return null;
+    return this.manifest?.rigConfig?.destruction?.internalSoftMuscle?.layers?.[layerId] || null;
+  }
+
+  _needsInternalSoftMap(layerId) {
+    return this._getInternalSoftRule(layerId)?.mode === "colorMask";
+  }
+
+  /**
+   * Evaluate 0..1 internal anatomy elasticity at canonical canvas pixel `(px, py)`:
+   * - `mode: "elastic"` (e.g. `pelvis_base`): 1.0 (matches exterior soft-body motion)
+   * - `elasticRegions` (e.g. `torso_base` groin): 1.0 inside region, 0.0 on rigid chest/abs core & fuel tank
+   * - `mode: "colorMask"` (e.g. `arm_*`, `leg_*`): 1.0 on dark internal muscle fibers, 0.0 on bright/cool
+   *   hydraulic cylinders, joint motors, and metal extremities (`softByte <= 38` excludes dark ink lines >= 51).
+   */
+  _sampleInternalMuscleSoftness(internalSampleMap, px, py, layerId = null) {
+    const rule = this._getInternalSoftRule(layerId);
+    if (!rule) return 0.0;
+    if (rule.mode === "elastic") return 1.0;
+
+    const nx = px / this.canvasWidth;
+    const ny = py / this.canvasHeight;
+    let regionWeight = 0.0;
+    if (Array.isArray(rule.elasticRegions)) {
+      for (let i = 0; i < rule.elasticRegions.length; i++) {
+        const reg = rule.elasticRegions[i];
+        if (!reg) continue;
+        const fx = Math.max(0.005, Number(reg.fadeNormX) || 0.03);
+        const fy = Math.max(0.005, Number(reg.fadeNormY) || 0.022);
+        let w = 1.0;
+        if (typeof reg.minNormX === "number") w *= smoothstepJS(reg.minNormX - fx, reg.minNormX + fx * 0.5, nx);
+        if (typeof reg.maxNormX === "number") w *= smoothstepJS(reg.maxNormX + fx, reg.maxNormX - fx * 0.5, nx);
+        if (typeof reg.minNormY === "number") w *= smoothstepJS(reg.minNormY - fy * 0.25, reg.minNormY + fy, ny);
+        if (typeof reg.maxNormY === "number") w *= smoothstepJS(reg.maxNormY + fy * 0.25, reg.maxNormY - fy, ny);
+        if (w > regionWeight) regionWeight = w;
+      }
+      if (regionWeight >= 0.999) return 1.0;
+    }
+
+    if (rule.mode !== "colorMask" || !internalSampleMap || internalSampleMap.channels !== 2) {
+      return regionWeight;
+    }
+
+    const smCfg = this.manifest?.rigConfig?.softMuscle || {};
+    const bounds = smCfg.bounds?.[layerId];
+    if (bounds) {
+      if (typeof bounds.minNormY === "number" && ny <= bounds.minNormY) return regionWeight;
+      if (typeof bounds.maxNormY === "number" && ny >= bounds.maxNormY) return regionWeight;
+      if (typeof bounds.minNormX === "number" && nx < bounds.minNormX) return regionWeight;
+      if (typeof bounds.maxNormX === "number" && nx > bounds.maxNormX) return regionWeight;
+      if (typeof bounds.minPxX === "number" && px < bounds.minPxX) return regionWeight;
+      if (typeof bounds.maxPxX === "number" && px > bounds.maxPxX) return regionWeight;
+    }
+
+    const { offsetX = 0, offsetY = 0, width, height, scale, data } = internalSampleMap;
+    const cx = Math.round((px - offsetX) / scale);
+    const cy = Math.round((py - offsetY) / scale);
+    const radius = 4; // ~16px in canonical space
+    let sumW = 0.0;
+    let sumSoft = 0.0;
+    let metalW = 0.0;
+
+    for (let dy = -radius; dy <= radius; dy++) {
+      const sy = cy + dy;
+      if (sy < 0 || sy >= height) continue;
+      const rowBase = sy * width;
+      for (let dx = -radius; dx <= radius; dx++) {
+        const sx = cx + dx;
+        if (sx < 0 || sx >= width) continue;
+        const idx = (rowBase + sx) * 2;
+        const a = data[idx];
+        if (a < 36) continue;
+        const w = a / 255.0;
+        const sb = data[idx + 1];
+        sumSoft += (sb / 255.0) * w;
+        // Bright/cool silver hardware (hydraulic cylinders, joint motors) has softByte <= 38,
+        // while dark ink contour lines stay >= 51 (0.20 floor) so muscle fibers stay elastic.
+        if (sb <= 38) metalW += w;
+        sumW += w;
+      }
+    }
+
+    if (sumW <= 0.001) return regionWeight;
+    const avgSoft = sumSoft / sumW;
+    const metalFrac = metalW / sumW;
+    const colorSoft = avgSoft * (1.0 - smoothstepJS(0.14, 0.34, metalFrac));
+    return Math.max(regionWeight, colorSoft);
+  }
+
+  _clearMeshInternalSoftness(mesh) {
+    if (!mesh || !mesh.intSoftVbo) return;
+    const gl = this.gl;
+    if (mesh.vao) {
+      gl.bindVertexArray(mesh.vao);
+      gl.disableVertexAttribArray(this.attribs.internalSoftWeight);
+      gl.bindVertexArray(null);
+    }
+    gl.deleteBuffer(mesh.intSoftVbo);
+    mesh.intSoftVbo = null;
+  }
+
+  _updateMeshInternalSoftness(mesh, layerId, internalSampleMap) {
+    if (!mesh || !mesh.vao || !mesh.bbox || !mesh.cols || !mesh.rows) return;
+    const rule = this._getInternalSoftRule(layerId);
+    if (!rule) {
+      this._clearMeshInternalSoftness(mesh);
+      return;
+    }
+    const [x0, y0, x1, y1] = mesh.bbox;
+    const cols = mesh.cols;
+    const rows = mesh.rows;
+    const weights = new Float32Array(mesh.vertCount || (rows + 1) * (cols + 1));
+    let maxVal = 0.0;
+    let wi = 0;
+    for (let r = 0; r <= rows; r++) {
+      const py = y0 + (y1 - y0) * (r / rows);
+      for (let c = 0; c <= cols; c++) {
+        const px = x0 + (x1 - x0) * (c / cols);
+        const w = this._sampleInternalMuscleSoftness(internalSampleMap, px, py, layerId);
+        weights[wi++] = w;
+        if (w > maxVal) maxVal = w;
+      }
+    }
+    if (maxVal <= 0.001) {
+      this._clearMeshInternalSoftness(mesh);
+      return;
+    }
+    const gl = this.gl;
+    gl.bindVertexArray(mesh.vao);
+    if (!mesh.intSoftVbo) {
+      mesh.intSoftVbo = gl.createBuffer();
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, mesh.intSoftVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, weights, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(this.attribs.internalSoftWeight);
+    gl.vertexAttribPointer(this.attribs.internalSoftWeight, 1, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
   }
 
   _getCanvasRect() {
@@ -3740,10 +3937,17 @@ export class WebGL2RigEngine {
       this.destruction?.enabled &&
       typeof this.destruction._sampleBreachAt === "function"
     ) {
-      // Exposed internal machinery (engine, fuel tank, steel endoskeleton) responds as rigid metal, not soft muscle
+      // Exposed internal machinery (core, fuel tank, hydraulic cylinders, motors) responds as rigid metal,
+      // while exposed elastic internal musculature (arm/leg black muscles) and groin stay soft.
       const breachAtHit = this.destruction._sampleBreachAt(hitLayer.id, localX, localY);
       if (breachAtHit >= 0.34) {
-        material = "armor";
+        const intSoft =
+          hitLayer.internalTexture || hitLayer.internalSampleMap
+            ? this._sampleInternalMuscleSoftness(hitLayer.internalSampleMap, localX, localY, hitLayer.id)
+            : 0.0;
+        if (intSoft < muscleThreshold) {
+          material = "armor";
+        }
       }
     }
 
@@ -3820,7 +4024,7 @@ export class WebGL2RigEngine {
     this._needsResize = false;
     const rect = this.canvas.getBoundingClientRect();
     this._canvasRect = rect;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const w = Math.max(1, Math.floor(rect.width * dpr));
     const h = Math.max(1, Math.floor(rect.height * dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) {
