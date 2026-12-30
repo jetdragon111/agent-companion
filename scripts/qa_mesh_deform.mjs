@@ -322,10 +322,10 @@ function applyLocalDeform(
     const s = Math.sin(a);
     const baseX = pivotPx[0] + (rx * c - ry * s);
     const baseY = pivotPx[1] + (rx * s + ry * c);
-    const bicepZone = smoothstep(0.16, 0.28, fy) * smoothstep(0.62, 0.46, fy);
+    const muscleZone = smoothstep(0.05, 0.14, fy) * smoothstep(0.76, 0.64, fy);
     return [
-      baseX + softJiggle[0] * bicepZone * softW + pokeX * bicepZone,
-      baseY + softJiggle[1] * bicepZone * softW + pokeY * bicepZone,
+      baseX + (softJiggle[0] * softW + pokeX) * muscleZone,
+      baseY + (softJiggle[1] * softW + pokeY) * muscleZone,
     ];
   }
   if (mode === 4) {
@@ -351,13 +351,10 @@ function applyLocalDeform(
       legExtendPx * (0.46 * smoothstep(0.32, 0.60, fy) + 0.54 * smoothstep(0.65, 0.86, fy));
     if (legMode >= 0.5) {
       const hipW = smoothstep(0.92, 0.24, fy);
-      const thighZone = smoothstep(0.14, 0.30, fy) * smoothstep(0.62, 0.46, fy);
-      const legSoftX = softJiggle[2] * thighZone * softW;
-      const legSoftY = softJiggle[3] * thighZone * softW;
-      const pokeGate = smoothstep(0.64, 0.46, fy) * smoothstep(0.08, 0.22, fy);
+      const legMuscleZone = smoothstep(0.05, 0.14, fy) * smoothstep(0.84, 0.72, fy);
       return [
-        px + swayX * hipW + legSoftX + pokeX * pokeGate,
-        py + crouchY * hipW + legStretchY + legSoftY + pokeY * pokeGate,
+        px + swayX * hipW + (softJiggle[2] * softW + pokeX) * legMuscleZone,
+        py + crouchY * hipW + legStretchY + (softJiggle[3] * softW + pokeY) * legMuscleZone,
       ];
     }
     const hipW = smoothstep(0.92, 0.36, fy);
@@ -2614,12 +2611,14 @@ function runSuite9PhysicalDestruction(manifest) {
     );
 
     // 9g) Selective internal anatomy physics: chest/abs stay rigid, torso groin & pelvis stay elastic,
-    // and arm/leg internals separate elastic black muscle from rigid hydraulic cylinders & joint motors
+    // and arm/leg internals activate elastic physics on ALL exposed black muscles (including deltoid,
+    // forearm, upper/outer thigh & calf previously under grey exterior armor) while locking cylinders/motors/hands/feet
     const intSoftEng = {
       manifest,
       canvasWidth: manifest.canvas.width,
       canvasHeight: manifest.canvas.height,
       _getInternalSoftRule: WebGL2RigEngine.prototype._getInternalSoftRule,
+      _isOutsideSoftBounds: WebGL2RigEngine.prototype._isOutsideSoftBounds,
       _sampleInternalMuscleSoftness: WebGL2RigEngine.prototype._sampleInternalMuscleSoftness,
     };
     const torsoChestSoft = intSoftEng._sampleInternalMuscleSoftness(null, 876, 715, "torso_base");
@@ -2678,11 +2677,12 @@ function runSuite9PhysicalDestruction(manifest) {
       const cols = ldef.mesh.cols, rows = ldef.mesh.rows;
       let elasticCnt = 0;
       let rigidCnt = 0;
+      let underArmorElasticCnt = 0;
       for (let r = 0; r <= rows; r++) {
         const py = Math.max(0, by0 - 16) + (Math.min(manifest.canvas.height, by1 + 16) - Math.max(0, by0 - 16)) * (r / rows);
         const ny = py / manifest.canvas.height;
-        if (limbId === "arm_left" && (ny <= 0.285 || ny >= 0.475)) continue;
-        if (limbId === "leg_left" && ny >= 0.765) continue;
+        if (limbId === "arm_left" && (ny <= 0.205 || ny >= 0.545)) continue;
+        if (limbId === "leg_left" && ny >= 0.885) continue;
         for (let c = 0; c <= cols; c++) {
           const px = Math.max(0, bx0 - 16) + (Math.min(manifest.canvas.width, bx1 + 16) - Math.max(0, bx0 - 16)) * (c / cols);
           const sx = Math.round((px - sm.offsetX) / sm.scale);
@@ -2690,25 +2690,52 @@ function runSuite9PhysicalDestruction(manifest) {
           if (sx < 0 || sx >= sm.width || sy < 0 || sy >= sm.height) continue;
           if (sm.data[(sy * sm.width + sx) * 2] < 36) continue;
           const v = intSoftEng._sampleInternalMuscleSoftness(sm, px, py, limbId);
-          if (v >= 0.65) elasticCnt++;
-          else if (v <= 0.15) rigidCnt++;
+          if (v >= 0.65) {
+            elasticCnt++;
+            // Verify regions previously covered by grey exterior armor (deltoid/forearm or calf) are now elastic!
+            if (limbId === "arm_left" && (ny < 0.285 || ny > 0.475)) underArmorElasticCnt++;
+            if (limbId === "leg_left" && ny > 0.765) underArmorElasticCnt++;
+          } else if (v <= 0.15) {
+            rigidCnt++;
+          }
         }
       }
       assert(
-        elasticCnt >= 25 && rigidCnt >= 8,
-        `[Suite 9] ${limbId} internal colorMask must separate elastic black muscles (${elasticCnt}) from rigid cylinders/motors (${rigidCnt})`
+        elasticCnt >= 50 && rigidCnt >= 15 && underArmorElasticCnt >= 8,
+        `[Suite 9] ${limbId} internal colorMask must activate elastic black muscles including under-armor zones (elastic=${elasticCnt}, underArmor=${underArmorElasticCnt}) while locking cylinders/motors (rigid=${rigidCnt})`
       );
-      // Extremities below softMuscle.bounds (hand/shin) must stay 0.0
-      const extY = limbId === "arm_left" ? 1200 : 1900;
+      // Metal hand / foot below internal bounds must stay 0.0
+      const extY = limbId === "arm_left" ? 1360 : 2140;
       const extX = Math.round((bx0 + bx1) * 0.5);
       assert(
         intSoftEng._sampleInternalMuscleSoftness(sm, extX, extY, limbId) === 0,
-        `[Suite 9] ${limbId} metal extremity internal must remain rigid (0)`
+        `[Suite 9] ${limbId} metal hand/foot internal must remain rigid (0)`
       );
     }
+
+    // 9h) Visual pixel erosion <-> durability alignment: unbreached laser flicks drain 0 part integrity,
+    // and HUD Outer Armor excludes ghost wing zones on wingless Mecha-Shark so it spans 100% -> 0%
+    dmg.repairAll(false);
+    dmg.setAutoGuard(false);
+    dmg.setTool("laser");
+    const preFlickInt = dmg._severIntegrity.arm_left;
+    dmg.applyDragTool({ layerId: "arm_left", zone: "arm_left", x: 1350, y: 780, fracX: 0.5, fracY: 0.3 }, rig);
+    dmg.endDragTool();
+    assert(
+      dmg._severIntegrity.arm_left === preFlickInt,
+      `[Suite 9] Single unbreached laser flick (0 eroded pixels) must drain 0 part integrity (got ${dmg._severIntegrity.arm_left.toFixed(3)})`
+    );
+    for (const k of Object.keys(dmg.zones)) {
+      if (k !== "wing_left" && k !== "wing_right") dmg.zones[k] = 0;
+    }
+    const zeroOuter = dmg.getIntegritySummary().outer;
+    assert(
+      zeroOuter <= 0.001,
+      `[Suite 9] Outer Armor summary must reach 0% when all active Mecha-Shark zones are 0 (not stuck at 20% from ghost wings), got ${zeroOuter.toFixed(3)}`
+    );
   }
 
-  return { checks: 109 };
+  return { checks: 113 };
 }
 
 function main() {

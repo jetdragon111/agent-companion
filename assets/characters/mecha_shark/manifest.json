@@ -337,16 +337,30 @@
       "internalSoftMuscle": {
         "layers": {
           "arm_left": {
-            "mode": "colorMask"
+            "mode": "colorMask",
+            "bounds": {
+              "minNormY": 0.205,
+              "maxNormY": 0.545
+            }
           },
           "arm_right": {
-            "mode": "colorMask"
+            "mode": "colorMask",
+            "bounds": {
+              "minNormY": 0.205,
+              "maxNormY": 0.545
+            }
           },
           "leg_left": {
-            "mode": "colorMask"
+            "mode": "colorMask",
+            "bounds": {
+              "maxNormY": 0.885
+            }
           },
           "leg_right": {
-            "mode": "colorMask"
+            "mode": "colorMask",
+            "bounds": {
+              "maxNormY": 0.885
+            }
           },
           "pelvis_base": {
             "mode": "elastic"

@@ -52,8 +52,7 @@ vec2 computeLocalizedPoke(vec2 frac) {
   return uSoftImpulse.xy * falloff;
 }
 
-vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
-  softDisp = vec2(0.0);
+vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW) {
   vec2 poke = computeLocalizedPoke(frac) * softW;
 
   if (uDeformMode == 1) {
@@ -99,8 +98,7 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
       uPelvisSoft * groinZone
     ) * softW;
     float pokeGate = max(smoothstep(0.88, 0.72, frac.y) * edgeSafeX * edgeSafeTop, groinZone);
-    softDisp = muscleJiggle + guardedPoke * pokeGate;
-    return pos + vec2(dx, dy) + softDisp;
+    return pos + vec2(dx, dy) + muscleJiggle + guardedPoke * pokeGate;
   }
   if (uDeformMode == 2) {
     // tail_bend: optional non-destructive bottom-belly fullness correction followed by
@@ -159,10 +157,10 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
     float c = cos(a);
     float s = sin(a);
     vec2 basePos = uPivotPx + vec2(rel.x * c - rel.y * s, rel.x * s + rel.y * c);
-    float bicepZone = smoothstep(0.16, 0.28, frac.y) * smoothstep(0.62, 0.46, frac.y);
-    vec2 armSoft = uSoftJiggle.xy * bicepZone * softW;
-    softDisp = armSoft + poke * bicepZone;
-    return basePos + softDisp;
+    // Keep shoulder socket (frac.y < 0.05) welded and metal wrist/hand (frac.y > 0.76) rigid;
+    // intact grey pauldrons/gauntlets already have softW == 0, while exposed internal deltoid/bicep/forearm muscles flex cleanly.
+    float muscleZone = smoothstep(0.05, 0.14, frac.y) * smoothstep(0.76, 0.64, frac.y);
+    return basePos + (uSoftJiggle.xy * softW + poke) * muscleZone;
   }
   if (uDeformMode == 4) {
     // legs_anchor:
@@ -181,8 +179,7 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
         uSoftJiggle.x * 0.80,
         min(uSoftJiggle.y, 0.0) * 0.92 + max(uSoftJiggle.y, 0.0) * 0.52
       );
-      softDisp = (backingPelvis * pelvisZone + poke * pelvisZone) * softW;
-      return pos + softDisp;
+      return pos + (backingPelvis * pelvisZone + poke * pelvisZone) * softW;
     }
 
     float legStretchY = legExtendPx * (
@@ -191,11 +188,10 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
     );
     if (legMode >= 0.5) {
       float hipW = smoothstep(0.92, 0.24, frac.y);
-      float thighZone = smoothstep(0.14, 0.30, frac.y) * smoothstep(0.62, 0.46, frac.y);
-      vec2 legSoft = uSoftJiggle.zw * thighZone * softW;
-      float pokeGate = smoothstep(0.64, 0.46, frac.y) * smoothstep(0.08, 0.22, frac.y);
-      softDisp = legSoft + poke * pokeGate;
-      return pos + vec2(swayX * hipW, crouchY * hipW + legStretchY) + softDisp;
+      // Keep hip root (frac.y < 0.05) welded and metal ankle/foot (frac.y > 0.84) grounded;
+      // intact outer thigh/shin armor already has softW == 0, while exposed internal thigh/calf muscles flex cleanly.
+      float legMuscleZone = smoothstep(0.05, 0.14, frac.y) * smoothstep(0.84, 0.72, frac.y);
+      return pos + vec2(swayX * hipW, crouchY * hipW + legStretchY) + (uSoftJiggle.zw * softW + poke) * legMuscleZone;
     }
 
     float hipW = smoothstep(0.92, 0.36, frac.y);
@@ -213,8 +209,7 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
     vec2 rawThigh = mix(uSoftJiggle.zw, uSoftJiggleAux.xy, rightSide);
     vec2 legSoft = (backingPelvis * pelvisZone + rawThigh * thighZone) * softW;
     float pokeGate = smoothstep(0.64, 0.48, frac.y) * smoothstep(0.10, 0.22, frac.y) * notCenterGroin;
-    softDisp = legSoft + poke * pokeGate;
-    return pos + vec2(swayX * hipW, crouchY * hipW + legStretchY) + softDisp;
+    return pos + vec2(swayX * hipW, crouchY * hipW + legStretchY) + legSoft + poke * pokeGate;
   }
   if (uDeformMode == 5) {
     // jaw_open: pin upper cheek hinges (frac.y <= 0.36) rigidly under head_base cheeks while
@@ -250,8 +245,7 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
     vec2 rotPos = headPivot + vec2(rel.x * c - rel.y * s, rel.x * s + rel.y * c);
     vec2 headBridge = (rotPos - pos) + uDeformParams.xy * upperFollow;
 
-    softDisp = (uSoftJiggle.xy * coreZone + poke * coreZone) * softW;
-    return pos + headBridge + softDisp;
+    return pos + headBridge + (uSoftJiggle.xy * coreZone + poke * coreZone) * softW;
   }
   if (uDeformMode == 7) {
     // eyelid_curve: subtle upward central arch on lower eyelid edge for satisfied smile (done / pet_happy)
@@ -332,16 +326,16 @@ vec2 applyLocalDeform(vec2 pos, vec2 frac, float softW, out vec2 softDisp) {
 }
 
 void main() {
-  vec2 softDisp;
-  vec2 deformed = applyLocalDeform(aLocalPos, aBBoxFrac, aSoftWeight, softDisp);
+  float effSoftW = aSoftWeight;
 #ifdef ENABLE_DAMAGE
-  // Rigid endoskeleton lock: gated by uBreachUvRect & aInternalSoftWeight so unbreached or elastic internal
-  // muscle/groin vertices skip all 13 textureLod taps while rigid cores, fuel tank, cylinders & motors lock cleanly.
+  // Blend exterior softness -> internal anatomy softness strictly on breached regions (gated by uBreachUvRect
+  // and weight delta so intact areas and matching exterior/internal zones skip all 13 textureLod taps).
+  // Handles BOTH stiffening exposed rigid hardware (1->0: core, fuel tank, cylinders, motors) AND
+  // activating physics on black internal muscles revealed under shattered grey armor plates (0->1: arms/legs).
   if (
     uUseDamage == 1 &&
     uHasInternalTex == 1 &&
-    aInternalSoftWeight < 0.999 &&
-    dot(softDisp, softDisp) > 1e-6 &&
+    abs(aInternalSoftWeight - aSoftWeight) > 0.004 &&
     aTexCoord.x >= uBreachUvRect.x && aTexCoord.x <= uBreachUvRect.z &&
     aTexCoord.y >= uBreachUvRect.y && aTexCoord.y <= uBreachUvRect.w
   ) {
@@ -361,10 +355,11 @@ void main() {
     m = max(m, textureLod(uDamageTex, clamp(aTexCoord + vec2( d1.x, -d1.y), vec2(0.002), vec2(0.998)), 0.0).r);
     m = max(m, textureLod(uDamageTex, clamp(aTexCoord + vec2(-d1.x,  d1.y), vec2(0.002), vec2(0.998)), 0.0).r);
     m = max(m, textureLod(uDamageTex, clamp(aTexCoord + vec2( d1.x,  d1.y), vec2(0.002), vec2(0.998)), 0.0).r);
-    float metalStiff = smoothstep(0.32, 0.50, m / 0.62) * (1.0 - aInternalSoftWeight);
-    deformed -= softDisp * metalStiff;
+    float breachMix = smoothstep(0.32, 0.50, m / 0.62);
+    effSoftW = mix(aSoftWeight, aInternalSoftWeight, breachMix);
   }
 #endif
+  vec2 deformed = applyLocalDeform(aLocalPos, aBBoxFrac, effSoftW);
   vec3 worldPos = uWorldMat * vec3(deformed, 1.0);
   vec3 clipPos = uViewProj * worldPos;
   gl_Position = vec4(clipPos.xy, 0.0, 1.0);
@@ -3010,6 +3005,17 @@ export class WebGL2RigEngine {
     return [minX, minY, maxX, maxY];
   }
 
+  _isOutsideSoftBounds(bounds, px, py, nx, ny) {
+    if (!bounds) return false;
+    if (typeof bounds.minNormY === "number" && ny <= bounds.minNormY) return true;
+    if (typeof bounds.maxNormY === "number" && ny >= bounds.maxNormY) return true;
+    if (typeof bounds.minNormX === "number" && nx < bounds.minNormX) return true;
+    if (typeof bounds.maxNormX === "number" && nx > bounds.maxNormX) return true;
+    if (typeof bounds.minPxX === "number" && px < bounds.minPxX) return true;
+    if (typeof bounds.maxPxX === "number" && px > bounds.maxPxX) return true;
+    return false;
+  }
+
   /**
    * Sample average synthetic-muscle softness (0 = metallic grey armor, 1 = dark charcoal muscle)
    * over a smooth neighborhood around master canvas pixel (px, py).
@@ -3023,12 +3029,7 @@ export class WebGL2RigEngine {
     const nx = px / this.canvasWidth;
     const ny = py / this.canvasHeight;
     if (bounds) {
-      if (typeof bounds.minNormY === "number" && ny <= bounds.minNormY) return 0.0;
-      if (typeof bounds.maxNormY === "number" && ny >= bounds.maxNormY) return 0.0;
-      if (typeof bounds.minNormX === "number" && nx < bounds.minNormX) return 0.0;
-      if (typeof bounds.maxNormX === "number" && nx > bounds.maxNormX) return 0.0;
-      if (typeof bounds.minPxX === "number" && px < bounds.minPxX) return 0.0;
-      if (typeof bounds.maxPxX === "number" && px > bounds.maxPxX) return 0.0;
+      if (this._isOutsideSoftBounds(bounds, px, py, nx, ny)) return 0.0;
     } else {
       if ((layerId === "legs_base" || layerId === "pelvis_base" || layerId === "leg_left" || layerId === "leg_right") && ny >= 0.765) return 0.0;
       if ((layerId === "arm_left" || layerId === "arm_right") && (ny <= 0.285 || ny >= 0.475)) return 0.0;
@@ -3199,15 +3200,8 @@ export class WebGL2RigEngine {
     }
 
     const smCfg = this.manifest?.rigConfig?.softMuscle || {};
-    const bounds = smCfg.bounds?.[layerId];
-    if (bounds) {
-      if (typeof bounds.minNormY === "number" && ny <= bounds.minNormY) return regionWeight;
-      if (typeof bounds.maxNormY === "number" && ny >= bounds.maxNormY) return regionWeight;
-      if (typeof bounds.minNormX === "number" && nx < bounds.minNormX) return regionWeight;
-      if (typeof bounds.maxNormX === "number" && nx > bounds.maxNormX) return regionWeight;
-      if (typeof bounds.minPxX === "number" && px < bounds.minPxX) return regionWeight;
-      if (typeof bounds.maxPxX === "number" && px > bounds.maxPxX) return regionWeight;
-    }
+    const bounds = rule.bounds || smCfg.bounds?.[layerId];
+    if (this._isOutsideSoftBounds(bounds, px, py, nx, ny)) return regionWeight;
 
     const { offsetX = 0, offsetY = 0, width, height, scale, data } = internalSampleMap;
     const cx = Math.round((px - offsetX) / scale);
@@ -3933,21 +3927,20 @@ export class WebGL2RigEngine {
     }
 
     if (
-      material === "muscle" &&
+      (material === "muscle" || material === "armor") &&
       this.destruction?.enabled &&
       typeof this.destruction._sampleBreachAt === "function"
     ) {
-      // Exposed internal machinery (core, fuel tank, hydraulic cylinders, motors) responds as rigid metal,
-      // while exposed elastic internal musculature (arm/leg black muscles) and groin stay soft.
+      // Exposed internal anatomy overrides exterior material symmetrically:
+      // rigid hardware (core, fuel tank, hydraulic cylinders, motors) responds as "armor",
+      // while exposed internal black muscles (even under shattered grey armor plates) & groin respond as "muscle".
       const breachAtHit = this.destruction._sampleBreachAt(hitLayer.id, localX, localY);
       if (breachAtHit >= 0.34) {
         const intSoft =
           hitLayer.internalTexture || hitLayer.internalSampleMap
             ? this._sampleInternalMuscleSoftness(hitLayer.internalSampleMap, localX, localY, hitLayer.id)
             : 0.0;
-        if (intSoft < muscleThreshold) {
-          material = "armor";
-        }
+        material = this.features.softMuscle && intSoft >= muscleThreshold ? "muscle" : "armor";
       }
     }
 

@@ -58,7 +58,6 @@ function createDisabledDestructionStub() {
     getSeveredDebris() { return null; },
     getDanglingCables() { return null; },
     getOrdnanceVisuals() { return null; },
-    getLayerBreachUvRect() { return null; },
     _sampleBreachAt() { return 0; },
     getIntegritySummary(out = { outer: 1, inner: 1 }) { return out; },
     getSnapshot() { return { enabled: false, supported: false }; },

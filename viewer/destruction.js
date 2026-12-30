@@ -385,7 +385,6 @@ export class DestructionController {
     this._guardSolveOut = { rot: 0, tx: 0, ty: 0 };
     this._breachUvOut = [0.0, 0.0, 1.0, 1.0];
     this._bfsVisBuf = null;
-    this._bfsIntBuf = null;
     this._bfsSeenBuf = null;
     this._bfsQueueBuf = null;
     this._bfsCompStart = null;
@@ -880,7 +879,10 @@ export class DestructionController {
   getIntegritySummary(out = { outer: 1, inner: 1 }) {
     let outerSum = 0;
     let outerCnt = 0;
+    const layerMap = this.engine?.layerMap;
     for (const k in this.zones) {
+      // Skip optional wing zones on wingless characters (e.g. Mecha-Shark) so Outer Armor spans 100% -> 0%
+      if ((k === "wing_left" || k === "wing_right") && layerMap && !layerMap.has(k)) continue;
       outerSum += clamp(this.zones[k], 0, 1);
       outerCnt++;
     }
@@ -966,7 +968,6 @@ export class DestructionController {
     }
     this._surfaces.clear();
     this._bfsVisBuf = null;
-    this._bfsIntBuf = null;
     this._bfsSeenBuf = null;
     this._bfsQueueBuf = null;
     this._bfsCompStart = null;
@@ -1092,6 +1093,11 @@ export class DestructionController {
       gl.bindTexture(gl.TEXTURE_2D, null);
     }
 
+    const chestSplitY =
+      (this.engine?.manifest?.rigConfig?.hitZoneSplits?.torsoChestNormY ?? 0.405) *
+      (this.engine?.canvasHeight || 2336);
+    const chestSplitMaskY = Math.round(((chestSplitY - tr[1]) / Math.max(1, tr[3])) * h);
+
     surf = {
       layerId,
       tex,
@@ -1116,10 +1122,21 @@ export class DestructionController {
       bMaxX: -1,
       bMaxY: -1,
       staticAlphaMask: null,
+      opaqueExtPx: 0,
+      opaqueChestPx: 0,
+      opaqueAbsPx: 0,
+      chestSplitMaskY,
       breachCount: 0,
       breachPx: 0,
       wearPx: 0,
       crackPx: 0,
+      opaqueBreachPx: 0,
+      opaqueWearPx: 0,
+      opaqueCrackPx: 0,
+      chestBreachPx: 0,
+      absBreachPx: 0,
+      chestCrackPx: 0,
+      absCrackPx: 0,
     };
     this._surfaces.set(layerId, surf);
     return surf;
@@ -1202,22 +1219,113 @@ export class DestructionController {
     return wear[cy * w + cx] / 255.0;
   }
 
-  /**
-   * Compute normalized visible surface damage (0..1) on a layer directly from its RGBA damage mask
-   * so structural severance matches visual hull destruction instead of snapping intact-looking parts.
-   */
-  getLayerVisualDamage(layerId) {
-    const surf = this._surfaces.get(layerId);
-    if (!surf) return 0;
-    const layer = this.engine?.layerMap?.get(layerId);
+  _getSurfaceRefArea(surf, layer) {
+    if (layer && !surf.staticAlphaMask) {
+      this._ensureStaticAlphaMask(surf, layer);
+    }
+    if (surf.opaqueExtPx > 0) return surf.opaqueExtPx;
     const bb = layer?.activeBbox || layer?.def?.bbox;
     const bw = bb ? Math.max(40, bb[2] - bb[0]) : surf.texRect[2];
     const bh = bb ? Math.max(40, bb[3] - bb[1]) : surf.texRect[3];
     const cellArea =
       (surf.texRect[2] / Math.max(1, surf.w)) * (surf.texRect[3] / Math.max(1, surf.h));
-    const refMaskArea = Math.max(60, Math.round((bw * bh * 0.42) / Math.max(1, cellArea)));
-    const weighted = surf.breachPx * 1.0 + surf.wearPx * 0.85 + surf.crackPx * 0.24;
-    return clamp(weighted / refMaskArea, 0, 1);
+    return Math.max(60, Math.round((bw * bh * 0.42) / Math.max(1, cellArea)));
+  }
+
+  /**
+   * Compute normalized visible surface damage (0..1) on a layer directly from its opaque eroded/gouged
+   * pixels so structural severance & HUD outer-armor bars match actual visual hull destruction.
+   */
+  getLayerVisualDamage(layerId) {
+    const surf = this._surfaces.get(layerId);
+    if (!surf) return 0;
+    const layer = this.engine?.layerMap?.get(layerId);
+    const refMaskArea = this._getSurfaceRefArea(surf, layer);
+    const weighted = surf.opaqueBreachPx * 1.0 + surf.opaqueWearPx * 0.65 + surf.opaqueCrackPx * 0.16;
+    return clamp(weighted / Math.max(1, refMaskArea), 0, 1);
+  }
+
+  /**
+   * Synchronize a zone's exterior durability (`this.zones[zoneKey]`, backing HUD Outer Armor) directly
+   * with the actual opaque pixels eroded on its underlying layer(s) (and 0% when severed).
+   */
+  _syncZoneIntegrityFromVisual(zoneKey) {
+    if (!zoneKey || !(zoneKey in this.zones)) return;
+    const evalLayerRemaining = (layerId) => {
+      if (this.debris?.isSevered(layerId)) return { rem: 0, weight: 1 };
+      const layer = this.engine?.layerMap?.get(layerId);
+      if (!layer) return null;
+      const surf = this._surfaces.get(layerId);
+      if (!surf) return { rem: 1, weight: 1 };
+      const refArea = this._getSurfaceRefArea(surf, layer);
+      const eroded = clamp((surf.opaqueBreachPx + surf.opaqueCrackPx * 0.18) / Math.max(1, refArea), 0, 1);
+      return { rem: 1.0 - eroded, weight: Math.max(1, refArea) };
+    };
+
+    if (zoneKey === "chest" || zoneKey === "abs") {
+      const torsoSurf = this._surfaces.get("torso_base");
+      const torsoLayer = this.engine?.layerMap?.get("torso_base");
+      if (torsoSurf && torsoLayer && !torsoSurf.staticAlphaMask) {
+        this._ensureStaticAlphaMask(torsoSurf, torsoLayer);
+      }
+      if (zoneKey === "chest") {
+        if (!torsoSurf) {
+          this.zones.chest = 1.0;
+          return;
+        }
+        const ref = torsoSurf.opaqueChestPx > 0 ? torsoSurf.opaqueChestPx : Math.max(60, Math.round(this._getSurfaceRefArea(torsoSurf, torsoLayer) * 0.52));
+        const eroded = clamp((torsoSurf.chestBreachPx + torsoSurf.chestCrackPx * 0.18) / Math.max(1, ref), 0, 1);
+        this.zones.chest = clamp(1.0 - eroded, 0, 1);
+        return;
+      }
+      let remSum = 0;
+      let wSum = 0;
+      if (torsoSurf) {
+        const ref = torsoSurf.opaqueAbsPx > 0 ? torsoSurf.opaqueAbsPx : Math.max(60, Math.round(this._getSurfaceRefArea(torsoSurf, torsoLayer) * 0.48));
+        const eroded = clamp((torsoSurf.absBreachPx + torsoSurf.absCrackPx * 0.18) / Math.max(1, ref), 0, 1);
+        remSum += (1.0 - eroded) * ref;
+        wSum += ref;
+      } else if (torsoLayer) {
+        remSum += 1.0;
+        wSum += 1.0;
+      }
+      const pelv = evalLayerRemaining("pelvis_base");
+      if (pelv) {
+        const pw = torsoSurf ? Math.max(1, pelv.weight) : 0.4;
+        remSum += pelv.rem * pw;
+        wSum += pw;
+      }
+      if (wSum > 0) this.zones.abs = clamp(remSum / wSum, 0, 1);
+      return;
+    }
+
+    const zoneLayers =
+      zoneKey === "head"
+        ? (this.debris?.isSevered("head_base") ? null : ["head_base", "jaw_lower", "brow_l", "brow_r", "neck_collar"])
+        : zoneKey === "legs"
+        ? (this.engine?.layerMap?.has("leg_left") ? ["leg_left", "leg_right"] : ["legs_base"])
+        : zoneKey === "tail"
+        ? ["tail_back"]
+        : zoneKey === "fin"
+        ? ["dorsal_fin"]
+        : [zoneKey];
+
+    if (zoneLayers === null) {
+      this.zones[zoneKey] = 0.0;
+      return;
+    }
+
+    let remSum = 0;
+    let wSum = 0;
+    for (let i = 0; i < zoneLayers.length; i++) {
+      const r = evalLayerRemaining(zoneLayers[i]);
+      if (!r) continue;
+      remSum += r.rem * r.weight;
+      wSum += r.weight;
+    }
+    if (wSum > 0) {
+      this.zones[zoneKey] = clamp(remSum / wSum, 0, 1);
+    }
   }
 
   _uploadSurface(surf) {
@@ -1300,12 +1408,23 @@ export class DestructionController {
           if (dist > widthPx) continue;
           const fall = 1.0 - dist / widthPx;
           const add = Math.round(strength * fade * fall * 255);
-          const idx = (py * w + px) * 4 + 1;
+          const cellIdx = py * w + px;
+          const idx = cellIdx * 4 + 1;
           if (data[idx] < add) {
             const prevG = data[idx];
             const nextG = clampByte(Math.max(prevG, add));
             data[idx] = nextG;
-            if (prevG < 115 && nextG >= 115) surf.crackPx++;
+            if (prevG < 115 && nextG >= 115) {
+              surf.crackPx++;
+              const sm = surf.staticAlphaMask;
+              if (!sm || (sm[cellIdx] & 1) !== 0) {
+                surf.opaqueCrackPx++;
+                if (surf.layerId === "torso_base") {
+                  if (py < surf.chestSplitMaskY) surf.chestCrackPx++;
+                  else surf.absCrackPx++;
+                }
+              }
+            }
           }
         }
       }
@@ -1395,8 +1514,11 @@ export class DestructionController {
 
     const maxRPx = Math.max(breachRPx * 1.48, internalRPx * 1.35, scorchRPx, heatRPx, 8);
     const { data, w, h } = surf;
-    const isNeckGuardedLayer = surf.layerId === "torso_base" || surf.layerId === "neck_collar";
-    const neckIntMap = isNeckGuardedLayer ? (this.engine?.layerMap?.get(surf.layerId)?.internalSampleMap || null) : null;
+    const layer = this.engine?.layerMap?.get(surf.layerId) || null;
+    const staticMask = layer ? this._ensureStaticAlphaMask(surf, layer) : null;
+    const isTorsoLayer = surf.layerId === "torso_base";
+    const isNeckGuardedLayer = isTorsoLayer || surf.layerId === "neck_collar";
+    const neckIntMap = isNeckGuardedLayer ? (layer?.internalSampleMap || null) : null;
     const [srx, sry, srw, srh] = surf.texRect;
     const invMaskW = srw / Math.max(1, w);
     const invMaskH = srh / Math.max(1, h);
@@ -1477,14 +1599,26 @@ export class DestructionController {
           }
         }
         const nextR = data[idx];
+        const cellIdx = py * w + px;
+        const isOpaqueCell = !staticMask || (staticMask[cellIdx] & 1) !== 0;
         if (prevR < 115 && nextR >= 115) {
           surf.breachPx++;
+          if (isOpaqueCell) {
+            surf.opaqueBreachPx++;
+            if (isTorsoLayer) {
+              if (py < surf.chestSplitMaskY) surf.chestBreachPx++;
+              else surf.absBreachPx++;
+            }
+          }
           if (px < surf.bMinX) surf.bMinX = px;
           if (py < surf.bMinY) surf.bMinY = py;
           if (px > surf.bMaxX) surf.bMaxX = px;
           if (py > surf.bMaxY) surf.bMaxY = py;
         }
-        if (prevR < 175 && nextR >= 175) surf.wearPx++;
+        if (prevR < 175 && nextR >= 175) {
+          surf.wearPx++;
+          if (isOpaqueCell) surf.opaqueWearPx++;
+        }
 
         if (scorchRPx > 2.0 && distPx < scorchRPx) {
           const sNoise = 0.82 + (fbm + 0.5) * 0.36;
@@ -1546,14 +1680,29 @@ export class DestructionController {
     const invW = rw / Math.max(1, w);
     const invH = rh / Math.max(1, h);
     const mask = new Uint8Array(w * h);
-    const isNeckGuardedLayer = surf.layerId === "torso_base" || surf.layerId === "neck_collar";
+    const isTorsoLayer = surf.layerId === "torso_base";
+    const isNeckGuardedLayer = isTorsoLayer || surf.layerId === "neck_collar";
+    const chestSplitY =
+      (this.engine?.manifest?.rigConfig?.hitZoneSplits?.torsoChestNormY ?? 0.405) *
+      (this.engine?.canvasHeight || 2336);
+    surf.chestSplitMaskY = Math.round(((chestSplitY - ry) / Math.max(1, rh)) * h);
+    let opaqueExtPx = 0;
+    let opaqueChestPx = 0;
+    let opaqueAbsPx = 0;
     for (let my = 0; my < h; my++) {
       const ly = ry + (my + 0.5) * invH;
       const row = my * w;
       for (let mx = 0; mx < w; mx++) {
         const lx = rx + (mx + 0.5) * invW;
         let bits = 0;
-        if (this._sampleMapAlpha(extMap, lx, ly) >= 34) bits |= 1;
+        if (this._sampleMapAlpha(extMap, lx, ly) >= 34) {
+          bits |= 1;
+          opaqueExtPx++;
+          if (isTorsoLayer) {
+            if (my < surf.chestSplitMaskY) opaqueChestPx++;
+            else opaqueAbsPx++;
+          }
+        }
         const intOpaque = !isCutoutMode && intMap ? this._sampleMapAlpha(intMap, lx, ly) >= 28 : false;
         if (intOpaque || (isNeckGuardedLayer && this._isProtectedNeckSocket(surf.layerId, lx, ly, intMap))) {
           bits |= 2;
@@ -1563,6 +1712,9 @@ export class DestructionController {
     }
     surf.staticAlphaMask = mask;
     surf._staticAlphaSig = sig;
+    surf.opaqueExtPx = opaqueExtPx;
+    surf.opaqueChestPx = opaqueChestPx;
+    surf.opaqueAbsPx = opaqueAbsPx;
     return mask;
   }
 
@@ -1589,7 +1741,6 @@ export class DestructionController {
 
     if (!this._bfsVisBuf || this._bfsVisBuf.length < total) {
       this._bfsVisBuf = new Uint8Array(total);
-      this._bfsIntBuf = new Uint8Array(total);
       this._bfsSeenBuf = new Uint8Array(total);
       this._bfsQueueBuf = new Int32Array(total);
       this._bfsCompStart = new Int32Array(2048);
@@ -1705,6 +1856,13 @@ export class DestructionController {
                   data[dIdx] = EXT_BREACH_CAP_BYTE;
                   if (prevR < 115) {
                     surf.breachPx++;
+                    if ((staticMask[nIdx] & 1) !== 0) {
+                      surf.opaqueBreachPx++;
+                      if (surf.layerId === "torso_base") {
+                        if (ny < surf.chestSplitMaskY) surf.chestBreachPx++;
+                        else surf.absBreachPx++;
+                      }
+                    }
                     if (nx < surf.bMinX) surf.bMinX = nx;
                     if (ny < surf.bMinY) surf.bMinY = ny;
                     if (nx > surf.bMaxX) surf.bMaxX = nx;
@@ -1795,6 +1953,13 @@ export class DestructionController {
             data[dIdx] = EXT_BREACH_CAP_BYTE;
             if (prevR < 115) {
               surf.breachPx++;
+              if ((staticMask[cur] & 1) !== 0) {
+                surf.opaqueBreachPx++;
+                if (surf.layerId === "torso_base") {
+                  if (cy < surf.chestSplitMaskY) surf.chestBreachPx++;
+                  else surf.absBreachPx++;
+                }
+              }
               if (cx < surf.bMinX) surf.bMinX = cx;
               if (cy < surf.bMinY) surf.bMinY = cy;
               if (cx > surf.bMaxX) surf.bMaxX = cx;
@@ -1871,6 +2036,13 @@ export class DestructionController {
     surf.breachPx = 0;
     surf.wearPx = 0;
     surf.crackPx = 0;
+    surf.opaqueBreachPx = 0;
+    surf.opaqueWearPx = 0;
+    surf.opaqueCrackPx = 0;
+    surf.chestBreachPx = 0;
+    surf.absBreachPx = 0;
+    surf.chestCrackPx = 0;
+    surf.absCrackPx = 0;
     let anyBreach = false;
     if (bone && this._armStamps[key].length > 0) {
       for (let i = 0; i < this._armStamps[key].length; i++) {
@@ -2281,45 +2453,47 @@ export class DestructionController {
     const surf = this._ensureSurface(target.layerId);
     if (!surf) return null;
 
-    const prevBreach = this._sampleBreachAt(target.layerId, target.lx, target.ly);
-    const isInternalHit = prevBreach >= EXT_BREACH_CAP * 0.72;
     const zoneKey = this.getZoneKeyFor(target.layerId, target.zone);
     const isDragStep = Boolean(opts.isDragStep);
+    const preMetrics = opts.preStampMetrics || null;
+    const preBreachPx = surf.opaqueBreachPx;
+    const preWearPx = surf.opaqueWearPx;
 
-    // Strictly localized exterior armor fatigue: hitting left chest NEVER weakens right chest!
-    const armorDmgCfg = toolDef.armorDamage || { normal: 0.34, guarded: 0.18 };
-    const armorDelta = guarded ? armorDmgCfg.guarded : armorDmgCfg.normal;
-    const armorRadPx = toolDef.armorRadiusPx || 64;
-    let localWear = this._sampleArmorWearAt(target.layerId, target.lx, target.ly);
-    if (!isInternalHit && !opts.skipPrimaryStamp && armorDelta > 0) {
-      localWear = this._addArmorWear(surf, target.lx, target.ly, armorRadPx, armorDelta);
+    let prevBreach;
+    let isInternalHit;
+    let localWear;
+    let shouldBreach;
+    let didBreach;
+    let spec;
+
+    if (preMetrics) {
+      prevBreach = preMetrics.prevBreach;
+      isInternalHit = preMetrics.isInternalHit;
+      localWear = preMetrics.localWear;
+      didBreach = preMetrics.didBreach;
+      shouldBreach = didBreach || isInternalHit;
+      spec = preMetrics.lastSpec || {};
+    } else {
+      const stepRes = this._applyPrimaryStampStep(surf, target.layerId, target.lx, target.ly, toolDef, dmgType, {
+        guarded,
+        isDragStep,
+        skipPrimaryStamp: Boolean(opts.skipPrimaryStamp),
+        recordArmSleeve: !opts.skipPrimaryStamp,
+      });
+      prevBreach = stepRes.prevBreach;
+      isInternalHit = stepRes.isInternalHit;
+      localWear = stepRes.localWear;
+      shouldBreach = stepRes.shouldBreach;
+      didBreach = stepRes.didBreach;
+      spec = stepRes.spec;
     }
 
-    // Localized breach gating: exterior armor shatters ONLY when this exact spot's armor fatigue reaches 100%
-    // (or explosive/high-caliber armorDamage >= 1.0 breaks it in a single blow).
-    const shouldBreach =
-      isInternalHit ||
-      dmgType.allowDirectIntactBreach ||
-      localWear >= 0.995;
-    const didBreach = shouldBreach && !isInternalHit;
-
-    // Gate internal anatomy texture preload on meaningful wear/breach so light grazes consume 0 MB VRAM
-    if (localWear >= 0.28 || shouldBreach || isInternalHit || surf.breachPx > 0 || toolDef.isOrdnance) {
-      this._ensureLayerInternalReady(target.layerId);
-    }
-
-    const baseStamp =
-      typeof toolDef.buildStamp === "function"
-        ? toolDef.buildStamp({ shouldBreach, isInternalHit, guarded, isDragStep, localWear })
-        : { ...toolDef.stamp };
-    const partInt = this._severIntegrity[target.layerId];
-    const wearBoost = partInt !== undefined && partInt < 0.45 ? 1.28 : 1.0;
-    const spec = this._constrainStampForLayer(target.layerId, surf, toolDef, baseStamp, wearBoost);
-
-    if (!opts.skipPrimaryStamp) {
-      this._stampSurface(surf, target.lx, target.ly, spec);
-      this._recordArmSleeveStamp(target.layerId, target.lx, target.ly, spec, armorDelta, armorRadPx);
-    }
+    const deltaBreachPx = preMetrics
+      ? preMetrics.deltaBreachPx
+      : Math.max(0, surf.opaqueBreachPx - preBreachPx);
+    const deltaWearPx = preMetrics
+      ? preMetrics.deltaWearPx
+      : Math.max(0, surf.opaqueWearPx - preWearPx);
 
     const worldPt = this.engine.transformLayerPoint(target.layerId, target.lx, target.ly);
 
@@ -2378,12 +2552,7 @@ export class DestructionController {
       }
     }
 
-    const zoneDelta = guarded
-      ? toolDef.zoneDamage.guarded
-      : isInternalHit
-      ? toolDef.zoneDamage.internal
-      : toolDef.zoneDamage.normal;
-    this.zones[zoneKey] = clamp(this.zones[zoneKey] - zoneDelta, 0, 1);
+    this._syncZoneIntegrityFromVisual(zoneKey);
     this.faults.totalHits++;
 
     const dirX = opts.dirX ?? (worldPt.x >= (this.engine.canvasWidth || 1752) * 0.5 ? -1 : 1);
@@ -2636,7 +2805,12 @@ export class DestructionController {
         dirX,
         rig,
         localWear,
+        deltaBreachPx,
+        deltaWearPx,
       });
+      if (newlySeveredPart) {
+        this._syncZoneIntegrityFromVisual(zoneKey);
+      }
     }
 
     // 7) MDS Per-Part Status Effects (`short_circuit`, `fire`, `oil_leak` — independently tracked per struck part!)
@@ -2905,6 +3079,52 @@ export class DestructionController {
     };
   }
 
+  /**
+   * Shared single-point armor wear + stamp executor used by both `_applyToolDamageAt` and
+   * interpolated `applyDragTool` strokes (eliminates duplicated stamp pipelines & pre/post-breach drift).
+   */
+  _applyPrimaryStampStep(surf, layerId, lx, ly, toolDef, dmgType, opts = {}) {
+    const guarded = Boolean(opts.guarded);
+    const isDragStep = Boolean(opts.isDragStep);
+    const skipPrimaryStamp = Boolean(opts.skipPrimaryStamp);
+    const prevBreach = this._sampleBreachAt(layerId, lx, ly);
+    const isInternalHit = prevBreach >= EXT_BREACH_CAP * 0.72;
+    const armorDmgCfg = toolDef.armorDamage || { normal: 0.34, guarded: 0.18 };
+    const armorDelta = guarded ? armorDmgCfg.guarded : armorDmgCfg.normal;
+    const armorRadPx = toolDef.armorRadiusPx || 64;
+    let localWear = this._sampleArmorWearAt(layerId, lx, ly);
+    if (!isInternalHit && !skipPrimaryStamp && armorDelta > 0) {
+      localWear = this._addArmorWear(surf, lx, ly, armorRadPx, armorDelta);
+    }
+    const shouldBreach =
+      isInternalHit ||
+      Boolean(dmgType?.allowDirectIntactBreach) ||
+      localWear >= 0.995;
+    const didBreach = shouldBreach && !isInternalHit;
+
+    if (localWear >= 0.28 || shouldBreach || isInternalHit || surf.breachPx > 0 || toolDef.isOrdnance) {
+      this._ensureLayerInternalReady(layerId);
+    }
+
+    const baseStamp =
+      typeof toolDef.buildStamp === "function"
+        ? toolDef.buildStamp({ shouldBreach, isInternalHit, guarded, isDragStep, localWear })
+        : { ...toolDef.stamp };
+    const partInt = this._severIntegrity[layerId];
+    const wearBoost = partInt !== undefined && partInt < 0.45 ? 1.28 : 1.0;
+    const spec = this._constrainStampForLayer(layerId, surf, toolDef, baseStamp, wearBoost, {
+      skipIslandPrune: Boolean(opts.skipIslandPrune),
+    });
+
+    if (!skipPrimaryStamp) {
+      this._stampSurface(surf, lx, ly, spec);
+      if (opts.recordArmSleeve !== false) {
+        this._recordArmSleeveStamp(layerId, lx, ly, spec, armorDelta, armorRadPx);
+      }
+    }
+    return { prevBreach, isInternalHit, localWear, shouldBreach, didBreach, spec };
+  }
+
   _evaluatePartSeverance(target, toolDef, dmgType, ctx) {
     const partId = target.layerId;
     const cfg = SEVERABLE_PARTS[partId];
@@ -2913,31 +3133,54 @@ export class DestructionController {
     const sevMult = toolDef.severPower ?? dmgType.severMultiplier ?? 0;
     if (sevMult <= 0.01) return null;
 
-    const { didBreach, isInternalHit, isDetonation, isDragStep, dirX, rig, localWear = 0 } = ctx;
+    const {
+      didBreach,
+      isInternalHit,
+      isDetonation,
+      dirX,
+      rig,
+      localWear = 0,
+      deltaBreachPx = 0,
+      deltaWearPx = 0,
+    } = ctx;
     const finShockFatigue =
       partId === "dorsal_fin" &&
       (toolDef.damageType === "blunt" || toolDef.damageType === "pierce") &&
       localWear >= 0.45;
-    // Never sever intact exterior steel on casual early hits — require breach, internal exposure, cutting beam, explosion,
-    // or heavy impact base fatigue on the small solid dorsal_fin plate (so it snaps off cleanly while still visually intact)
-    if (!isInternalHit && !didBreach && !isDetonation && toolDef.damageType !== "shear" && !finShockFatigue) {
+    const newlyErodedPx = deltaBreachPx + deltaWearPx * 0.85;
+    // Never drain part durability on intact exterior steel with zero breached pixels (including laser flicks);
+    // require actual breached/eroded pixels, exposed internal trauma, explosion, or dorsal_fin bolt fatigue.
+    if (!isInternalHit && !didBreach && !isDetonation && newlyErodedPx <= 0 && !finShockFatigue) {
       return null;
     }
 
+    const surf = this._surfaces.get(partId);
+    const layer = this.engine?.layerMap?.get(partId);
+    const refArea = surf ? this._getSurfaceRefArea(surf, layer) : 1200;
+    const erodedFracDelta = newlyErodedPx / Math.max(60, refArea);
+
     let delta = 0;
     if (isDetonation) {
-      // Sticky bomb detonation heavily fractures joints (direct bomb severs small fin; large limbs require visible wear too)
-      delta = (partId === "dorsal_fin" ? 1.35 : isInternalHit ? 0.82 : 0.46) * sevMult * 0.5;
+      // Sticky bomb detonation combines concussive shock with actual blasted crater/shard pixel loss
+      const baseBlast = (partId === "dorsal_fin" ? 1.35 : isInternalHit ? 0.56 : 0.30) * sevMult * 0.5;
+      delta = baseBlast + erodedFracDelta * 2.2 * sevMult;
     } else if (toolDef.damageType === "shear") {
-      // Continuous laser cutting slices steadily through joints as visible cut coverage builds up
-      delta = (isDragStep ? 0.055 : 0.085) * sevMult * (isInternalHit ? 1.35 : 0.95);
+      // Laser cutting couples directly to actual opaque pixels sliced/gouged (+ small floor when actively cutting exposed internals)
+      const pixelCut = erodedFracDelta * 2.1 * sevMult;
+      const internalFloor = isInternalHit ? 0.022 * sevMult : 0;
+      delta = Math.max(pixelCut, internalFloor);
     } else if (partId === "dorsal_fin") {
       // Thin bolt-mounted dorsal fin fractures from heavy kinetic/AP shocks before being chewed into transparent dust
       delta = (isInternalHit || didBreach ? (toolDef.damageType === "pierce" ? 0.34 : 0.24) : (toolDef.damageType === "pierce" ? 0.24 : 0.16)) * sevMult;
-    } else if (isInternalHit) {
-      delta = (toolDef.damageType === "pierce" ? 0.24 : 0.17) * sevMult;
-    } else if (didBreach) {
-      delta = 0.065 * sevMult;
+    } else {
+      // Hammer / Railgun: scale structural loss directly with destroyed exterior/internal pixels plus focused internal shock
+      const pixelLoss = erodedFracDelta * 2.1 * sevMult;
+      const shockTerm = isInternalHit
+        ? (toolDef.damageType === "pierce" ? 0.14 : 0.10) * sevMult
+        : didBreach
+        ? 0.04 * sevMult
+        : 0;
+      delta = pixelLoss + shockTerm;
     }
 
     const scale = Math.max(0.4, cfg.integrityScale || 1.0);
@@ -2980,6 +3223,7 @@ export class DestructionController {
     }
     this.debris.spawnSeveredPart(partId, this.engine, { dirX });
     this.faults.severedParts[partId] = true;
+    this._syncZoneIntegrityFromVisual(cfg.zone);
 
     if (partId === "arm_left") {
       this.faults.armLSevered = true;
@@ -3279,56 +3523,56 @@ export class DestructionController {
     const minStep = toolDef.minStepPx || 16;
     if (dist < minStep) return null;
 
-    // Interpolate smooth seam stamps for continuous cutting beams (`laser`) before evaluating damage at tip
+    // Interpolate smooth seam stamps for continuous cutting beams (`laser`) using the shared step helper,
+    // capturing pre-stroke breach & exact opaque pixel deltas so `_applyToolDamageAt` stays 100% consistent.
     let skipPrimaryStamp = false;
+    let preStampMetrics = null;
     if (toolDef.interpStepPx > 0 && prev && dist > toolDef.interpStepPx) {
       const surf = this._ensureSurface(target.layerId);
       if (surf) {
+        const dmgType = getDamageType(toolDef.damageType);
         const steps = clamp(Math.ceil(dist / toolDef.interpStepPx), 1, toolDef.maxInterpSteps || 10);
-        const armorDmgCfg = toolDef.armorDamage || { normal: 0.35, guarded: 0.20 };
-        const armorRadPx = toolDef.armorRadiusPx || 36;
         const isGuardedArm =
           (target.layerId === "arm_left" && this._isArmPhysicallyGuarding("left")) ||
           (target.layerId === "arm_right" && this._isArmPhysicallyGuarding("right"));
-        const stepWearDelta = isGuardedArm ? armorDmgCfg.guarded : armorDmgCfg.normal;
-        let anyBreach = false;
+        const preBreachAtTip = this._sampleBreachAt(target.layerId, target.lx, target.ly);
+        const preBreachPx = surf.opaqueBreachPx;
+        const preWearPx = surf.opaqueWearPx;
+        let anyBreachStamp = false;
+        let anyDidBreach = false;
+        let anyInternalHit = false;
+        let maxLocalWear = 0;
+        let lastSpec = null;
         for (let i = 1; i <= steps; i++) {
           const u = i / steps;
           const sx = prev.lx + (target.lx - prev.lx) * u;
           const sy = prev.ly + (target.ly - prev.ly) * u;
-          const alreadyBreached = this._sampleBreachAt(target.layerId, sx, sy) >= EXT_BREACH_CAP * 0.72;
-          let stepWear = this._sampleArmorWearAt(target.layerId, sx, sy);
-          if (!alreadyBreached && stepWearDelta > 0) {
-            stepWear = this._addArmorWear(surf, sx, sy, armorRadPx, stepWearDelta);
-          }
-          const stepShouldBreach = alreadyBreached || stepWear >= 0.995;
-          if (stepWear >= 0.28 || stepShouldBreach || alreadyBreached) {
-            this._ensureLayerInternalReady(target.layerId);
-          }
-          const rawSpec =
-            typeof toolDef.buildStamp === "function"
-              ? toolDef.buildStamp({
-                  shouldBreach: stepShouldBreach,
-                  isInternalHit: alreadyBreached,
-                  guarded: isGuardedArm,
-                  isDragStep: true,
-                  localWear: stepWear,
-                })
-              : toolDef.stamp;
-          const stepSpec = this._constrainStampForLayer(target.layerId, surf, toolDef, rawSpec, 1.0, {
+          const stepRes = this._applyPrimaryStampStep(surf, target.layerId, sx, sy, toolDef, dmgType, {
+            guarded: isGuardedArm,
+            isDragStep: true,
             skipIslandPrune: true,
+            recordArmSleeve: i % 2 === 0 || i === steps,
           });
-          if (stepSpec.breachRadiusPx > 2.0) anyBreach = true;
-          this._stampSurface(surf, sx, sy, stepSpec);
-          if (i % 2 === 0 || i === steps) {
-            this._recordArmSleeveStamp(target.layerId, sx, sy, stepSpec, stepWearDelta, armorRadPx);
-          }
+          if (stepRes.spec.breachRadiusPx > 2.0) anyBreachStamp = true;
+          if (stepRes.didBreach) anyDidBreach = true;
+          if (stepRes.isInternalHit) anyInternalHit = true;
+          if (stepRes.localWear > maxLocalWear) maxLocalWear = stepRes.localWear;
+          lastSpec = stepRes.spec;
         }
         // Run island pruning ONCE after the entire drag interpolation burst instead of per step (up to 10x faster)
-        if (anyBreach) {
+        if (anyBreachStamp) {
           this._pruneFloatingArmorIslands(surf);
         }
         skipPrimaryStamp = true;
+        preStampMetrics = {
+          prevBreach: preBreachAtTip,
+          didBreach: anyDidBreach,
+          isInternalHit: anyInternalHit,
+          localWear: maxLocalWear,
+          deltaBreachPx: Math.max(0, surf.opaqueBreachPx - preBreachPx),
+          deltaWearPx: Math.max(0, surf.opaqueWearPx - preWearPx),
+          lastSpec,
+        };
       }
     }
 
@@ -3338,6 +3582,7 @@ export class DestructionController {
       tool: toolId,
       isDragStep: true,
       skipPrimaryStamp,
+      preStampMetrics,
       dirX: prev ? Math.sign(target.lx - prev.lx) || 1 : undefined,
       beamFromX: prevWorld?.x,
       beamFromY: prevWorld?.y,
